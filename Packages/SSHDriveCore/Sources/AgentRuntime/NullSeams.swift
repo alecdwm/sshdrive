@@ -32,6 +32,9 @@ struct UnconfiguredReplica: ReplicaControlling {
         complain("signalEnumerator")
     }
     func signalErrorResolved(locationID: String) async throws { complain("signalErrorResolved") }
+    func signalCannotSynchronizeResolved(locationID: String) async throws {
+        complain("signalCannotSynchronizeResolved")
+    }
     func materializedIdentifiers(locationID: String) async -> [String]? { nil }
     func pendingItems(locationID: String) async -> [PendingItem]? { nil }
     func evict(locationID: String, identifier: String) async -> [String: Any] {

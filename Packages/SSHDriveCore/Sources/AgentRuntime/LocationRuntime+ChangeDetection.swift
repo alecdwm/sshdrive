@@ -813,6 +813,21 @@ extension LocationRuntime {
         return out
     }
 
+    /// The identifiers among these that the index has no row for: items the system still
+    /// holds and the agent has deleted. An index that cannot be read answers none, so a
+    /// failed read is never taken for a deletion.
+    public func identifiersWithoutRows(_ identifiers: [String]) -> [String] {
+        var out: [String] = []
+        for identifier in identifiers {
+            do {
+                if try index.item(identifier: identifier) == nil { out.append(identifier) }
+            } catch {
+                return []
+            }
+        }
+        return out
+    }
+
     /// A sweep root has to survive a trip through `set --`, which is a String pipeline.
     /// Server names need not be valid UTF-8, so the ones that are not are excluded from
     /// the sweep and listed at tier 0 instead.

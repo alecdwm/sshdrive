@@ -162,6 +162,11 @@ once the deletions are applied.
 - **No dangling pins.** A pin marker vanishes with its path, so `sshdrive pins` never shows one,
   and the [root set](root-set.md), which reads the markers, stops watching for it. The only pin
   that outlives its item is on an item whose deletion the guard is holding.
+- **A deleted directory can outlive its row in the mount.** The system removes it only once the
+  listing pending beneath it has finished, and never retries one that failed
+  `.cannotSynchronize` on its own (`MQ-087`). A download the pending set lists that has no row
+  any more is the sign, and the agent answers it with `signalErrorResolved(.cannotSynchronize)`
+  ([change detection](change-detection.md#pending-uploads-are-always-held)).
 - **Local-only rows are the exception** (`hidden = 3`,
   [names and attributes](names-and-attributes.md#ds-store)). They have no remote content, so a
   `readdir` that does not mention one is no evidence it went, and the differ skips it. Only a

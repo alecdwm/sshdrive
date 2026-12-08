@@ -1114,6 +1114,7 @@ extension AgentScenarios {
             case .removeDomain: return "removeDomain"
             case .signalEnumerator: return "signalEnumerator"
             case .signalErrorResolved: return "signalErrorResolved"
+            case .signalCannotSynchronizeResolved: return "signalCannotSynchronizeResolved"
             case .materialized: return "materialized"
             case .pending: return "pending"
             case .evict: return "evict"

@@ -539,6 +539,8 @@ fault they apply.
 | D11 | The stale temp sweep takes only our prefix |
 | D12 | Both `fetchContents` failures are reversible |
 | D13 | A pending download does not hold a deletion |
+| D14 | A deleted directory's stuck download is retried |
+| D15 | A helper deletion retries a stuck download |
 
 ### E - the index
 

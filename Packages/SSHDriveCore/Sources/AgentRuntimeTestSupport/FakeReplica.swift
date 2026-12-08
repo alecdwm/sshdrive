@@ -23,6 +23,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         case removeDomain(identifier: String, mode: DomainRemovalMode)
         case signalEnumerator(locationID: String, container: String)
         case signalErrorResolved(locationID: String)
+        case signalCannotSynchronizeResolved(locationID: String)
         case materialized(locationID: String)
         case pending(locationID: String)
         case evict(locationID: String, identifier: String)
@@ -104,6 +105,13 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     public var resolvedSignalCount: Int {
         calls.filter { if case .signalErrorResolved = $0 { return true } else { return false } }
             .count
+    }
+
+    /// How many times the agent signalled `.cannotSynchronize` resolved.
+    public var cannotSynchronizeResolvedCount: Int {
+        calls.filter {
+            if case .signalCannotSynchronizeResolved = $0 { return true } else { return false }
+        }.count
     }
 
     public var evictedIdentifiers: [String] {
@@ -293,6 +301,10 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.lock()
         record(.signalErrorResolved(locationID: locationID))
         lock.unlock()
+    }
+
+    public func signalCannotSynchronizeResolved(locationID: String) async throws {
+        lock.withLock { record(.signalCannotSynchronizeResolved(locationID: locationID)) }
     }
 
     public func materializedIdentifiers(locationID: String) async -> [String]? {
