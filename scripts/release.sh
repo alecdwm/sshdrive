@@ -149,7 +149,10 @@ WHAT="${1:-all}"
 if [ "$WHAT" != "notarize" ] && [ "$WHAT" != "install" ]; then
 	if [ "$RELEASE_LOCAL" = "0" ]; then
 		echo "==> syncing $REPO_ROOT to $MAC_HOST:$MAC_DIR"
-		rsync -a --delete --exclude .git --exclude helper/target "$REPO_ROOT/" "$MAC_HOST:$MAC_DIR/"
+		# The same exclusions as scripts/mac-build.sh: helper/target and .build hold Linux
+		# objects, and an excluded .build is not deleted, so the Mac's own survives.
+		rsync -a --delete --exclude .git --exclude helper/target --exclude .build \
+			"$REPO_ROOT/" "$MAC_HOST:$MAC_DIR/"
 	fi
 
 	echo "==> generating the Xcode project"
