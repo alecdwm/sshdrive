@@ -432,6 +432,13 @@ public final class FakeRemoteHost: @unchecked Sendable {
         for process in helperProcesses { process.kill() }
     }
 
+    /// Every running helper's wrapper gives up on it, as it does when the server has gone
+    /// 60 s without a heartbeat from a Mac that is asleep: the wrapper kills the helper and
+    /// exits 0, which ends the channel. The connection stays up.
+    public func expireHelperWrappers() {
+        for process in helperProcesses { process.wrapperGaveUp() }
+    }
+
     /// Every helper running now stops producing output for good - no events, no
     /// heartbeat - while its wrapper stays alive and keeps reading the agent's heartbeats:
     /// a helper stuck in uninterruptible sleep on a hung filesystem. Helpers started later

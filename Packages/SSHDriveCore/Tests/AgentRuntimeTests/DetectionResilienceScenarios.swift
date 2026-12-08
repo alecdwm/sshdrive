@@ -100,6 +100,150 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: R27 - a helper the Mac's sleep explains (MQ-084)
+
+        /// Whether the agent logged the notice a death the sleep explains gets.
+        private static func loggedSleepNotice(_ harness: ResilienceHarness, _ tail: String)
+            -> Bool
+        {
+            harness.log.messages().contains {
+                $0.contains("the helper stopped while the Mac slept; \(tail)")
+            }
+        }
+
+        /// The reason a cycle records for the full sweep the sleep path asks for.
+        private static let sleepSweepReason = "the helper stopped while the Mac slept"
+
+        /// **R27** - the Mac sleeps ten minutes with no power message - in and out of a dark wake -
+        /// over a connection that survives it, and the wrapper on the server gives up on the helper
+        /// meanwhile, so its channel exits 0: wall time moves 10 minutes and uptime a few seconds.
+        /// None of that is the tier failing: no downgrade, no hold and no note. The helper is
+        /// restarted at once on the same connection, well before the schedule's next cycle, and a
+        /// full sweep finds what changed on the server while nothing was watching.
+        @Test func aHelperKilledWhileTheMacSleptIsRestartedWithNoDowngrade() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                let attempts = harness.host.attempts.count
+                let starts = harness.host.helperStarts
+                let sweeps = harness.host.sweepCount
+                harness.sleepUnannounced(for: 595)
+                harness.host.expireHelperWrappers()
+                ResilienceScenarios.changeTheServer(harness)
+                // The restart and its sweep take a second or two of model time; steps of
+                // a second keep the clock from being carried past them before they start.
+                harness.maxStep = 1
+                let back = try await harness.run(
+                    until: {
+                        let last = await harness.detectorStatus()["lastCycle"] as? [String: Any]
+                        return await harness.helperIsRunning()
+                            && last?["reason"] as? String == Self.sleepSweepReason
+                    },
+                    within: 20)
+                #expect(back, "the helper is back and the sweep has run, inside 20 s")
+
+                let status = await harness.detectorStatus()
+                let downgrades = await Self.downgrades(harness)
+                #expect(downgrades.isEmpty, "the sleep is not a tier failure: \(downgrades)")
+                #expect(status["note"] == nil, "no note: \(status["note"] ?? "")")
+                #expect(status["retryingHigherTierInSeconds"] == nil, "no hold")
+                #expect(status["tier"] as? String == "helper")
+                #expect(Self.loggedSleepNotice(harness, "restarting it"))
+                #expect(harness.host.helperStarts == starts + 1)
+                #expect(
+                    harness.host.attempts.count == attempts,
+                    "on the connection that survived the sleep")
+                #expect(harness.host.sweepCount > sweeps, "a sweep covered the gap")
+                let last = status["lastCycle"] as? [String: Any]
+                #expect(last?["full"] as? Bool == true, "and it was a full one: \(last ?? [:])")
+                #expect(await harness.indexRow("during-outage.txt") != nil)
+                #expect(await harness.indexRow("old.txt") == nil)
+
+                harness.maxStep = 5
+                try await harness.run(for: 180)
+                await Self.expectConverged(harness, "a helper killed while the Mac slept")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R27**, the control - the same death on a Mac that stayed awake: the wrapper exited 0
+        /// and nothing explains it. That is a transient failure of the tier: the location sweeps
+        /// for the ladder's hold, says why, and climbs back.
+        @Test func theSameDeathWithNoSleepIsATransientFailure() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                harness.host.expireHelperWrappers()
+                // Read inside the ladder's 2 s hold, in steps short enough not to pass it.
+                harness.maxStep = 0.25
+                let recorded = try await harness.run(
+                    until: { !(await Self.downgrades(harness)).isEmpty }, within: 1.5)
+                #expect(recorded, "the death was recorded")
+
+                let status = await harness.detectorStatus()
+                let downgrades = await Self.downgrades(harness)
+                #expect(downgrades.count == 1, "\(downgrades)")
+                #expect(downgrades.first?["permanence"] as? String == "transient")
+                let reason = downgrades.first?["reason"] as? String ?? ""
+                #expect(reason.contains("the channel exited 0"), "\(reason)")
+                #expect(status["tier"] as? String == "sweep", "held below the helper")
+                #expect(status["retryingHigherTierInSeconds"] != nil, "for the ladder's backoff")
+                let note = status["note"] as? String ?? ""
+                #expect(note.contains("the channel exited 0"), "and says why: \(note)")
+                #expect(!Self.loggedSleepNotice(harness, ""))
+
+                ResilienceScenarios.changeTheServer(harness)
+                harness.maxStep = 5
+                try await harness.run(for: 180)
+                await Self.expectConverged(harness, "a helper that exited with no sleep")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R27** with the connection - the Mac sleeps ten minutes with no power message and the
+        /// server drops the connection meanwhile, so the helper's channel exits 255 along with
+        /// everything else on the master. The sleep explains that too: no downgrade and no note.
+        /// The connection is gone, so the restart is the reconnect's.
+        @Test func aHelperWhoseConnectionDiedWhileTheMacSleptRestartsOnTheReconnect()
+            async throws
+        {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                let attempts = harness.host.attempts.count
+                harness.sleepUnannounced(for: 595)
+                harness.host.severConnections()
+                ResilienceScenarios.changeTheServer(harness)
+                let back = try await harness.run(
+                    until: {
+                        await harness.helperIsRunning() && harness.host.attempts.count > attempts
+                    },
+                    within: 60)
+                #expect(back, "the reconnect started a new helper")
+
+                let downgrades = await Self.downgrades(harness)
+                #expect(downgrades.isEmpty, "the sleep is not a tier failure: \(downgrades)")
+                #expect(await harness.detectorStatus()["note"] == nil)
+                #expect(Self.loggedSleepNotice(harness, "it restarts on the reconnect"))
+                #expect(
+                    harness.log.messages().contains { $0.contains("the channel exited 255") },
+                    "the helper's channel went with the connection")
+
+                try await harness.run(for: 180)
+                await Self.expectConverged(harness, "a connection that died while the Mac slept")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: R4 - one stream per connection
 
         /// **R4**, twenty times - the master killed abruptly. The reconnect and the cycle

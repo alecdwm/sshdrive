@@ -364,6 +364,15 @@ A line with nothing to say is left out, except held deletions, which reads `0 he
 The transfer, identity-probe, cache and pin lines need the location's runtime and are absent
 until it has started. Pending uploads and conflicts are not part of the report.
 
+The change-detection line carries a `note:` for each entry in the ladder's downgrade history
+([change detection](change-detection.md#tiers-and-the-ladder)), oldest first:
+`note: dropped from helper to sweep - <reason>`, then `(temporary)` for a transient downgrade and
+`(no longer in force)` for a permanent one since lifted. The same failure met several times in a
+row is one entry, and its note says how often and when it last happened:
+`(temporary, 14 times, last 2h ago)`. The agent does the counting and the CLI prints its `count`
+and the age of `at`. `count` and `firstAt` sit beside the entry's other keys and `at` keeps its
+meaning, so a CLI that does not know them prints the entry once, as a failure at its last time.
+
 ```
 $ sshdrive status
 nas   alec@nas.example.net   mounted   online   TTL 1h

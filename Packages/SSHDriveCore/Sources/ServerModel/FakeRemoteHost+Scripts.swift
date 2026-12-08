@@ -537,6 +537,11 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         finish(status: 137)
     }
 
+    /// The wrapper gives up, as `start`'s watchdog does once the server's clock passes its
+    /// limit. For a Mac that slept: the server's clock ran on, while the watchdog's own
+    /// sleep, on the same driven clock as the agent's timers, waits for the wake.
+    func wrapperGaveUp() { finish(status: 0) }
+
     private func finish(status: Int32, quietly: Bool = false) {
         let pending = lock.withLock { () -> [Task<Void, Never>]? in
             guard state != .exited else { return nil }
