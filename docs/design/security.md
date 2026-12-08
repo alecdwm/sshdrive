@@ -138,7 +138,8 @@ The script is parsed by POSIX `sh`, whose quoting we control. Roots and other va
 single-quoted, with `'` written as `'\''`, and passed through `set --` so the commands see them as
 `"$@"`. The probe, the sweep, the helper deployment, the helper itself and every other remote
 command are built this way. The same script carries the heartbeat loop that kills its child when
-the agent stops writing to it ([change detection](change-detection.md)).
+the agent stops writing to it, and ends when the child has ended
+([change detection](change-detection.md)).
 
 ### Output before the sentinel is discarded
 
