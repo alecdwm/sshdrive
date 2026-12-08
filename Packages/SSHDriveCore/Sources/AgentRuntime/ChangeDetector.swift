@@ -421,7 +421,13 @@ public actor ChangeDetector {
                     do {
                         application = try await runSweep(full: true)
                     } catch {
-                        sweepNote = "the insurance sweep could not run: \(error)"
+                        // A full sweep that cannot run, whatever asked for it, costs this
+                        // cycle a listing of every root at tier 0, which answers the
+                        // request; the helper keeps its tier.
+                        let text = Self.describe(error)
+                        sweepNote = "the full sweep (\(reason)) could not run: \(text)"
+                        Log.agent.notice(
+                            "\(self.locationID, privacy: .public): \(sweepNote!, privacy: .public)")
                         application = await runtime.runPollCycle(fullSweep: true, now: now)
                     }
                 }
@@ -456,7 +462,7 @@ public actor ChangeDetector {
                             lastTouch: lastTouch, now: elapsedNow,
                             lastCycleSeconds: environment.clock.uptime() - started))
                 }
-                let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
+                let text = Self.describe(error)
                 if !standingIn, ChangeDetector.permanence(of: error) == .permanent {
                     // The account has no shell after all: a fact about the server, held for
                     // this connection.
@@ -724,8 +730,11 @@ public actor ChangeDetector {
         return current === connection
     }
 
+    /// An error in its own words, for a cycle's note, the log and the ladder. A failure
+    /// that carries `ssh`'s stderr ends in its CRLF, which is trimmed.
     private static func describe(_ error: Error) -> String {
-        (error as? LocalizedError)?.errorDescription ?? "\(error)"
+        ((error as? LocalizedError)?.errorDescription ?? "\(error)")
+            .trimmingCharacters(in: .whitespacesAndNewlines)
     }
 
     /// What `sshdrive add` waits for: the first deployment attempt, settled.

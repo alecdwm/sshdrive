@@ -2,6 +2,7 @@ import AgentCore
 import AgentRuntime
 import AgentRuntimeTestSupport
 import Foundation
+import Logging
 import ServerModel
 import Testing
 
@@ -691,6 +692,79 @@ extension AgentScenarios {
                 harness.maxStep = 5
                 try await harness.run(for: 60)
                 await Self.expectConverged(harness, "R15 at tier 1")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: R34 - a full sweep that cannot run beside a running helper
+
+        /// **R34** - the helper is running, and the full sweep a cycle owes to a request
+        /// cannot open its exec channel. That costs the cycle a listing of every root at
+        /// tier 0 and nothing more: no downgrade, no hold, the same helper still running.
+        /// The cycle's note names the sweep by what asked for it and the failure in the
+        /// error's own words, and the agent logs it, which is where a user reading
+        /// `sshdrive logs` finds it.
+        @Test func r34AFullSweepThatCannotRunBesideTheHelperNamesItsReason() async throws {
+            let harness = try ResilienceHarness()
+            let capture = LogCapture()
+            capture.install()
+            defer { capture.uninstall() }
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                #expect(await harness.helperIsRunning(), "R34: tier 2 is up")
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                let starts = harness.host.helperStarts
+                let sweeps = harness.host.sweepCount
+
+                harness.host.refuseExec(.sessionLimit, count: 1)
+                await detector.requestFullSweep(reason: "network up")
+                // The stream's own request may still be waiting for a cycle, and the cycle
+                // that answers this one answers it too.
+                let answered = try await harness.run(
+                    until: {
+                        let last = await harness.detectorStatus()["lastCycle"] as? [String: Any]
+                        return (last?["reason"] as? String)?.contains("network up") == true
+                    },
+                    within: PollSchedule.idleInterval + 60)
+                #expect(answered, "R34: a cycle took the request")
+
+                let status = await harness.detectorStatus()
+                let last = status["lastCycle"] as? [String: Any] ?? [:]
+                let reason = last["reason"] as? String ?? ""
+                let note = last["note"] as? String ?? ""
+                #expect(
+                    note.hasPrefix("the full sweep (\(reason)) could not run: no exec channel"),
+                    "R34: the note names what asked for the sweep: \(last)")
+                #expect(
+                    note == note.trimmingCharacters(in: .whitespacesAndNewlines),
+                    "R34: without ssh's CRLF: \(note.debugDescription)")
+                #expect(last["full"] as? Bool == true, "R34: \(last)")
+                #expect(last["tier"] as? String == "helper", "R34: \(last)")
+                #expect(harness.host.sweepCount == sweeps, "R34: no sweep ran")
+                #expect(await Self.downgrades(harness).isEmpty, "R34: not a tier failure")
+                #expect(status["retryingHigherTierInSeconds"] == nil, "R34: no hold")
+                #expect(await harness.helperIsRunning())
+                #expect(harness.host.helperStarts == starts, "R34: the same helper")
+                // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+                // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+                #if !canImport(os)
+                    let lines = capture.messages(category: Log.Category.agent)
+                    #expect(
+                        lines.contains { $0.contains(note) && !note.isEmpty },
+                        "R34: \(lines.filter { $0.contains("full sweep") })")
+                #endif
+
+                // The refusal was one channel's: the next full sweep runs.
+                await detector.requestFullSweep(reason: "reconnect")
+                let swept = try await harness.run(
+                    until: { harness.host.sweepCount > sweeps },
+                    within: PollSchedule.idleInterval + 60)
+                #expect(swept, "R34: the next full sweep runs")
+                await Self.expectConverged(harness, "R34")
             } catch {
                 Issue.record(error)
             }
