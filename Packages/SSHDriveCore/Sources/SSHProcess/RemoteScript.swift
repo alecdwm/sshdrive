@@ -104,10 +104,11 @@ public struct RemoteScript: Sendable, Equatable {
     /// crashed - and holds the channel open for as long as the agent keeps writing
     /// heartbeats, so the agent waits out its whole deadline for output that is never
     /// coming. A zombie still answers `kill -0`, so the check relies on the shell having
-    /// reaped the child: bash and zsh have by the time the next line is read, dash by the
-    /// time the watchdog's `sleep` returns (SQ-087: dash 0.5.12, bash 5.2.21, zsh 5.9).
-    /// busybox ash, which takes the `read -t` branch, has not been measured; where it
-    /// leaves the zombie the wrapper ends on EOF or silence, as it would without the check.
+    /// reaped the child: bash, zsh and busybox ash have by the time the next line is read,
+    /// dash by the time the watchdog's `sleep` returns (SQ-087: dash 0.5.12, bash 5.2.21
+    /// and 3.2.57, zsh 5.9, busybox 1.36.1). That holds for a shell started with SIGCHLD
+    /// unblocked, as sshd starts a session; where one keeps the zombie the wrapper ends
+    /// on EOF or silence, as it would without the check.
     ///
     /// Two branches because `read -t` exists in bash, zsh, ksh and busybox and not in
     /// dash. Which one is taken is decided by the script itself rather than by the probe,

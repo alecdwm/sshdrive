@@ -282,6 +282,12 @@ stored, because a second `waitpid` answers `ECHILD`. A lone process that has alr
 is never signalled, since its pid may already name another process; a process group is, because
 its leader's exit says nothing about the members it left behind.
 
+Every one of them also starts with no signal blocked and every signal at its default action. A
+child otherwise inherits the mask of the thread that spawns it, and a libdispatch worker blocks
+nearly every signal; it also inherits every signal the agent ignores, and the agent ignores
+SIGTERM to take it on a dispatch source. `ssh` neither unblocks a signal nor handles one it starts
+out ignoring, so a TERM would reach none of them (MQ-085, gotcha 116).
+
 ## Dead connections
 
 Keepalive alone leaves a 30 s window (`15 s × 2`) in which every request stalls, so a dead

@@ -687,12 +687,23 @@ extension FakeSSHD {
                 reason: FakeSSHD.unavailabilityReason(for: profile)
                     ?? "\(shell.rawValue) is not installed on this box; the row is skipped, not faked")
         }
-        guard let shellPath = executable.executablePath else {
+        guard var shellPath = executable.executablePath else {
             throw ServerModelUnavailable(reason: executable.skipReason)
         }
 
         let home = directory.appendingPathComponent("login-home-\(shell.rawValue)")
         try FileManager.default.createDirectory(at: home, withIntermediateDirectories: true)
+        if shell == .busyboxAsh {
+            // busybox picks the applet from the name it was run under, and the snapshot
+            // runs a login shell as one path, so the account's shell is a link named
+            // `ash`, which is what Alpine's `/bin/ash` is.
+            let ash = directory.appendingPathComponent("ash")
+            if !FileManager.default.fileExists(atPath: ash.path) {
+                try FileManager.default.createSymbolicLink(
+                    atPath: ash.path, withDestinationPath: shellPath)
+            }
+            shellPath = ash.path
+        }
 
         var body = ""
         if !shell.rcNoise.isEmpty {

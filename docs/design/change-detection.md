@@ -289,10 +289,11 @@ channel open, and the agent waits out its whole deadline for output that never c
 closes within one heartbeat interval of the child's exit instead, plus the 2 s the kill below
 waits. In the `read -t` branch the check comes before the line is relayed: a write into the FIFO
 of a child that has gone raises `SIGPIPE`, which ends the wrapper before its kill. A zombie still
-answers `kill -0`, so the check relies on the shell having reaped the child: bash and zsh have
-reaped it by the time the next heartbeat line is read, dash by the time the watchdog's `sleep`
-returns (`SQ-087`). busybox ash has not been measured; where it leaves the zombie, the wrapper
-ends on EOF or silence, as it would without the check.
+answers `kill -0`, so the check relies on the shell having reaped the child: bash, zsh and
+busybox ash have reaped it by the time the next heartbeat line is read, dash by the time the
+watchdog's `sleep` returns (`SQ-087`). That holds for a shell started with SIGCHLD unblocked, as
+sshd starts a session; where a shell keeps the zombie, the wrapper ends on EOF or silence, as it
+would without the check.
 
 `read -t` is used where `sh` supports it (bash, zsh, ksh, busybox) and a `sleep`-and-mtime
 watchdog where it does not (dash). The script chooses for itself, in a subshell so that dash's

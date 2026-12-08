@@ -329,7 +329,7 @@ final class HeartbeatScenarios: XCTestCase {
         // The child's second, one interval, the kill's 2 s grace, and slack for a busy box.
         let bound = 1 + Double(settings.intervalSeconds) + 2 + 3
         var ran: [String] = []
-        for shell in [ScriptShell.dash, .bash] {
+        for shell in [ScriptShell.dash, .bash, .busyboxAsh] {
             guard shell.isAvailable else {
                 print("J15 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
                 continue
@@ -376,7 +376,7 @@ final class HeartbeatScenarios: XCTestCase {
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         let ping = "{\"op\":\"ping\",\"path\":\"a b\"}"
         var ran = 0
-        for shell in [ScriptShell.dash, .bash] {
+        for shell in [ScriptShell.dash, .bash, .busyboxAsh] {
             guard shell.isAvailable else {
                 print("J15 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
                 continue
