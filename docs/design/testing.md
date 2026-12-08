@@ -625,6 +625,7 @@ fault they apply.
 | H16 | The sweep reports a root that has gone |
 | H17 | A full sweep names every reason asked for since the last |
 | H18 | The catch-up sweep goes on past a directory it cannot list, and stops when the connection goes |
+| H19 | `stop()` ends the detector's loop wherever it lands |
 
 ### J - remote execution and the helper
 
