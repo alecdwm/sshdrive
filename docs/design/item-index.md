@@ -343,7 +343,7 @@ the next listing, re-download the whole cache, and turn every pending edit into 
 
 | Case | Outcome |
 |---|---|
-| Item listed in `enumeratorForPendingItems()` | Version left null: the replica file holds the pending edit, so its size and mtime are the edit's. It comes back through its own `modifyItem`, whose post-upload `lstat` sets it. |
+| Item listed in `enumeratorForPendingItems()` | Version left null: the replica file holds the pending edit, so its size and mtime are the edit's. It comes back through its own `modifyItem`, whose post-upload `lstat` sets it. A download the same set lists, downloading and not uploading (`MQ-086`), holds the server's size and mtime and is versioned like any other item. |
 | Backup row's identifier differs from the replica's (deleted and re-created after the backup) | The replica's identifier wins, since the user's file is keyed by it. The old row's pin marker and xattrs go with the old identifier, as for any deletion. |
 | Item created since the backup | Keeps its identifier and its cache instead of coming back as delete + create. |
 | Item the replica has never seen | Minted fresh on its next enumeration. |

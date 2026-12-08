@@ -410,8 +410,10 @@ extension AgentScenarios {
 
             let materialized = await harness.replica.materializedIdentifiers(locationID: location.id)
             #expect(materialized?.count == 4, "P8: the materialized set is unchanged")
-            let pending = await harness.replica.pendingIdentifiers(locationID: location.id)
-            #expect(pending == ["item-5"], "P8: the pending upload is still pending")
+            let pending = await harness.replica.pendingItems(locationID: location.id)
+            #expect(
+                pending == [PendingItem(identifier: "item-5", isUploading: true, isDownloading: false)],
+                "P8: the pending upload is still pending")
             await harness.manager.dropRuntime(locationID: location.id)
         }
 

@@ -41,7 +41,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     private var _callUptimes: [Double] = []
     private var _domains: [ReplicaDomain] = []
     private var _materialized: [String: [String]] = [:]
-    private var _pending: [String: [String]] = [:]
+    private var _pending: [String: [PendingItem]] = [:]
     private var _times: [String: (atime: Double, mtime: Double)] = [:]
     private var _evictionRefusals: [String: [String: Any]] = [:]
     /// How many more times each staged refusal answers before the item becomes evictable.
@@ -60,7 +60,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     /// it exists so a scenario can pin down what our code *does* if that rule ever
     /// changes, which is the thing we control.
     private var _tccDenied = false
-    /// A hook on `pendingIdentifiers`; see `setOnPendingIdentifiers`.
+    /// A hook on `pendingItems`; see `setOnPendingItems`.
     private var _onPending: (@Sendable (String) -> Void)?
     /// A hook on `materializedIdentifiers`; see `setOnMaterializedIdentifiers`.
     private var _onMaterialized: (@Sendable (String) async -> Void)?
@@ -152,8 +152,18 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.lock(); _materialized[locationID] = identifiers; lock.unlock()
     }
 
+    /// Changes the system has not uploaded, each one uploading and not downloading, as a
+    /// failed upload waiting for its retry is (`MQ-086`).
     public func setPending(_ identifiers: [String], locationID: String) {
-        lock.lock(); _pending[locationID] = identifiers; lock.unlock()
+        setPendingItems(
+            identifiers.map { PendingItem(identifier: $0, isUploading: true, isDownloading: false) },
+            locationID: locationID)
+    }
+
+    /// The whole pending set, uploads and downloads alike: the system lists an item whose
+    /// download has not finished as downloading and not uploading (`MQ-086`).
+    public func setPendingItems(_ items: [PendingItem], locationID: String) {
+        lock.lock(); _pending[locationID] = items; lock.unlock()
     }
 
     /// The replica's own atime and mtime for one item, which the TTL rule reads before
@@ -292,7 +302,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         let unmanaged = _unmanaged.contains(locationID)
         let answer = _materialized[locationID] ?? []
         lock.unlock()
-        // Awaited with the lock down, exactly like `pendingIdentifiers`' hook. This is the
+        // Awaited with the lock down, exactly like `pendingItems`' hook. This is the
         // one File Provider call `status` can still make for a location whose materialized
         // set nothing has published recently, so it is where `N10` parks a location to
         // watch the per-location deadline fire (docs/design/cli.md).
@@ -306,7 +316,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.lock(); _onMaterialized = body; lock.unlock()
     }
 
-    public func pendingIdentifiers(locationID: String) async -> [String]? {
+    public func pendingItems(locationID: String) async -> [PendingItem]? {
         lock.lock()
         record(.pending(locationID: locationID))
         let hook = _onPending
@@ -321,8 +331,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         return unmanaged ? nil : answer
     }
 
-    /// Runs on every `pendingIdentifiers`, before the answer is given. Nil clears it.
-    public func setOnPendingIdentifiers(_ body: (@Sendable (String) -> Void)?) {
+    /// Runs on every `pendingItems`, before the answer is given. Nil clears it.
+    public func setOnPendingItems(_ body: (@Sendable (String) -> Void)?) {
         lock.lock(); _onPending = body; lock.unlock()
     }
 

@@ -159,12 +159,23 @@ public enum ControlCommands {
             let location = try await resolveLocation(arguments)
             let runtime = try await resolveRuntime(arguments)
             let wantsPending = arguments["pending"] == "true"
-            let identifiers =
-                wantsPending
-                ? (await environment.replica.pendingIdentifiers(locationID: location.id) ?? [])
-                : (await environment.replica.materializedIdentifiers(locationID: location.id)
-                    ?? [])
-            let rows = identifiers.map { ["identifier": $0] as [String: Any] }
+            let rows: [[String: Any]]
+            if wantsPending {
+                // The two flags say whether the item waits for an upload or for a download
+                // (`MQ-086`); a flag the item did not answer has no field.
+                rows = (await environment.replica.pendingItems(locationID: location.id) ?? [])
+                    .map { item in
+                        var row: [String: Any] = ["identifier": item.identifier]
+                        if let isUploading = item.isUploading { row["isUploading"] = isUploading }
+                        if let isDownloading = item.isDownloading {
+                            row["isDownloading"] = isDownloading
+                        }
+                        return row
+                    }
+            } else {
+                rows = (await environment.replica.materializedIdentifiers(locationID: location.id)
+                    ?? []).map { ["identifier": $0] }
+            }
             // The system speaks in identifiers; the paths come from the index, so the
             // output can be read without a second lookup.
             let annotated = try await withPaths(rows, runtime: runtime)

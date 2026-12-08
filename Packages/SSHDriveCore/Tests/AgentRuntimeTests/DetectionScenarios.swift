@@ -305,9 +305,9 @@ extension AgentScenarios {
             // The cycle takes 56.8 s. The clock moves inside it, at the first thing the
             // cycle asks the replica for, which is after the detector has started its own
             // stopwatch.
-            harness.replica.setOnPendingIdentifiers { _ in clock.advance(56.8) }
+            harness.replica.setOnPendingItems { _ in clock.advance(56.8) }
             _ = await detector.runCycle(now: base)
-            harness.replica.setOnPendingIdentifiers(nil)
+            harness.replica.setOnPendingItems(nil)
 
             await detector.noteTouch(now: base)
             var status = await detector.status(now: base)
@@ -327,9 +327,9 @@ extension AgentScenarios {
             // And the cap. A cycle of a quarter of an hour would ask for 45 minutes; the
             // insurance interval is the ceiling, so nothing goes unwatched for longer than
             // the pass that exists to catch what everything else missed.
-            harness.replica.setOnPendingIdentifiers { _ in clock.advance(900) }
+            harness.replica.setOnPendingItems { _ in clock.advance(900) }
             _ = await detector.runCycle(now: base + 200)
-            harness.replica.setOnPendingIdentifiers(nil)
+            harness.replica.setOnPendingItems(nil)
             await detector.noteTouch(now: base + 200)
             status = await detector.status(now: base + 200)
             #expect(
@@ -341,7 +341,7 @@ extension AgentScenarios {
 
             // An ordinary cycle paces nothing at all: three times zero is not an interval,
             // so the schedule is the plain 60 s.
-            harness.replica.setOnPendingIdentifiers(nil)
+            harness.replica.setOnPendingItems(nil)
             #expect(
                 PollSchedule.interval(lastTouch: base, now: base, lastCycleSeconds: 0)
                     == PollSchedule.activeInterval)

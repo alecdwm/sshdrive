@@ -103,9 +103,10 @@ struct FileProviderReplica: ReplicaControlling {
     func materializedIdentifiers(locationID: String) async -> [String]? {
         guard let manager = try? Self.manager(locationID) else { return nil }
         return await Self.drain(manager.enumeratorForMaterializedItems(), timeout: 30)
+            .map(\.identifier)
     }
 
-    func pendingIdentifiers(locationID: String) async -> [String]? {
+    func pendingItems(locationID: String) async -> [PendingItem]? {
         guard let manager = try? Self.manager(locationID) else { return nil }
         return await Self.drain(manager.enumeratorForPendingItems(), timeout: 30)
     }
@@ -298,31 +299,32 @@ struct FileProviderReplica: ReplicaControlling {
 
     // MARK: Paging an enumerator the system owns
 
-    /// Pages an enumerator to its end and returns the identifiers, under a deadline of its
-    /// own: the enumerator is the system's, it is answered from the replica, and a wedged
-    /// one must never stall a change-detection cycle.
+    /// Pages an enumerator to its end and returns each item's identifier, `isUploading`
+    /// and `isDownloading`, under a deadline of its own: the enumerator is the system's,
+    /// it is answered from the replica, and a wedged one must never stall a
+    /// change-detection cycle.
     private static func drain(
         _ enumerator: NSFileProviderEnumerator, timeout: TimeInterval
-    ) async -> [String] {
+    ) async -> [PendingItem] {
         let deadline = Date().addingTimeInterval(timeout)
-        var identifiers: [String] = []
+        var items: [PendingItem] = []
         var page = NSFileProviderPage(NSFileProviderPage.initialPageSortedByName as Data)
         while Date() < deadline {
             let observer = CollectingObserver()
             enumerator.enumerateItems(for: observer, startingAt: page)
             guard let outcome = await observer.wait(until: deadline) else { break }
-            identifiers.append(contentsOf: observer.collected)
+            items.append(contentsOf: observer.collected)
             switch outcome {
             case .finished(let next):
-                guard let next else { return identifiers }
+                guard let next else { return items }
                 page = next
             case .failed(let error):
                 Log.agent.error(
                     "replica enumeration failed: \(error.localizedDescription, privacy: .public)")
-                return identifiers
+                return items
             }
         }
-        return identifiers
+        return items
     }
 
     private enum Outcome: Sendable {
@@ -338,19 +340,25 @@ struct FileProviderReplica: ReplicaControlling {
         @unchecked Sendable
     {
         private let lock = NSLock()
-        private var identifiers: [String] = []
+        private var items: [PendingItem] = []
         private var outcome: Outcome?
         private var waiter: CheckedContinuation<Outcome?, Never>?
 
-        var collected: [String] {
+        var collected: [PendingItem] {
             lock.lock(); defer { lock.unlock() }
-            return identifiers
+            return items
         }
 
         func didEnumerate(_ updatedItems: [NSFileProviderItemProtocol]) {
-            let new = updatedItems.map { $0.itemIdentifier.rawValue }
+            // Both flags are optional requirements of the protocol, so an item that does
+            // not implement one reads nil.
+            let new = updatedItems.map {
+                PendingItem(
+                    identifier: $0.itemIdentifier.rawValue, isUploading: $0.isUploading,
+                    isDownloading: $0.isDownloading)
+            }
             lock.lock()
-            identifiers.append(contentsOf: new)
+            items.append(contentsOf: new)
             lock.unlock()
         }
 

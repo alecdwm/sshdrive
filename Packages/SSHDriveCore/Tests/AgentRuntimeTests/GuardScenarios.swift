@@ -102,6 +102,87 @@ extension AgentScenarios {
             }
         }
 
+        /// **D13** (`MQ-086`) - a pending download does not hold a deletion.
+        ///
+        /// The system's pending set lists more than edits: an item whose download has not
+        /// finished is in it too, downloading and not uploading, and it answers `isUploaded`
+        /// false as an edit does. A pinned directory's eager download is one, and when the
+        /// directory is deleted on the server that download cannot finish, because the
+        /// extension's listing of a path that is gone fails for as long as the row is
+        /// there. A hold for it would last for ever. So the pinned directory goes, its pin
+        /// with it, while the directory beside it with an edit the server has not had is
+        /// held. The two go through one detector cycle, which is where the system's answer
+        /// becomes the guard's.
+        @Test func d13APendingDownloadDoesNotHoldADeletion() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let directories = ["Docs", "Pinned", "Pinned/sub", "Work"]
+            for directory in directories {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            for file in ["Docs/a.txt", "Pinned/sub/b.txt", "Work/note.txt"] {
+                try await fake.apply(
+                    .createFile(
+                        path: try RelativePath(string: file), contents: Data(file.utf8),
+                        mode: 0o644))
+            }
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in directories {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+            _ = try await runtime.applyPin(pathString: "Pinned", request: .keep)
+
+            // Both directories go on the server. Under each, the system lists one item as
+            // pending: the download of the pinned directory's `sub`, and an edit to the
+            // note.
+            for directory in ["Pinned", "Work"] {
+                try await fake.apply(
+                    .delete(path: try RelativePath(string: directory), recursive: true))
+            }
+            let (sub, _) = try await runtime.identifier(forPath: "Pinned/sub")
+            let (note, _) = try await runtime.identifier(forPath: "Work/note.txt")
+            harness.replica.setPendingItems(
+                [
+                    PendingItem(identifier: sub, isUploading: false, isDownloading: true),
+                    PendingItem(identifier: note, isUploading: true, isDownloading: false),
+                ],
+                locationID: location.id)
+
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment, now: harness.clock.now())
+            #expect(await detector.currentTier() == .poll)
+            let application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.errors.isEmpty, "D13: \(application.errors)")
+
+            #expect(
+                (try? await runtime.identifier(forPath: "Pinned")) == nil,
+                "D13: the pinned directory's deletion is applied")
+            #expect(
+                try await runtime.pinMarkers().pinRoots.isEmpty, "D13: and its pin went with it")
+            let held = Set(try await runtime.heldReport().compactMap { $0["path"] as? String })
+            #expect(held == ["Work"], "D13: the directory with the edit is held")
+
+            // Only an item that says both is left out. One that leaves either flag
+            // unanswered, or is downloading a new version under an edit, holds: a hold
+            // loses nothing.
+            let holding: [(Bool?, Bool?)] = [(nil, nil), (nil, true), (true, true), (false, false)]
+            for (uploading, downloading) in holding {
+                #expect(
+                    PendingItem(
+                        identifier: note, isUploading: uploading, isDownloading: downloading
+                    ).awaitsUpload,
+                    "D13: uploading \(String(describing: uploading)), downloading \(String(describing: downloading))")
+            }
+        }
+
         // MARK: The tree both halves start from
 
         static func photo(_ index: Int) -> String {

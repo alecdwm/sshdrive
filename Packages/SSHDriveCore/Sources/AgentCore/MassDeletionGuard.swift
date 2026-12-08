@@ -55,7 +55,7 @@ public struct MassDeletionGuard: Sendable {
         public var knownNonHiddenCount: Int
         /// Paths the listing did not mention.
         public var missing: [Data]
-        /// Paths the system lists in `enumeratorForPendingItems()`.
+        /// Paths the system lists in `enumeratorForPendingItems()` as awaiting an upload.
         public var pending: Set<Data>
         /// path -> first-missing time, from the `held` table.
         public var alreadyHeld: [Data: Double]
