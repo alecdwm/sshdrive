@@ -596,15 +596,21 @@ extension AgentScenarios {
                 try await harness.manager.addDomain(for: location)
             }
 
+            // Each section arms a 20 s deadline, and the stuck one parks in the call. The
+            // clock moves past the deadlines only once both are armed and the healthy
+            // section has finished, which takes its deadline off the clock's waiters: two
+            // armed and one still parked. Moved any sooner, a deadline armed after the move
+            // never goes off and the report never returns, or the healthy section runs out
+            // as well.
+            let deadline = clock.uptime() + Deadline.statusSeconds
+            let armedBefore = clock.requestedSleeps.filter { $0 == Deadline.statusSeconds }.count
             let report = Task { try await harness.control("status", [:]) }
-            // Both sections are in flight and the stuck one is parked on the clock: three
-            // sleepers, the two deadlines and the parked call.
-            await harness.settle { harness.clock.sleeperCount >= 3 }
-            // Then let the healthy section run out. Its remaining work is a handful of
-            // in-memory reads, and `settle` is the suite's idiom for "let what was started
-            // run to a standstill"; a cancelled sleep is not removed from the driven
-            // clock's waiters, so the sleeper count cannot say it for us.
-            await harness.settle(timeoutSeconds: 1) { false }
+            @Sendable func armed() -> Bool {
+                clock.requestedSleeps.filter { $0 == Deadline.statusSeconds }.count
+                    >= armedBefore + 2 && clock.sleeperCount(until: deadline) == 1
+            }
+            await harness.settle(timeoutSeconds: 30) { armed() }
+            #expect(armed(), "N10: both sections armed, and the healthy one has finished")
             await harness.clock.advanceAndSettle(Deadline.statusSeconds)
 
             let rows = try #require(try await report.value["locations"] as? [[String: Any]])
