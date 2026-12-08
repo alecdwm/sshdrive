@@ -452,10 +452,10 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 143 ids in the fifteen families A to Q, and 126 of them are named in `Tests/`. The
-seventeen that are not are the outstanding work: `C3`-`C6`, `D7`, `D8`, `E1`, `E4`-`E6`, `F3`,
-`G7`, `K8`, `L2`, `M1`, `P6`, `P7`. Several of the behaviours behind them are covered by a unit
-test that does not name the id. The R family's rows are the resilience suite's, named after the
+There are 146 ids in the fifteen families A to Q, and 131 of them are named in `Tests/`. The
+fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
+`L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
+name the id. The R family's rows are the resilience suite's, named after the
 fault they apply.
 
 | Family | Covers | Design |
