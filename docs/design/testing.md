@@ -27,10 +27,12 @@ swift test
 cd ../../helper && cargo test && cargo clippy -- -D warnings
 ```
 
-No Mac, no VM, no network, no testbed, no `docker compose`. The run is 819 XCTest tests with 41
-skipped, 65 swift-testing tests in twelve suites, and 54 crate tests for the helper. The 41 skips
-are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on `SSHDRIVE_TESTBED=1`.
-The testbed answers the build VM and nothing else, so they are inert here.
+No Mac, no VM, no network, no testbed, no `docker compose`. The run is 951 XCTest tests with 41
+skipped, 214 swift-testing tests in sixteen suites, and 69 crate tests for the helper. 39 of the
+skips are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on
+`SSHDRIVE_TESTBED=1`. The testbed answers the build VM and nothing else, so they are inert here.
+The other two are the real keychain round trip and a check of a path in the app group container,
+and Linux has neither.
 
 Rows that need busybox skip by name on a box without it. `SSHDRIVE_TEST_BUSYBOX` names a busybox
 binary to use instead: Alpine's static build (the `busybox-static` apk) runs on any x86_64 Linux.
