@@ -1002,6 +1002,55 @@ extension AgentScenarios {
             #endif
         }
 
+        // MARK: H19 - stop() ends the loop wherever it finds it
+
+        /// **H19** - `stop()` returns once the loop has ended, wherever in the loop it
+        /// lands. The loop reads the schedule on the actor and starts its sleep on a second
+        /// visit, and a `stop()` can run between the two. The sleep the loop then reaches
+        /// must not start: it is a task of its own, so that `nudge()` can end it without
+        /// ending the loop, and a sleep started after `stop()` would hold it for the rest
+        /// of the interval - up to a minute in the agent, with `DomainManager` waiting on
+        /// it, and for ever on the driven clock. Each round stops a fresh loop a different
+        /// number of scheduler turns after starting it, which walks `stop()` across the
+        /// loop's first turns, the gap between them included.
+        @Test func h19StopEndsTheLoopWhereverItLands() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let runtime = try harness.makeRuntime(
+                location: location, transport: FakeTransport(root: "/srv/fake"))
+            try await runtime.start()
+
+            /// Set once `stop()` has returned.
+            final class Stopped: @unchecked Sendable {
+                private let lock = NSLock()
+                private var stopped = false
+                var value: Bool { lock.withLock { stopped } }
+                func set() { lock.withLock { stopped = true } }
+            }
+
+            for round in 0 ..< 1200 {
+                let detector = ChangeDetector(
+                    locationID: location.id, runtime: runtime, location: location,
+                    capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                    environment: harness.environment)
+                // Paused, the loop runs no cycle: it reads the schedule and sleeps.
+                await detector.setPaused(true)
+                await detector.start()
+                for _ in 0 ..< round % 60 { await Task.yield() }
+                let stopped = Stopped()
+                let stopping = Task {
+                    await detector.stop()
+                    stopped.set()
+                }
+                await harness.settle(timeoutSeconds: 5) { stopped.value }
+                #expect(stopped.value, "H19: round \(round): stop() is waiting for a sleep")
+                guard stopped.value else {
+                    stopping.cancel()
+                    break
+                }
+            }
+        }
+
         // MARK: Fixtures
 
         /// Every `viewed` row in the index, by path, with the time it was enumerated at.
