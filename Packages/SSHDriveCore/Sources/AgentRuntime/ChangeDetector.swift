@@ -43,6 +43,9 @@ public actor ChangeDetector {
     private var cycleInProgress = false
     /// Set by `requestCycleNow`: the next loop turn runs a cycle at once.
     private var cycleRequested = false
+    /// The deleted items, still listed as pending downloads, that `retryDeletedDownloads`
+    /// has signalled for: one signal per item, not one a cycle.
+    private var retriedDownloads: Set<String> = []
 
     /// `sshdrive debug watch --clock-skew <seconds>`: shifts the sweep's own reference,
     /// which is the only way to exercise the sweep's server-clock window from a
@@ -450,6 +453,11 @@ public actor ChangeDetector {
             // system come and read them.
             await environment.replica.signalWorkingSet(locationID: locationID)
         }
+        // After the signal, so the system has the deletion to read when it retries. The
+        // pending set is the one taken at the start, and a download stuck then whose row
+        // has gone since - in this cycle, or by a listing or a helper event before it - is
+        // what a deletion leaves behind.
+        await retryDeletedDownloads(pending)
 
         var outcome: [String: Any] = [
             "at": environment.clock.now(),
@@ -473,6 +481,35 @@ public actor ChangeDetector {
         }
         await runtime.recordWatchCycle(outcome)
         return application
+    }
+
+    /// A directory deleted on the server can otherwise stay in the mount for good. The
+    /// system removes it only once the eager listing a pin started under it has finished,
+    /// and a listing that failed `.cannotSynchronize` - a subdirectory the account could
+    /// not read - is one it never retries on its own (`MQ-087`). So when a download the
+    /// pending set lists has lost its row, the detector signals `.cannotSynchronize`
+    /// resolved: the system retries the listing at once, the agent answers `.noSuchItem`
+    /// and the directory goes. The signal also retries every other `.cannotSynchronize` in
+    /// the domain, once each, so it goes out once per such download and not every cycle
+    /// while the system still lists it.
+    private func retryDeletedDownloads(_ pending: [PendingItem]?) async {
+        guard let pending else { return }
+        let downloads = pending.filter { !$0.awaitsUpload }.map(\.identifier)
+        let deleted = Set(await runtime.identifiersWithoutRows(downloads))
+        retriedDownloads.formIntersection(deleted)
+        let fresh = deleted.subtracting(retriedDownloads)
+        guard !fresh.isEmpty else { return }
+        do {
+            try await environment.replica.signalCannotSynchronizeResolved(locationID: locationID)
+            retriedDownloads.formUnion(fresh)
+            Log.agent.notice(
+                "\(self.locationID, privacy: .public): \(fresh.count, privacy: .public) pending download(s) lost their rows; signalled cannotSynchronize resolved"
+            )
+        } catch {
+            Log.agent.error(
+                "\(self.locationID, privacy: .public): signalErrorResolved(cannotSynchronize) failed: \(error, privacy: .public)"
+            )
+        }
     }
 
     // MARK: Tier 2
@@ -721,6 +758,11 @@ public actor ChangeDetector {
         }
         guard !application.isEmpty else { return }
         await environment.replica.signalWorkingSet(locationID: locationID)
+        if application.deleted > 0 {
+            // At tier 2 the next cycle can be ten minutes away.
+            await retryDeletedDownloads(
+                await environment.replica.pendingItems(locationID: locationID))
+        }
         var outcome: [String: Any] = [
             "at": environment.clock.now(),
             "tier": "helper",

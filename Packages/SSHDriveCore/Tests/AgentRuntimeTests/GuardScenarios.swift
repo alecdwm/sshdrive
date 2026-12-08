@@ -4,7 +4,9 @@ import AgentRuntimeTestSupport
 import Config
 import Foundation
 import Index
+import ProviderCore
 import SFTP
+import ServerModel
 import Testing
 import XPCProtocols
 
@@ -181,6 +183,153 @@ extension AgentScenarios {
                     ).awaitsUpload,
                     "D13: uploading \(String(describing: uploading)), downloading \(String(describing: downloading))")
             }
+        }
+
+        /// **D14** (`MQ-087`) - a deleted directory's stuck download is retried.
+        ///
+        /// A pinned directory's eager listing of a subdirectory the account cannot read
+        /// fails `.cannotSynchronize`, which the system never retries on its own, and the
+        /// system keeps a deleted directory in the mount until that listing has finished.
+        /// So once a deletion takes the pinned directory, the agent signals
+        /// `.cannotSynchronize` resolved, after the working-set signal that carries the
+        /// deletion. It does so once, and not for a download whose row is still there, a
+        /// deletion that takes nothing pending, or an edit.
+        @Test func d14ADeletedDirectorysStuckDownloadIsRetried() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let directories = ["Docs", "Old", "Pinned", "Pinned/sub", "Work"]
+            for directory in directories {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            for file in ["Docs/a.txt", "Old/c.txt", "Pinned/sub/b.txt", "Work/note.txt"] {
+                try await fake.apply(
+                    .createFile(
+                        path: try RelativePath(string: file), contents: Data(file.utf8),
+                        mode: 0o644))
+            }
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in directories {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+            _ = try await runtime.applyPin(pathString: "Pinned", request: .keep)
+
+            // The system lists the download of the pinned directory's `sub`, whose
+            // listing failed, and an edit to the note.
+            let (sub, _) = try await runtime.identifier(forPath: "Pinned/sub")
+            let (note, _) = try await runtime.identifier(forPath: "Work/note.txt")
+            harness.replica.setPendingItems(
+                [
+                    PendingItem(identifier: sub, isUploading: false, isDownloading: true),
+                    PendingItem(identifier: note, isUploading: true, isDownloading: false),
+                ],
+                locationID: location.id)
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment, now: harness.clock.now())
+
+            try await fake.apply(.delete(path: try RelativePath(string: "Old"), recursive: true))
+            var application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.errors.isEmpty, "D14: \(application.errors)")
+            #expect(
+                (try? await runtime.identifier(forPath: "Old")) == nil,
+                "D14: a directory nothing pending sits in goes")
+            #expect(
+                harness.replica.cannotSynchronizeResolvedCount == 0,
+                "D14: and neither that nor a download whose row is there is signalled")
+
+            for directory in ["Pinned", "Work"] {
+                try await fake.apply(
+                    .delete(path: try RelativePath(string: directory), recursive: true))
+            }
+            harness.replica.resetCalls()
+            application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.errors.isEmpty, "D14: \(application.errors)")
+            #expect(
+                (try? await runtime.identifier(forPath: "Pinned/sub")) == nil,
+                "D14: the deletion takes the pending download's row")
+            let held = Set(try await runtime.heldReport().compactMap { $0["path"] as? String })
+            #expect(held == ["Work"], "D14: the edit holds its directory, as in D13")
+            let calls = harness.replica.calls
+            let resolved = calls.indices.filter {
+                if case .signalCannotSynchronizeResolved(location.id) = calls[$0] { return true }
+                return false
+            }
+            #expect(resolved.count == 1, "D14: one signal: \(calls)")
+            let workingSet = calls.firstIndex {
+                if case .signalEnumerator(location.id, ProviderItemIdentifier.workingSet.rawValue) = $0 {
+                    return true
+                }
+                return false
+            }
+            #expect(
+                workingSet != nil && resolved.first.map { workingSet! < $0 } == true,
+                "D14: after the working-set signal that carries the deletion: \(calls)")
+
+            // The system still lists the item until it has retried it.
+            _ = await detector.runCycle(now: harness.clock.now())
+            #expect(
+                harness.replica.cannotSynchronizeResolvedCount == 1,
+                "D14: and not again on the next cycle")
+        }
+
+        /// **D15** (`MQ-087`) - D14 at tier 2. The helper reports the pinned directory's
+        /// deletion as an event, which is applied at once and can come ten minutes before
+        /// the next cycle; the signal follows the event, with no sweep and no cycle.
+        @Test func d15AHelperDeletionRetriesAStuckDownload() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                let host = harness.host
+                for path in ["work", "work/pinned", "work/pinned/sub"] {
+                    host.makeDirectory(path)
+                }
+                host.writeFile("work/pinned/sub/b.txt", text: "bravo\n")
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas work/pinned") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "work/pinned"])
+                }
+                let runtime = try await harness.currentRuntime()
+                try await harness.perform("listing work/pinned") {
+                    for path in ["work", "work/pinned"] {
+                        _ = await runtime.listOne(Data(path.utf8))
+                    }
+                }
+                // The next cycle hands the helper the pin's root set.
+                try await harness.run(for: 70)
+                #expect(await harness.helperIsRunning(), "D15: at tier 2")
+
+                let sub = try await runtime.identifier(forPath: "work/pinned/sub").identifier
+                harness.replica.setPendingItems(
+                    [PendingItem(identifier: sub, isUploading: false, isDownloading: true)],
+                    locationID: harness.location.id)
+                // No cycle may run in the window: only the event can make the signal.
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                let sweeps = host.sweepCount
+                host.delete("work/pinned")
+                let signalled = try await harness.run(
+                    until: { harness.replica.cannotSynchronizeResolvedCount == 1 }, within: 10)
+                #expect(signalled, "D15: the deletion's event is followed by the signal")
+                #expect(
+                    await harness.indexRow("work/pinned/sub") == nil,
+                    "D15: the event took the pending download's row")
+                #expect(
+                    host.helperEvents.contains("delete work/pinned"),
+                    "D15: from the helper: \(host.helperEvents)")
+                #expect(host.sweepCount == sweeps, "D15: with no sweep")
+                await detector.setPaused(false)
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
         }
 
         // MARK: The tree both halves start from

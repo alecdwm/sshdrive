@@ -54,6 +54,10 @@ public protocol ReplicaControlling: Sendable {
 
     func signalEnumerator(locationID: String, container: ProviderItemIdentifier) async throws
     func signalErrorResolved(locationID: String) async throws
+    /// `signalErrorResolved(.cannotSynchronize)`. The system never retries an operation
+    /// that failed `.cannotSynchronize` on its own; this retries every one in the domain
+    /// at once (`MQ-087`).
+    func signalCannotSynchronizeResolved(locationID: String) async throws
 
     /// `enumeratorForMaterializedItems()`, drained. Nil means there is no manager for the
     /// domain, which is "no news" and never "the user evicted everything".

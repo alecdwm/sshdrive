@@ -644,3 +644,18 @@ holds no deletion. A download has no edit to strand, and a hold for it would nev
 directory deleted on the server leaves its eager download pending, the extension's listing of
 the path fails for as long as the row is there, and the row is there because the deletion is
 held. An item that leaves either flag unanswered holds.
+
+The download can still keep the deleted directory in the mount after the deletion is applied.
+The system removes a directory deleted through the working set only once the listing pending
+beneath it has finished, and a listing that failed `.cannotSynchronize` - a subdirectory the
+account cannot read gives one - is one it never retries on its own: an update of the extension
+or of macOS retries it, and so does `signalErrorResolved(.cannotSynchronize)` (`MQ-087`). So
+when a download the pending set lists has lost its row, the agent signals `.cannotSynchronize`
+resolved, after the working-set signal that carries the deletion: at the end of a cycle, and
+after a helper event that deleted something, because at tier 2 the next cycle can be ten
+minutes away. The system retries the listing at once, the agent answers `.noSuchItem`, and the
+directory leaves the mount within a second. The signal retries every other `.cannotSynchronize`
+in the domain too, once each: a listing that still cannot be read and an upload the server
+still refuses fail again and are throttled as they were. The agent sends it once per such
+download, not every cycle the system still lists it. A listing that failed `.noSuchItem`
+instead is retried on its own, after 6, 9 and then about 20 s, and needs nothing.

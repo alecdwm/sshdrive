@@ -98,6 +98,11 @@ struct FileProviderReplica: ReplicaControlling {
             .signalErrorResolved(NSFileProviderError(.serverUnreachable))
     }
 
+    func signalCannotSynchronizeResolved(locationID: String) async throws {
+        try await Self.manager(locationID)
+            .signalErrorResolved(NSFileProviderError(.cannotSynchronize))
+    }
+
     // MARK: The two enumerators the system keeps for us
 
     func materializedIdentifiers(locationID: String) async -> [String]? {
