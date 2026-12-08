@@ -195,31 +195,51 @@ extension AgentScenarios {
 
         /// **R6** - a sleep with no will-sleep message. The connection is still held on
         /// wake, half-open: the master process is alive and nothing on the far end
-        /// answers. It is checked with one round trip, dropped when that does not come back,
-        /// and replaced well inside the 45 s `ServerAliveInterval` would take.
+        /// answers. The wake message checks it with one round trip, shuts it down when
+        /// nothing comes back within `wakeCheckSeconds`, and connects once, well inside the
+        /// 45 s `ServerAliveInterval` would take. Afterwards the old master is gone, shut
+        /// down by the agent rather than by `ServerAliveInterval`; exactly one new master
+        /// runs, from one successful attempt; the location is connected; and three minutes
+        /// later it is still that master and the connection side has converged.
         @Test func r6AHalfOpenConnectionIsCheckedOnWake() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
                 try await harness.run(for: 10)
                 let first = try #require(harness.host.liveMasters.first)
+                #expect(harness.host.liveMasters.count == 1, "R6: one master before the sleep")
+                let before = harness.host.attempts.count
                 try await harness.sleepMac(willSleep: false)
                 harness.passTimeAsleep(20)
                 try await harness.wakeMac()
                 let wokeAt = harness.clock.now()
                 let back = try await harness.run(
                     until: {
-                        await Self.isConnected(harness)
-                            && harness.host.liveMasters.map(\.ordinal) != [first.ordinal]
+                        await Self.isConnected(harness) && !first.alive
+                            && harness.host.liveMasters.count == 1
                     },
                     within: 60)
-                #expect(back)
-                let replacedAt = try #require(harness.host.attempts.last).at
+                #expect(back, "R6: connected on one new master, the half-open one gone")
+                #expect(!first.alive, "R6: the half-open master is gone")
+                #expect(first.shutDownByClient, "R6: the agent shut it down, not ServerAliveInterval")
+                let newMasters = harness.host.masters.filter { $0.ordinal > first.ordinal }
+                #expect(newMasters.count == 1, "R6: exactly one new master, not \(newMasters.count)")
+                let second = try #require(newMasters.first)
+                #expect(harness.host.liveMasters.map(\.ordinal) == [second.ordinal])
+                let made = Self.attempts(harness, since: before)
+                #expect(
+                    made.map(\.succeeded) == [true],
+                    "R6: one attempt, and it connected: \(made.map(\.outcome))")
+                let replacedAt = try #require(made.last).at
                 #expect(
                     replacedAt - wokeAt <= ConnectionGate.wakeCheckSeconds + 1,
                     "R6: the wake check, not ServerAliveInterval, found it")
-                #expect(first.shutDownByClient, "R6: the half-open master was shut down by us")
                 try await harness.run(for: 180)
+                #expect(await Self.isConnected(harness), "R6: still connected")
+                #expect(
+                    harness.host.liveMasters.map(\.ordinal) == [second.ordinal],
+                    "R6: the new master stays the only one")
+                #expect(Self.attempts(harness, since: before).count == 1, "R6: no attempt after it")
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
             } catch {
