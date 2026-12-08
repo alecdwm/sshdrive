@@ -47,7 +47,7 @@ a TTL is per file. SFTP v3 carries nine status codes and no errno.
 - **helper**: static Rust binary shipped in `Contents/Resources/helper/`, uploaded to the server
   (tier 2 of `docs/design/change-detection.md`).
 
-`Apps/FileProvider` is six adapter files (979 lines) and `Apps/Agent` eleven (2,012 lines): they
+`Apps/FileProvider` is five adapter files (979 lines) and `Apps/Agent` ten (2,126 lines): they
 translate to and from Apple's types and decide nothing. **No branch worth testing may live under
 `Apps/`** - a new rule belongs in `ProviderCore` or `AgentRuntime` with a scenario beside it.
 

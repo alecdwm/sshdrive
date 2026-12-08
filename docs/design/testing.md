@@ -27,8 +27,8 @@ swift test
 cd ../../helper && cargo test && cargo clippy -- -D warnings
 ```
 
-No Mac, no VM, no network, no testbed, no `docker compose`. The run is 951 XCTest tests with 41
-skipped, 214 swift-testing tests in sixteen suites, and 69 crate tests for the helper. 39 of the
+No Mac, no VM, no network, no testbed, no `docker compose`. The run is 971 XCTest tests with 41
+skipped, 230 swift-testing tests in sixteen suites, and 69 crate tests for the helper. 39 of the
 skips are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on
 `SSHDRIVE_TESTBED=1`. The testbed answers the build VM and nothing else, so they are inert here.
 The other two are the real keychain round trip and a check of a path in the app group container,
@@ -76,9 +76,9 @@ reviewer should be able to read any file there in one sitting and find no branch
 
 | Target | Files | Lines | What is in it |
 |---|---|---|---|
-| `Apps/Agent` | 10 | 2,049 | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
+| `Apps/Agent` | 10 | 2,126 | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
 | `Apps/FileProvider` | 5 | 979 | [the extension](extension.md): `NSFileProviderReplicatedExtension`, the enumerator and observer adapters, `NSFileProviderItem` over an `ItemView`, the `NSXPCConnection` half |
-| `Apps/CLI` | 8 | 2,654 | argument parsing, output formatting, the XPC client |
+| `Apps/CLI` | 8 | 2,736 | argument parsing, output formatting, the XPC client |
 | `Apps/Askpass` | 1 | 97 | one prompt relayed to the agent |
 
 A new rule the extension follows belongs in `ProviderCore` with a scenario. A new rule the agent
@@ -424,8 +424,8 @@ deadlines the agent never really missed.
 
 ## The quirk catalogue
 
-`docs/quirks/` is the inventory of measured behaviour: [macos.md](../quirks/macos.md) (80 rows)
-and [servers.md](../quirks/servers.md) (82). [The catalog's README](../quirks/README.md) has the
+`docs/quirks/` is the inventory of measured behaviour: [macos.md](../quirks/macos.md) (87 rows)
+and [servers.md](../quirks/servers.md) (84). [The catalog's README](../quirks/README.md) has the
 row format and the steps that turn a measurement into a model rule and a scenario.
 
 `MQ` rows are keyed to a macOS version. `SQ` rows are keyed to a testbed service or a real server,
@@ -474,7 +474,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 163 ids in the fifteen families A to Q, and 148 of them are named in `Tests/`. The
+There are 177 ids in the fifteen families A to Q, and 162 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -580,6 +580,10 @@ fault they apply.
 | F9 | Repeated down/up cycles converge |
 | F10 | The authentication deadline re-arms once per trigger |
 | F11 | The path gate fails fast and spawns nothing |
+| F12 | Drops during a backoff leave its one retry asleep |
+| F13 | An attempt that outlives its gate shuts its master down |
+| F14 | A late failure from a replaced connection leaves its successor alone |
+| F15 | An overlapping path change leaves no location without a path |
 | F16 | The attended window ignores the wall clock |
 
 ### G - eviction and pinning
