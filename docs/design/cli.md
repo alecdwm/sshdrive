@@ -401,8 +401,9 @@ and the age of `at`. `count` and `firstAt` sit beside the entry's other keys and
 meaning, so a CLI that does not know them prints the entry once, as a failure at its last time.
 
 The last cycle line says `full sweep` for a full one and names what asked for it - a reconnect, a
-wake, the 30-minute insurance pass - in brackets:
-`last full sweep 2m ago (wake from a 612 s sleep, seen on the clocks): 4 changed, ...`.
+wake, the 30-minute insurance pass - in brackets: every request since the previous full sweep, in
+the order they came and each once, separated by semicolons:
+`last full sweep 2m ago (wake from a 612 s sleep, seen on the clocks; reconnect): 4 changed, ...`.
 
 ```
 $ sshdrive status

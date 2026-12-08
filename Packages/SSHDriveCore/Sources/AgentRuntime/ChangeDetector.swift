@@ -34,11 +34,11 @@ public actor ChangeDetector {
     private var lastTouch: Double?
     private var lastCycle: Double = 0
     private var cycles = 0
-    /// Set by a reconnect, a returning network path, a fresh working-set anchor, and the
-    /// 30-minute insurance pass. On reconnect after any outage every tier first runs one
-    /// full sweep, so changes made while disconnected are caught.
-    private var fullSweepPending = true
-    private var fullSweepReason = "first cycle"
+    /// What has asked for a full sweep since the last one, in the order it asked and each
+    /// reason once (`requestFullSweep`). On reconnect after any outage every tier first
+    /// runs one full sweep, so changes made while disconnected are caught, and so does
+    /// the first cycle.
+    private var fullSweepReasons = ["first cycle"]
     private var lastOutcome: [String: Any] = [:]
     private var cycleInProgress = false
     /// Set by `requestCycleNow`: the next loop turn runs a cycle at once.
@@ -72,8 +72,6 @@ public actor ChangeDetector {
     private var lastCycleSeconds: Double = 0
     /// Consecutive sweep timeouts, and the cycles that poll instead while they last.
     private var sweepBackoff = SweepTimeoutBackoff()
-    /// Set by an `overflow` event, which is answered with a sweep.
-    private var helperOverflowPending = false
     /// Serialises `ensureHelper` against itself, since a cycle, a reconnect and `add`'s
     /// settle can all ask for it. Set before the first suspension, so two callers can
     /// never both get past it: one stream per connection.
@@ -202,11 +200,12 @@ public actor ChangeDetector {
     /// Records a touch, which is what paces the poll cadence.
     public func noteTouch(now: Double? = nil) { lastTouch = now ?? environment.clock.now() }
 
-    /// A reconnect, a returning network path, or the extension handing out a fresh
-    /// working-set anchor. Every one of them means "run one full sweep at once".
+    /// A reconnect, a returning network path, a wake, the extension handing out a fresh
+    /// working-set anchor, or the helper's stream starting, ending or losing events. Every
+    /// one of them means "run one full sweep at once", and that sweep names every reason
+    /// asked for since the last one, so two triggers before one cycle are both on record.
     public func requestFullSweep(reason: String) {
-        fullSweepPending = true
-        fullSweepReason = reason
+        if !fullSweepReasons.contains(reason) { fullSweepReasons.append(reason) }
     }
 
     /// The connection came up. Called by `DomainManager` from the gate's connected hook,
@@ -292,6 +291,9 @@ public actor ChangeDetector {
         _ = try? await runtime.refreshRootSet(materializedIdentifiers: identifiers)
     }
 
+    /// The reason a full cycle run by `sshdrive debug watch --full` gives.
+    public static let forcedSweepReason = "debug watch --full"
+
     public func setClockSkew(seconds: Int64) { clockSkewSeconds = seconds }
     public func setPaused(_ value: Bool) { paused = value }
 
@@ -324,13 +326,6 @@ public actor ChangeDetector {
             ladder.noteTierHealthy(now: now)
         }
 
-        var full = forceFull || fullSweepPending
-        var reason = full ? fullSweepReason : "cycle"
-        // "a sweep still runs every 30 min as insurance against missed events."
-        if !full, PollSchedule.insuranceDue(lastFullSweep: await runtime.lastFullSweep(), now: now) {
-            full = true
-            reason = "30-minute insurance sweep"
-        }
         // The cycle's own stopwatch, on the agent's clock like every other time here: a
         // cycle's duration is what paces the next interval, and a scenario that asserts
         // the pacing has to be able to make a cycle take 56.8 s without taking 56.8 s
@@ -356,19 +351,36 @@ public actor ChangeDetector {
         var tierUsed = ladder.tier
         var sweepNote: String?
 
+        // A stream that starts here asks for the full sweep that covers what changed on
+        // the server before it was watching, and this cycle's sweep can answer it: so the
+        // stream is started before the cycle decides whether it is a full one.
+        if ladder.tier == .helper { await ensureHelper() }
+
+        // Every full sweep asked for until now is this cycle's to answer. One asked for
+        // while the cycle lists - a reconnect or a wake in the middle of it - waits for
+        // the next cycle, because this cycle's listing may have run before what it was
+        // asked to catch.
+        var reasons = fullSweepReasons
+        fullSweepReasons.removeAll()
+        if forceFull, !reasons.contains(Self.forcedSweepReason) {
+            reasons.append(Self.forcedSweepReason)
+        }
+        // "a sweep still runs every 30 min as insurance against missed events."
+        if reasons.isEmpty,
+            PollSchedule.insuranceDue(lastFullSweep: await runtime.lastFullSweep(), now: now)
+        {
+            reasons = ["30-minute insurance sweep"]
+        }
+        let full = !reasons.isEmpty
+        let reason = full ? reasons.joined(separator: "; ") : "cycle"
+
         var handledByHelper = false
         if ladder.tier == .helper {
-            await ensureHelper()
             // The helper replaces the schedule with events; a sweep still runs every
             // 30 min as insurance against missed events. So an ordinary cycle
             // at tier 2 costs one root-set refresh and nothing on the wire; only a full
             // pass - reconnect, a fresh anchor, the insurance timer, or an `overflow` the
             // helper reported - runs a sweep.
-            if helperOverflowPending {
-                helperOverflowPending = false
-                full = true
-                reason = "the helper reported an overflow"
-            }
             if let helper, await helper.state == .running {
                 await pushRootsToHelper()
                 if full {
@@ -445,7 +457,6 @@ public actor ChangeDetector {
         application.listedDirectories += rechecks.listedDirectories
 
         if full { await runtime.setLastFullSweep(now) }
-        fullSweepPending = false
         cycles += 1
 
         if !application.isEmpty {
@@ -734,7 +745,6 @@ public actor ChangeDetector {
     /// One batch of NDJSON events, applied to the index and signalled to the system.
     private func handleHelperEvents(_ events: [HelperEvent]) async {
         if events.contains(where: { $0.kind == .overflow }) {
-            helperOverflowPending = true
             // An overflow means events were lost, and waiting up to a minute for the next
             // cycle to notice is exactly the window the sweep exists to close.
             requestFullSweep(reason: "the helper reported an overflow")
