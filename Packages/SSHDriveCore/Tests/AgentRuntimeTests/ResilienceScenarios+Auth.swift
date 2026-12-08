@@ -12,10 +12,11 @@ import Testing
 /// due five minutes after the refusal (+/-20 % jitter, like every interval the breaker
 /// keeps) and which never waits more than thirty, and at most once early in each of its
 /// intervals, on wake, a network-path change or a screen unlock that comes more than a
-/// minute after the last attempt. A deadline stop on a location that depends on a key
-/// agent keeps its presence-gated re-arm, so an unattended Mac never makes a security key
-/// blink. A refused password is the one terminal case, and has its row in
-/// `ConnectionResilienceScenarios`.
+/// minute after the last attempt. A wake or a path change behind the locked screen leaves
+/// that attempt to the unlock, so the rows that are about a path change put the user at
+/// the Mac. A deadline stop on a location that depends on a key agent keeps its
+/// presence-gated re-arm, so an unattended Mac never makes a security key blink. A refused
+/// password is the one terminal case, and has its row in `ConnectionResilienceScenarios`.
 extension AgentScenarios.ResilienceScenarios {
 
     /// The attempts whose outcome contains `text`, oldest first.
@@ -48,13 +49,15 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R16** - refused at the reconnect, and a path change half a minute later is
-    /// merged into that attempt. One more a minute after it is the interval's early
-    /// attempt, and is refused too; a third change in the same interval makes no attempt
-    /// at all. The slow timer, which the early attempt did not move, brings it back.
+    /// **R16** - refused at the reconnect, with the user at the Mac, and a path change
+    /// half a minute later is merged into that attempt. One more a minute after it is the
+    /// interval's early attempt, and is refused too; a third change in the same interval
+    /// makes no attempt at all. The slow timer, which the early attempt did not move,
+    /// brings it back.
     @Test func r16ARefusedKeyIsRetriedOnAPathChange() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
+            harness.base.presence.setPresent()
             harness.host.failAuthentication(times: 2)
             harness.host.severConnections()
             Self.changeTheServer(harness)
@@ -195,7 +198,7 @@ extension AgentScenarios.ResilienceScenarios {
     /// **R18** - the Mac joins a network where the server's name answers with a different
     /// host key (a captive portal, a hotel's DNS), stays there twenty minutes, and comes
     /// home. While the key is wrong the agent retries only on the slow cadence; back home,
-    /// the path change brings it back.
+    /// with the user at the Mac, the path change brings it back.
     @Test func r18AWrongHostKeyOnAForeignNetwork() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
@@ -213,6 +216,7 @@ extension AgentScenarios.ResilienceScenarios {
                 Self.gaps(refused).allSatisfy { $0 >= 60 },
                 "refused attempts \(Self.gaps(refused)) s apart")
             harness.host.failHostKey(false)
+            harness.base.presence.setPresent()
             try await harness.setNetworkPath(false)
             try await harness.run(for: 2)
             try await harness.setNetworkPath(true)

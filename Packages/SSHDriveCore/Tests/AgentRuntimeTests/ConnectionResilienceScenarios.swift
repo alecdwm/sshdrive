@@ -427,15 +427,16 @@ extension AgentScenarios {
 
         /// **R16** - the home directory is not mounted yet, so the server refuses every key
         /// in it: twice, once at wake and once on the network change a minute later, which
-        /// is the stop's one early attempt. The refusal stops the fast backoff, the early
-        /// attempt leaves the slow retry where it was, and that retry brings the location
-        /// back within one interval of the home mounting, with no user action and no
-        /// attempt in between.
+        /// is the stop's one early attempt - the user is at the Mac, so neither is left to
+        /// an unlock. The refusal stops the fast backoff, the early attempt leaves the slow
+        /// retry where it was, and that retry brings the location back within one interval
+        /// of the home mounting, with no user action and no attempt in between.
         @Test func r16ARefusalIsRetriedSlowlyAndRecovers() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
                 try await harness.run(for: 10)
+                harness.base.presence.setPresent()
                 try await harness.sleepMac()
                 // In place before the clock passes: every timer that came due during the
                 // sleep goes off at the wake, and any of them may be the first attempt.
@@ -487,7 +488,8 @@ extension AgentScenarios {
 
         /// **R16**, a refusal that lasts: an hour of it costs at most five attempts, each
         /// at least four minutes after the last, and a screen unlock afterwards is one
-        /// attempt at once.
+        /// attempt at once. The slow timer's attempts were made behind the locked screen,
+        /// so the unlock is not merged into the last of them, however recent.
         @Test func r16ALastingRefusalCostsTheSlowCadenceAndNoMore() async throws {
             let harness = try Self.makeHarness()
             do {
@@ -506,11 +508,10 @@ extension AgentScenarios {
                 #expect(gaps.allSatisfy { $0 >= 240 }, "R16: never faster than the slow cadence: \(gaps)")
 
                 harness.host.failAuthentication(times: 0)
-                // The unlock is an early attempt only past the debounce of the last one.
-                if let last = refused.last?.at, harness.clock.now() - last < 61 {
-                    try await harness.run(for: 61 - (harness.clock.now() - last))
-                }
+                let refusals = await harness.gateReport()["refusalsInLastTenMinutes"] as? Int
+                #expect((refusals ?? 0) < 4, "R16: the slow cadence never fills the budget: \(refusals ?? -1)")
                 let unlockedAt = harness.clock.now()
+                harness.base.presence.setPresent()
                 await harness.base.screenLock.unlock()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 let report = await harness.gateReport()
@@ -569,6 +570,126 @@ extension AgentScenarios {
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 #expect(back)
                 #expect(Self.attempts(harness, since: before).count == 2)
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// The stop the next three start from: every key refused while the screen is
+        /// locked, so the refusal, and the slow retry four to six minutes after it, belong
+        /// to nobody at the Mac. Answers the attempt count before the refusal.
+        static func refusedBehindTheLockedScreen(_ harness: ResilienceHarness) async throws -> Int {
+            try await harness.start()
+            try await harness.run(for: 10)
+            harness.host.failAuthentication(times: 1000)
+            let before = harness.host.attempts.count
+            harness.host.severConnections()
+            let stopped = try await harness.run(
+                until: { await harness.gateReport()["stopped"] as? Bool == true }, within: 120)
+            #expect(stopped)
+            #expect(await harness.gateReport()["lastClassification"] as? String == "authenticationFailed")
+            return before
+        }
+
+        /// **R16**, a lid opened onto the locked screen. The Mac wakes and the network
+        /// path comes back with nobody signed in yet, and an attempt then would meet
+        /// whatever refused the last one - a key agent, a keychain or a person not there
+        /// yet - so neither makes one, and the interval's early attempt is left unspent.
+        /// The unlock ten seconds later makes it, at once, and it connects.
+        @Test func r16ALidOpenedOntoTheLockedScreenLeavesTheAttemptToTheUnlock() async throws {
+            let harness = try Self.makeHarness()
+            do {
+                let before = try await Self.refusedBehindTheLockedScreen(harness)
+                try await harness.sleepMac()
+                harness.passTimeAsleep(120)
+                try await harness.wakeMac()
+                try await harness.setNetworkPath(false)
+                try await harness.setNetworkPath(true)
+                try await harness.run(for: 10)
+                #expect(
+                    Self.attempts(harness, since: before).map(\.succeeded) == [false],
+                    "R16: no attempt behind the locked screen")
+                let report = await harness.gateReport()
+                #expect(report["stopped"] as? Bool == true)
+                #expect(report["earlyRetryUsed"] as? Bool == false, "R16: the allowance is kept")
+
+                harness.host.failAuthentication(times: 0)
+                harness.base.presence.setPresent()
+                let unlockedAt = harness.clock.now()
+                await harness.base.screenLock.unlock()
+                let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
+                let afterUnlock = await harness.gateReport()
+                #expect(back, "R16: the unlock is the early attempt: \(afterUnlock)")
+                let made = Self.attempts(harness, since: before)
+                #expect(made.map(\.succeeded) == [false, true])
+                #expect((made.last?.at ?? .infinity) - unlockedAt < 2, "R16: at once")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R16**, a lid opened with the user there. The wake is the interval's early
+        /// attempt, the key is still refused, and the unlock and the path change in the
+        /// seconds after it make none: one early attempt per interval, and the slow timer,
+        /// which the early attempt did not move, is the next.
+        @Test func r16AWakeWithTheUserThereSpendsTheAttemptAndTheUnlockMakesNone() async throws {
+            let harness = try Self.makeHarness()
+            do {
+                let before = try await Self.refusedBehindTheLockedScreen(harness)
+                try await harness.sleepMac()
+                harness.passTimeAsleep(60)
+                harness.base.presence.setPresent()
+                try await harness.wakeMac()
+                try await harness.run(for: 10)
+                #expect(Self.attempts(harness, since: before).map(\.succeeded) == [false, false])
+                #expect(await harness.gateReport()["earlyRetryUsed"] as? Bool == true)
+                await harness.base.screenLock.unlock()
+                try await harness.setNetworkPath(false)
+                try await harness.setNetworkPath(true)
+                // Past the debounce, and still short of the slow retry.
+                try await harness.run(for: 70)
+                await harness.base.screenLock.unlock()
+                try await harness.run(for: 10)
+                #expect(
+                    Self.attempts(harness, since: before).count == 2,
+                    "R16: one early attempt in the interval: \(Self.attempts(harness, since: before).map(\.outcome))")
+                let next = await harness.gateReport()["nextAttemptSeconds"] as? Double
+                #expect(next != nil, "R16: the slow retry is still scheduled")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R16**, the slow timer's attempt made behind the locked screen and refused, and
+        /// the user unlocking seconds later. The attempt could not have had what the
+        /// unlock brings, so the unlock is not merged into it: it is the interval's early
+        /// attempt, at once.
+        @Test func r16AnUnlockSecondsAfterALockedAttemptIsNotMergedIntoIt() async throws {
+            let harness = try Self.makeHarness()
+            do {
+                let before = try await Self.refusedBehindTheLockedScreen(harness)
+                harness.maxStep = 5
+                let retried = try await harness.run(
+                    until: { Self.attempts(harness, since: before).count == 2 }, within: 400)
+                harness.maxStep = 1
+                #expect(retried, "the slow retry came due")
+                try await harness.run(for: 5)
+                let lastAttempt = Self.attempts(harness, since: before).last?.at ?? 0
+                #expect(harness.clock.now() - lastAttempt < 60, "inside the debounce")
+
+                harness.host.failAuthentication(times: 0)
+                harness.base.presence.setPresent()
+                let unlockedAt = harness.clock.now()
+                await harness.base.screenLock.unlock()
+                let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
+                let afterUnlock = await harness.gateReport()
+                #expect(back, "R16: the unlock is not merged into the locked attempt: \(afterUnlock)")
+                let made = Self.attempts(harness, since: before)
+                #expect(made.map(\.succeeded) == [false, false, true])
+                #expect((made.last?.at ?? .infinity) - unlockedAt < 2, "R16: at once")
             } catch {
                 Issue.record(error)
             }
@@ -649,8 +770,8 @@ extension AgentScenarios {
 
         /// **R18** - a foreign network whose server presents another host key. Every retry
         /// is a fresh `ssh` that checks `known_hosts`, so the location never connects there,
-        /// and it tries no faster than the slow cadence. Home again, the path change is one
-        /// attempt at once and it connects.
+        /// and it tries no faster than the slow cadence. Home again with the user at the
+        /// Mac, the path change is one attempt at once and it connects.
         @Test func r18AChangedHostKeyNeverConnectsAndRecoversAtHome() async throws {
             let harness = try Self.makeHarness()
             do {
@@ -669,6 +790,7 @@ extension AgentScenarios {
                 #expect(await harness.gateReport()["lastClassification"] as? String == "hostKeyFailed")
 
                 harness.host.failHostKey(false)
+                harness.base.presence.setPresent()
                 try await harness.setNetworkPath(false)
                 let homeAt = harness.clock.now()
                 try await harness.setNetworkPath(true)

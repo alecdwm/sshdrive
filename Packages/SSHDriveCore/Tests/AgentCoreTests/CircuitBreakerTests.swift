@@ -197,7 +197,7 @@ final class CircuitBreakerTests: XCTestCase {
         var breaker = self.breaker()
         _ = breaker.admit(now: 0)
         breaker.attemptFailed(.hostKeyFailed, now: 0)
-        XCTAssertTrue(breaker.retryStopNow(now: 70))
+        XCTAssertEqual(breaker.retryStopNow(now: 70, trigger: .wake(screenLocked: false)), .attempt)
         XCTAssertEqual(breaker.admit(now: 70), .connect)
         breaker.attemptFailed(.hostKeyFailed, now: 71)
         XCTAssertEqual(breaker.stopRetryLevel, 0)
@@ -211,18 +211,27 @@ final class CircuitBreakerTests: XCTestCase {
     }
 
     /// A lid opening is a wake, the network path and an unlock within seconds. The first
-    /// is the attempt, and the other two are merged into it.
+    /// is the attempt, and the other two make none.
     func testEarlyRetriesWithinTheDebounceAreMerged() {
         var breaker = self.breaker()
         _ = breaker.admit(now: 0)
         breaker.attemptFailed(.authenticationFailed, now: 1)
-        XCTAssertFalse(breaker.retryStopNow(now: 30), "30 s after the refusal: merged into it")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 30, trigger: .wake(screenLocked: false)), .merged,
+            "30 s after the refusal: merged into it")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 31, trigger: .screenUnlock), .merged,
+            "an unlock is merged into an attempt made with the screen unlocked")
         XCTAssertFalse(breaker.earlyRetryUsed, "a merged event does not use the allowance")
-        XCTAssertTrue(breaker.retryStopNow(now: 100))
+        XCTAssertEqual(breaker.retryStopNow(now: 100, trigger: .wake(screenLocked: false)), .attempt)
         XCTAssertEqual(breaker.admit(now: 100), .connect)
         breaker.attemptFailed(.authenticationFailed, now: 101)
-        XCTAssertFalse(breaker.retryStopNow(now: 103), "the path, 3 s after the wake")
-        XCTAssertFalse(breaker.retryStopNow(now: 110), "the unlock, 10 s after it")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 103, trigger: .networkPath(screenLocked: false)),
+            .allowanceSpent, "the path, 3 s after the wake")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 110, trigger: .screenUnlock), .allowanceSpent,
+            "the unlock, 10 s after it")
         XCTAssertEqual(breaker.admit(now: 110), .failFast(.stopped(.authenticationFailed)))
     }
 
@@ -233,16 +242,22 @@ final class CircuitBreakerTests: XCTestCase {
         var breaker = self.breaker()
         _ = breaker.admit(now: 0)
         breaker.attemptFailed(.authenticationFailed, now: 0)
-        XCTAssertTrue(breaker.retryStopNow(now: 100))
+        XCTAssertEqual(breaker.retryStopNow(now: 100, trigger: .wake(screenLocked: false)), .attempt)
         _ = breaker.admit(now: 100)
         breaker.attemptFailed(.authenticationFailed, now: 100)
-        XCTAssertFalse(breaker.retryStopNow(now: 200), "the allowance is spent")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 200, trigger: .screenUnlock), .allowanceSpent,
+            "the allowance is spent")
         XCTAssertEqual(breaker.stopRetryAt, 300)
         XCTAssertEqual(breaker.admit(now: 300), .connect)
         breaker.attemptFailed(.authenticationFailed, now: 300)
         XCTAssertEqual(breaker.stopRetryAt, 900)
-        XCTAssertFalse(breaker.retryStopNow(now: 330), "debounced after the scheduled retry")
-        XCTAssertTrue(breaker.retryStopNow(now: 400), "a new interval, a new allowance")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 330, trigger: .networkPath(screenLocked: false)), .merged,
+            "debounced after the scheduled retry")
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 400, trigger: .networkPath(screenLocked: false)), .attempt,
+            "a new interval, a new allowance")
     }
 
     /// The worst case the slow schedule allows, every early retry taken as soon as the
@@ -257,7 +272,7 @@ final class CircuitBreakerTests: XCTestCase {
         var now = 0.0
         while now < 4 * 3600 {
             now += 1
-            if breaker.retryStopNow(now: now) {
+            if breaker.retryStopNow(now: now, trigger: .wake(screenLocked: false)) == .attempt {
                 XCTAssertEqual(breaker.admit(now: now), .connect)
                 attempts.append(now)
                 breaker.attemptFailed(.authenticationFailed, now: now)
@@ -277,6 +292,166 @@ final class CircuitBreakerTests: XCTestCase {
         XCTAssertTrue(gaps.allSatisfy { $0 >= 60 }, "\(gaps)")
     }
 
+    // MARK: Rule 4 - the screen lock
+
+    /// A wake or a path change behind a locked screen would meet whatever refused the
+    /// last attempt, and spend the allowance the unlock needs. It makes no attempt and
+    /// leaves the allowance where it is; the unlock makes the attempt.
+    func testAWakeOrAPathChangeWhileLockedLeavesTheAttemptToTheUnlock() {
+        for classification in [SSHExitClassification.authenticationFailed, .hostKeyFailed] {
+            var breaker = self.breaker()
+            _ = breaker.admit(now: 0)
+            breaker.attemptFailed(classification, now: 0)
+            XCTAssertEqual(
+                breaker.retryStopNow(now: 120, trigger: .wake(screenLocked: true)),
+                .deferredToUnlock)
+            XCTAssertEqual(
+                breaker.retryStopNow(now: 125, trigger: .networkPath(screenLocked: true)),
+                .deferredToUnlock)
+            XCTAssertFalse(breaker.earlyRetryUsed)
+            XCTAssertEqual(breaker.admit(now: 125), .failFast(.stopped(classification)))
+            XCTAssertEqual(breaker.retryStopNow(now: 135, trigger: .screenUnlock), .attempt)
+            XCTAssertEqual(breaker.admit(now: 135), .connect)
+            breaker.attemptFailed(classification, now: 136)
+            XCTAssertEqual(breaker.stopRetryAt, 300, "the interval's own retry stays where it was")
+            XCTAssertEqual(
+                breaker.retryStopNow(now: 200, trigger: .wake(screenLocked: false)),
+                .allowanceSpent)
+        }
+    }
+
+    /// The slow timer attempts whether the screen is locked or not, and behind a locked
+    /// screen it is refused like the attempt before it. The unlock seconds later is the
+    /// first moment an attempt can work, and it is not merged into the locked one.
+    func testAnUnlockIsNeverMergedIntoAnAttemptMadeWhileLocked() {
+        var breaker = self.breaker()
+        _ = breaker.admit(now: 0)
+        breaker.attemptFailed(.authenticationFailed, now: 0)
+        XCTAssertEqual(breaker.admit(now: 300, screenLocked: true), .connect,
+                       "the slow timer attempts whether the screen is locked or not")
+        XCTAssertTrue(breaker.lastAttemptWhileLocked)
+        breaker.attemptFailed(.authenticationFailed, now: 301)
+        XCTAssertEqual(breaker.retryStopNow(now: 311, trigger: .screenUnlock), .attempt)
+        XCTAssertEqual(breaker.admit(now: 311), .connect)
+        XCTAssertFalse(breaker.lastAttemptWhileLocked)
+        breaker.attemptSucceeded()
+        XCTAssertEqual(breaker.admit(now: 312), .proceed)
+    }
+
+    /// Only the unlock is exempt from the debounce, and only after a locked attempt: a
+    /// wake or a path change seconds after a locked attempt is still merged, whatever the
+    /// screen says now.
+    func testOnlyTheUnlockSkipsTheDebounceAfterALockedAttempt() {
+        var breaker = self.breaker()
+        _ = breaker.admit(now: 0, screenLocked: true)
+        breaker.attemptFailed(.authenticationFailed, now: 1)
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 20, trigger: .wake(screenLocked: false)), .merged)
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 25, trigger: .networkPath(screenLocked: false)), .merged)
+        XCTAssertEqual(breaker.retryStopNow(now: 30, trigger: .screenUnlock), .attempt)
+    }
+
+    /// The four in ten minutes is a rule of its own. An early attempt just before the
+    /// scheduled retry pushes that retry out to the debounce after it; two scheduled
+    /// retries made with the screen locked, each followed a second later by an unlock that
+    /// is not merged into it, would then make five refused attempts in 541 s. The fifth
+    /// waits until the first has left the window.
+    func testTheRefusalBudgetHoldsTheUnlockThatWouldBeTheFifthInTenMinutes() {
+        var breaker = CircuitBreaker(jitter: { $0 * 0.8 })
+        _ = breaker.admit(now: 0)
+        breaker.attemptFailed(.authenticationFailed, now: 0)
+        XCTAssertEqual(breaker.stopRetryAt, 240)
+
+        XCTAssertEqual(breaker.retryStopNow(now: 230, trigger: .wake(screenLocked: false)), .attempt)
+        XCTAssertEqual(breaker.admit(now: 230), .connect)
+        breaker.attemptFailed(.authenticationFailed, now: 230)
+        XCTAssertEqual(breaker.stopRetryAt, 290)
+
+        XCTAssertEqual(breaker.admit(now: 290, screenLocked: true), .connect)
+        breaker.attemptFailed(.authenticationFailed, now: 290)
+        XCTAssertEqual(breaker.retryStopNow(now: 291, trigger: .screenUnlock), .attempt)
+        XCTAssertEqual(breaker.admit(now: 291), .connect)
+        breaker.attemptFailed(.authenticationFailed, now: 291)
+        XCTAssertEqual(breaker.stopRetryAt, 770)
+
+        XCTAssertEqual(breaker.admit(now: 770, screenLocked: true), .connect)
+        breaker.attemptFailed(.authenticationFailed, now: 770)
+        XCTAssertEqual(breaker.refusals(inWindowEndingAt: 771), 4)
+        XCTAssertEqual(breaker.retryStopNow(now: 771, trigger: .screenUnlock), .overBudget)
+        XCTAssertFalse(breaker.earlyRetryUsed, "held back, not spent")
+        XCTAssertEqual(breaker.admit(now: 771), .failFast(.stopped(.authenticationFailed)))
+        XCTAssertEqual(breaker.retryStopNow(now: 829, trigger: .screenUnlock), .overBudget)
+        XCTAssertEqual(breaker.retryStopNow(now: 830, trigger: .screenUnlock), .attempt)
+    }
+
+    /// Wake, path changes, locks and unlocks in any order against a server that refuses
+    /// everything, every early attempt the rules allow taken at once, and the screen often
+    /// locked just before the slow timer fires and unlocked seconds after it. Whatever the
+    /// order, never more than four attempts in any ten minutes and ten in the first hour;
+    /// and the sequences do reach the case the budget is there for.
+    func testTheRefusalBudgetHoldsOverMixedTriggers() {
+        var heldByTheBudget = 0
+        for seed in UInt64(1)...60 {
+            for factor in [0.8, 1.0, 1.2] {
+                var random = SplitMix64(seed: seed)
+                var breaker = CircuitBreaker(jitter: { $0 * factor })
+                var locked = false
+                var lockedAttemptAt: Double?
+                var attempts: [Double] = [0]
+                _ = breaker.admit(now: 0)
+                breaker.attemptFailed(.authenticationFailed, now: 0)
+                var now = 0.0
+                while now < 2 * 3600 {
+                    now += 1
+                    var trigger: CircuitBreaker.EarlyRetryTrigger?
+                    if locked, let at = lockedAttemptAt, now - at <= 5,
+                        Int.random(in: 0..<3, using: &random) == 0
+                    {
+                        locked = false
+                        trigger = .screenUnlock
+                    } else if !locked, let due = breaker.stopRetryAt, due - now >= 0,
+                        due - now < 3, Int.random(in: 0..<2, using: &random) == 0
+                    {
+                        locked = true
+                    } else {
+                        switch Int.random(in: 0..<1000, using: &random) {
+                        case 0..<6: locked = true
+                        case 6..<12 where locked:
+                            locked = false
+                            trigger = .screenUnlock
+                        case 12..<16: trigger = .wake(screenLocked: locked)
+                        case 16..<20: trigger = .networkPath(screenLocked: locked)
+                        default: break
+                        }
+                    }
+                    if let trigger {
+                        let outcome = breaker.retryStopNow(now: now, trigger: trigger)
+                        if outcome == .overBudget { heldByTheBudget += 1 }
+                        if outcome == .attempt {
+                            XCTAssertEqual(breaker.admit(now: now, screenLocked: locked), .connect)
+                            attempts.append(now)
+                            breaker.attemptFailed(.authenticationFailed, now: now)
+                            continue
+                        }
+                    }
+                    if case .connect = breaker.admit(now: now, screenLocked: locked) {
+                        attempts.append(now)
+                        if locked { lockedAttemptAt = now }
+                        breaker.attemptFailed(.authenticationFailed, now: now)
+                    }
+                }
+                let context = "seed \(seed), jitter \(factor): \(attempts)"
+                let busiestTenMinutes = attempts.map { start in
+                    attempts.filter { $0 >= start && $0 < start + 600 }.count
+                }.max() ?? 0
+                XCTAssertLessThanOrEqual(busiestTenMinutes, 4, context)
+                XCTAssertLessThanOrEqual(attempts.filter { $0 < 3600 }.count, 10, context)
+            }
+        }
+        XCTAssertGreaterThan(heldByTheBudget, 0, "no sequence reached the budget")
+    }
+
     /// A refused password is retried by nothing: no slow timer, and no wake, path change
     /// or unlock. Only `clearStop` - `debug breaker --connect` - lets an attempt out.
     func testARefusedPasswordIsNeverRetriedOnItsOwn() {
@@ -285,7 +460,12 @@ final class CircuitBreakerTests: XCTestCase {
         breaker.attemptFailed(.passwordRefused, now: 0)
         XCTAssertTrue(breaker.isStopped)
         XCTAssertNil(breaker.stopRetryAt)
-        XCTAssertFalse(breaker.retryStopNow(now: 1000))
+        for trigger in [
+            CircuitBreaker.EarlyRetryTrigger.wake(screenLocked: false), .networkPath(screenLocked: false),
+            .screenUnlock,
+        ] {
+            XCTAssertEqual(breaker.retryStopNow(now: 1000, trigger: trigger), .notRetriedEarly)
+        }
         XCTAssertFalse(breaker.rearmOneAttempt())
         breaker.reset()
         breaker.setNetworkPath(false)
@@ -302,7 +482,12 @@ final class CircuitBreakerTests: XCTestCase {
         _ = breaker.admit(now: 0)
         breaker.attemptFailed(.authenticationDeadline, now: 0)
         XCTAssertNil(breaker.stopRetryAt)
-        XCTAssertFalse(breaker.retryStopNow(now: 1000))
+        for trigger in [
+            CircuitBreaker.EarlyRetryTrigger.wake(screenLocked: true), .wake(screenLocked: false),
+            .networkPath(screenLocked: false), .screenUnlock,
+        ] {
+            XCTAssertEqual(breaker.retryStopNow(now: 1000, trigger: trigger), .notRetriedEarly)
+        }
         XCTAssertEqual(breaker.admit(now: 100_000), .failFast(.stopped(.authenticationDeadline)))
     }
 
@@ -339,5 +524,18 @@ final class CircuitBreakerTests: XCTestCase {
         _ = breaker.admit(now: 0)
         breaker.attemptFailed(.channelLimitReached, now: 0)
         XCTAssertFalse(breaker.isStopped)
+    }
+
+    /// SplitMix64, so a seed is the same sequence on every platform.
+    private struct SplitMix64: RandomNumberGenerator {
+        var state: UInt64
+        init(seed: UInt64) { state = seed }
+        mutating func next() -> UInt64 {
+            state &+= 0x9E37_79B9_7F4A_7C15
+            var z = state
+            z = (z ^ (z >> 30)) &* 0xBF58_476D_1CE4_E5B9
+            z = (z ^ (z >> 27)) &* 0x94D0_49BB_1331_11EB
+            return z ^ (z >> 31)
+        }
     }
 }

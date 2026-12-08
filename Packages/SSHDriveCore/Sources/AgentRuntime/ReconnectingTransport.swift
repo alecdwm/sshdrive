@@ -405,7 +405,7 @@ public actor ConnectionGate {
                 )
                 throw SFTPError.noConnection
             }
-            switch breaker.admit(now: now) {
+            switch breaker.admit(now: now, screenLocked: presence().screenLocked) {
             case .proceed:
                 if let connection { return (connection, generation) }
                 // The breaker says up and there is nothing: a drop the breaker has not
@@ -753,7 +753,7 @@ public actor ConnectionGate {
     /// `kIOMessageSystemHasPoweredOn`, and the same path a returning network path takes.
     /// Resets the breaker and connects, so the flush happens without waiting for a
     /// request; a refused key or host key makes its interval's early attempt here, if the
-    /// interval still has one (`retryStopEarly`).
+    /// interval still has one and the screen is unlocked (`retryStopEarly`).
     ///
     /// A connection that is still up was not dropped at a will-sleep message - the Mac
     /// slept without sending one - and a sleep that long has usually left it half-open,
@@ -762,7 +762,7 @@ public actor ConnectionGate {
     /// not come back.
     public func didWake(trigger: String) async {
         breaker.reset()
-        retryStopEarly(trigger: trigger)
+        retryStopEarly(.wake(screenLocked: presence().screenLocked), named: trigger)
         if let live = connection {
             Log.ssh.notice(
                 "\(self.location.id, privacy: .public): \(trigger, privacy: .public); checking the connection that survived it")
@@ -789,7 +789,7 @@ public actor ConnectionGate {
             )
             return
         }
-        guard case .connect = breaker.admit(now: now) else {
+        guard case .connect = breaker.admit(now: now, screenLocked: presence().screenLocked) else {
             scheduleRetry()
             return
         }
@@ -798,10 +798,10 @@ public actor ConnectionGate {
     }
 
     /// A path that comes up resets the backoff and connects, and a refused key or host key
-    /// makes its interval's early attempt if it still has one: a different network can mean
-    /// a different answer. A path reported up while it was never reported down is treated
-    /// the same way when nothing is connected; the agent's `NWPathMonitor` passes on only
-    /// changes, so on a Mac that comes from the debug hooks.
+    /// makes its interval's early attempt if it still has one and the screen is unlocked:
+    /// a different network can mean a different answer. A path reported up while it was
+    /// never reported down is treated the same way when nothing is connected; the agent's
+    /// `NWPathMonitor` passes on only changes, so on a Mac that comes from the debug hooks.
     public func setNetworkPath(_ available: Bool) async {
         let had = recordNetworkPath(available)
         await actOnNetworkPath(available, had: had)
@@ -831,19 +831,23 @@ public actor ConnectionGate {
             guard connection == nil else { return }
             breaker.reset()
         }
-        retryStopEarly(trigger: "the network path came back")
+        retryStopEarly(
+            .networkPath(screenLocked: presence().screenLocked),
+            named: "the network path came back")
         await connectInBackground(trigger: "the network path came back")
     }
 
     /// `com.apple.screenIsUnlocked`. The re-arm's first trigger, a refused key or host
-    /// key's early attempt, and - for an `agentDependent` location waiting for the user -
-    /// the moment a retry that came due while the screen was locked is made.
+    /// key's early attempt - the one a wake or a path change behind the locked screen left
+    /// to it, and never merged into an attempt made while the screen was locked - and, for
+    /// an `agentDependent` location waiting for the user, the moment a retry that came due
+    /// while the screen was locked is made.
     public func screenUnlocked() async {
         if rearm.screenUnlocked(), breaker.rearmOneAttempt() {
             Log.ssh.notice(
                 "\(self.location.id, privacy: .public): one attempt re-armed by the screen unlock")
         } else {
-            retryStopEarly(trigger: "the screen unlock")
+            retryStopEarly(.screenUnlock, named: "the screen unlock")
         }
         guard connection == nil else { return }
         await connectInBackground(trigger: "screen unlock")
@@ -851,14 +855,23 @@ public actor ConnectionGate {
 
     /// Wake, a path coming back or an unlock on a stopped location: the stop's one early
     /// attempt in this interval, if the breaker allows it (`CircuitBreaker.retryStopNow`).
-    private func retryStopEarly(trigger: String) {
+    /// The trigger, and with it the presence reading a wake or a path change carries, is
+    /// only taken for a location that is stopped.
+    private func retryStopEarly(
+        _ trigger: @autoclosure () -> CircuitBreaker.EarlyRetryTrigger, named name: String
+    ) {
         guard breaker.isStopped else { return }
-        if breaker.retryStopNow(now: now) {
+        let outcome = breaker.retryStopNow(now: now, trigger: trigger())
+        switch outcome {
+        case .attempt:
             Log.ssh.notice(
-                "\(self.location.id, privacy: .public): \(trigger, privacy: .public) retries the stopped connection once")
-        } else {
+                "\(self.location.id, privacy: .public): \(name, privacy: .public) \(outcome.sentence, privacy: .public)")
+        case .deferredToUnlock:
+            Log.ssh.notice(
+                "\(self.location.id, privacy: .public): \(name, privacy: .public) makes no attempt: \(outcome.sentence, privacy: .public) (\(self.breaker.description(now: self.now), privacy: .public))")
+        default:
             Log.ssh.info(
-                "\(self.location.id, privacy: .public): \(trigger, privacy: .public) makes no attempt; \(self.breaker.description(now: self.now), privacy: .public)")
+                "\(self.location.id, privacy: .public): \(name, privacy: .public) makes no attempt: \(outcome.sentence, privacy: .public) (\(self.breaker.description(now: self.now), privacy: .public))")
         }
     }
 
@@ -977,6 +990,8 @@ public actor ConnectionGate {
             "backoffCapSeconds": breaker.backoffCapSeconds,
             "stopped": breaker.isStopped,
             "stopRetryLevel": breaker.stopRetryLevel,
+            "earlyRetryUsed": breaker.earlyRetryUsed,
+            "refusalsInLastTenMinutes": breaker.refusals(inWindowEndingAt: now),
             "recovering": recoveriesInFlight > 0,
             "retryScheduled": retry != nil,
             "rearmArmed": rearm.isArmed,

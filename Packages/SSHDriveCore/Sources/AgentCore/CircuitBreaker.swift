@@ -27,7 +27,8 @@ import SSHProcess
 /// 4. **Auth and host-key failures do not go through the backoff:** they stop it. A
 ///    refused key or host key is then retried on a slow schedule of its own - 5 minutes,
 ///    doubling to 30 - and at most once early in each interval, on wake, a path change or
-///    a screen unlock (`retryStopNow`). A refused password is retried by nothing at all
+///    a screen unlock (`retryStopNow`); a wake or a path change with the screen locked
+///    leaves that attempt to the unlock. A refused password is retried by nothing at all
 ///    until the user acts. A deadline stop gets no schedule, only the screen-unlock or
 ///    present-user re-arm (`DeadlineRearmState`, docs/design/secrets.md).
 public struct CircuitBreaker: Sendable {
@@ -40,19 +41,27 @@ public struct CircuitBreaker: Sendable {
     public static let authenticationDeadlineSeconds: TimeInterval = 60
     /// The slow retry of a refused key or host key: 5 minutes, doubling to 30, jittered
     /// down to 4 minutes at the least. Each interval also allows one early attempt on
-    /// wake, a path change or an unlock, never within `earlyRetryDebounceSeconds` of the
-    /// attempt before it. The worst case is two attempts per interval: four in any ten
-    /// minutes, ten in the first hour and six an hour after that. A refused password is
-    /// not on this schedule at all (`SSHExitClassification.passwordRefused`), because
-    /// `pam_faillock` counts password failures and a `deny=3` locks the account; a refused
-    /// key costs the server a log line, and four in ten minutes stays under `fail2ban`'s
-    /// default of five. A home directory that mounts late is back within one interval.
+    /// wake, a path change or an unlock (`retryStopNow`). The worst case is two attempts
+    /// per interval: four in any ten minutes, ten in the first hour and six an hour after
+    /// that. A refused password is not on this schedule at all
+    /// (`SSHExitClassification.passwordRefused`), because `pam_faillock` counts password
+    /// failures and a `deny=3` locks the account; a refused key costs the server a log
+    /// line, and four in ten minutes stays under `fail2ban`'s default of five. A home
+    /// directory that mounts late is back within one interval.
     public static let firstStopRetrySeconds: TimeInterval = 300
     public static let stopRetryCapSeconds: TimeInterval = 1800
     /// Wake, the network path coming back and the unlock arrive seconds apart when a lid
     /// opens. An early retry asked for within this long of the last attempt is merged into
     /// that attempt: it makes none of its own and does not use the interval's allowance.
+    /// The unlock is not merged into an attempt made with the screen locked.
     public static let earlyRetryDebounceSeconds: TimeInterval = 60
+    /// The four in ten minutes, held as a rule of its own rather than left to fall out of
+    /// the schedule: an early attempt is never let out when this many attempts that ended
+    /// in a stop were let out in the last `refusalWindowSeconds`. On the schedule alone it
+    /// never binds. An unlock that is not merged into a locked attempt seconds before it is
+    /// what can need it.
+    public static let refusalBudget = 4
+    public static let refusalWindowSeconds: TimeInterval = 600
 
     /// What a caller should do with the call it is holding.
     public enum Decision: Sendable, Equatable {
@@ -102,6 +111,51 @@ public struct CircuitBreaker: Sendable {
         }
     }
 
+    /// What asked a stop for its early attempt, and whether the screen was locked when it
+    /// did. The unlock carries no reading: it is the screen ceasing to be locked.
+    public enum EarlyRetryTrigger: Sendable, Equatable {
+        case wake(screenLocked: Bool)
+        case networkPath(screenLocked: Bool)
+        case screenUnlock
+
+        var screenLocked: Bool {
+            switch self {
+            case let .wake(locked), let .networkPath(locked): return locked
+            case .screenUnlock: return false
+            }
+        }
+    }
+
+    /// What `retryStopNow` did with a trigger.
+    public enum EarlyRetryOutcome: Sendable, Equatable {
+        /// One attempt is let out: the next `admit` connects.
+        case attempt
+        /// Not a stop the slow schedule retries: no stop at all, a refused password, or a
+        /// deadline stop, whose triggers are the re-arm's.
+        case notRetriedEarly
+        /// This interval's early attempt has been made.
+        case allowanceSpent
+        /// A wake or a path change with the screen locked. The allowance is kept for the
+        /// unlock.
+        case deferredToUnlock
+        /// Within `earlyRetryDebounceSeconds` of the last attempt, and merged into it.
+        case merged
+        /// `refusalBudget` refused attempts in the last `refusalWindowSeconds` already.
+        case overBudget
+
+        /// For the log line: what the trigger did, or why it made no attempt.
+        public var sentence: String {
+            switch self {
+            case .attempt: return "retries the stopped connection once"
+            case .notRetriedEarly: return "not a stop that retries early"
+            case .allowanceSpent: return "this interval's early attempt has been made"
+            case .deferredToUnlock: return "the screen is locked, and the unlock makes it"
+            case .merged: return "merged into the attempt made less than a minute ago"
+            case .overBudget: return "four refused attempts in the last ten minutes already"
+            }
+        }
+    }
+
     public enum State: Sendable, Equatable {
         /// Nothing connected, nothing in flight, no backoff owed: the next call connects.
         case idle
@@ -138,6 +192,13 @@ public struct CircuitBreaker: Sendable {
     public private(set) var earlyRetryUsed = false
     /// When the last attempt of any kind was let out, for the debounce.
     public private(set) var lastAttemptAt: TimeInterval?
+    /// Whether the screen was locked when that attempt was let out. An unlock is never
+    /// merged into such an attempt: it could not have had the user's key agent, keychain
+    /// or answer, and the unlock is the first moment that can.
+    public private(set) var lastAttemptWhileLocked = false
+    /// When the last `refusalBudget` attempts that ended in a stop were let out, oldest
+    /// first.
+    public private(set) var recentRefusals: [TimeInterval] = []
 
     /// What let the attempt in flight out.
     private enum AttemptKind { case ordinary, scheduledStopRetry, earlyStopRetry }
@@ -164,7 +225,11 @@ public struct CircuitBreaker: Sendable {
 
     // MARK: Admission
 
-    public mutating func admit(now: TimeInterval) -> Decision {
+    /// - Parameter screenLocked: read only when an attempt is let out, so a caller on the
+    ///   hot path can pass a presence reading that costs something.
+    public mutating func admit(
+        now: TimeInterval, screenLocked: @autoclosure () -> Bool = false
+    ) -> Decision {
         guard hasNetworkPath else { return .failFast(.noNetworkPath) }
         switch state {
         case .up:
@@ -173,7 +238,7 @@ public struct CircuitBreaker: Sendable {
             state = .connecting(since: now)
             attemptKind = earlyRetryPending ? .earlyStopRetry : .ordinary
             earlyRetryPending = false
-            lastAttemptAt = now
+            noteAttempt(at: now, screenLocked: screenLocked)
             return .connect
         case let .connecting(since):
             // Rule 3. The bound is what is left of the attempt's own deadline, never the
@@ -187,7 +252,7 @@ public struct CircuitBreaker: Sendable {
                 state = .connecting(since: now)
                 attemptKind = .ordinary
                 earlyRetryPending = false
-                lastAttemptAt = now
+                noteAttempt(at: now, screenLocked: screenLocked)
                 return .connect
             }
             return .failFast(.backingOff(remaining: until - now))
@@ -199,11 +264,16 @@ public struct CircuitBreaker: Sendable {
                 stopRetryAt = nil
                 attemptKind = .scheduledStopRetry
                 earlyRetryUsed = false
-                lastAttemptAt = now
+                noteAttempt(at: now, screenLocked: screenLocked)
                 return .connect
             }
             return .failFast(.stopped(classification))
         }
+    }
+
+    private mutating func noteAttempt(at now: TimeInterval, screenLocked: () -> Bool) {
+        lastAttemptAt = now
+        lastAttemptWhileLocked = screenLocked()
     }
 
     // MARK: Outcomes
@@ -229,6 +299,10 @@ public struct CircuitBreaker: Sendable {
         let resumeAt = stopRetryAtBeforeEarly
         stopRetryAtBeforeEarly = nil
         if classification.stopsReconnection {
+            recentRefusals.append(lastAttemptAt ?? now)
+            if recentRefusals.count > Self.refusalBudget {
+                recentRefusals.removeFirst(recentRefusals.count - Self.refusalBudget)
+            }
             state = .stopped(classification)
             guard classification.retriesSlowly else {
                 stopRetryAt = nil
@@ -302,22 +376,48 @@ public struct CircuitBreaker: Sendable {
     /// the network whose server presented another host key, is the kind of thing those
     /// events change.
     ///
-    /// At most one per stop interval, and none within `earlyRetryDebounceSeconds` of the
-    /// last attempt: a lid opening is a wake, a path and an unlock seconds apart, and the
-    /// first of them is the only attempt they make. A refused password and a deadline stop
-    /// are left alone; the deadline's triggers are the re-arm's.
+    /// At most one per stop interval, and none when:
+    ///
+    /// - a wake or a path change arrives with the screen locked. The attempt would meet
+    ///   whatever refused the last one - a key agent, a keychain or a server waiting for
+    ///   the user - and the unlock, the moment someone is there, would find the
+    ///   allowance spent. It is kept for the unlock instead.
+    /// - it is within `earlyRetryDebounceSeconds` of the last attempt. A lid opening is a
+    ///   wake, a path and an unlock seconds apart, and the first of them is the only
+    ///   attempt they make. The unlock after an attempt made with the screen locked is not
+    ///   merged into it.
+    /// - `refusalBudget` refused attempts were let out in the last
+    ///   `refusalWindowSeconds`.
+    ///
+    /// A refused password and a deadline stop are left alone; the deadline's triggers are
+    /// the re-arm's.
     @discardableResult
-    public mutating func retryStopNow(now: TimeInterval) -> Bool {
-        guard case let .stopped(classification) = state, classification.retriesSlowly,
-            !earlyRetryUsed
-        else { return false }
-        if let last = lastAttemptAt, now - last < Self.earlyRetryDebounceSeconds { return false }
+    public mutating func retryStopNow(
+        now: TimeInterval, trigger: EarlyRetryTrigger
+    ) -> EarlyRetryOutcome {
+        guard case let .stopped(classification) = state, classification.retriesSlowly else {
+            return .notRetriedEarly
+        }
+        guard !earlyRetryUsed else { return .allowanceSpent }
+        if trigger.screenLocked { return .deferredToUnlock }
+        if let last = lastAttemptAt, now - last < Self.earlyRetryDebounceSeconds,
+            !(trigger == .screenUnlock && lastAttemptWhileLocked)
+        {
+            return .merged
+        }
+        if refusals(inWindowEndingAt: now) >= Self.refusalBudget { return .overBudget }
         state = .idle
         stopRetryAtBeforeEarly = stopRetryAt
         stopRetryAt = nil
         earlyRetryUsed = true
         earlyRetryPending = true
-        return true
+        return .attempt
+    }
+
+    /// How many attempts that ended in a stop were let out in the `refusalWindowSeconds`
+    /// before `now`.
+    public func refusals(inWindowEndingAt now: TimeInterval) -> Int {
+        recentRefusals.filter { now - $0 < Self.refusalWindowSeconds }.count
     }
 
     /// The re-arm (docs/design/secrets.md): exactly one attempt after a deadline stop.

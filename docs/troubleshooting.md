@@ -318,8 +318,9 @@ A refused key or a host key that did not match stops the ordinary reconnect back
 location is retried slowly instead: 5 minutes after the failure, doubling to every 30 minutes,
 plus at most one attempt in between on wake, a network change or a screen unlock. Opening the
 lid wakes the Mac, brings the network back and unlocks the screen within seconds, and that
-counts as one attempt. A cause that goes away on its own - a home directory the server had not
-mounted yet, a server reached from another network, a key agent you unlock along with the
+counts as one attempt, made when you unlock: one made behind the lock screen would meet the same
+refusal before you are there. A cause that goes away on its own - a home directory the server had
+not mounted yet, a server reached from another network, a key agent you unlock along with the
 screen - therefore clears without you ([offline behaviour](design/offline.md)).
 
 The 60 s authentication deadline stops a location too, and is the usual cause of a listing
