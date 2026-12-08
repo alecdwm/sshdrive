@@ -284,8 +284,7 @@ public final class IndexReader {
     /// pins`.
     public func pinMarkerRows() throws -> [(path: Data, marker: Int64)] {
         try checkMeta()
-        let statement = try database().prepare(
-            "SELECT path, pin_state FROM items WHERE pin_state != 0 ORDER BY path")
+        let statement = try database().prepare(IndexSchema.pinMarkerQuery)
         defer { statement.reset() }
         var rows: [(path: Data, marker: Int64)] = []
         while try statement.step() {
