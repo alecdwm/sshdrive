@@ -455,7 +455,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 156 ids in the fifteen families A to Q, and 141 of them are named in `Tests/`. The
+There are 157 ids in the fifteen families A to Q, and 142 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -579,6 +579,7 @@ fault they apply.
 | G13 | Finder owns Download Now and Remove Download |
 | G14 | Our actions are one of a pair, top level, never on the sidebar |
 | G15 | Deleting a pinned item takes its pin |
+| G16 | A stored `pinned` root is dropped when the agent starts |
 
 ### H - change detection
 

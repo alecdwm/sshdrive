@@ -874,6 +874,179 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: id)
         }
 
+        // MARK: G16 - a stored `pinned` root is dropped when the agent starts
+
+        /// **G16** - an index that stores a `pinned` root for every pin, as one written by
+        /// 0.1.17 or earlier does, starts with no root the markers do not give: the stored
+        /// row goes, a pinned file is watched through the directory it sits in, and nothing
+        /// reads the file as a directory.
+        ///
+        /// The pin reasons are read from `pin_state` whenever the set is built, and the
+        /// `roots` table holds `materialized` and `viewed` only (docs/design/root-set.md).
+        /// A stored `pinned` row read as a reason makes its file a recursive root, which
+        /// the sweep and the helper take as a directory to walk, and a tier 0 listing that
+        /// reads the file as a directory is refused on every cycle it is due (`… is no
+        /// longer a directory (file); refusing to descend`). For a file deleted in Finder
+        /// the stored row outlives the item and the marker it stood for, because the
+        /// deletion took those and not the root.
+        ///
+        /// The index has the shape of a real install's: the location root, `docs`, `local`
+        /// with a directory and a PDF in it, and `node_modules` with two directories under
+        /// it, every directory `viewed` and all but `docs` holding a downloaded file. The
+        /// PDF was pinned. In the first case it has been deleted in Finder since, which
+        /// left its `pinned` row and nothing else; in the second it is still there and
+        /// still pinned. The agent is started on that index through `DomainManager`, and
+        /// its first cycle, the full pass every start runs, is the one under test.
+        @Test func g16AStoredPinnedRootIsDroppedWhenTheAgentStarts() async throws {
+            for pdfOnServer in [false, true] {
+                try await Self.startOnAStoredPinRoot(pdfOnServer: pdfOnServer)
+            }
+        }
+
+        /// One `G16` case, on a location of its own. With `pdfOnServer` false the PDF was
+        /// deleted in Finder: no row, no marker, and the stored root left behind.
+        static func startOnAStoredPinRoot(pdfOnServer: Bool) async throws {
+            let what = pdfOnServer ? "G16 (pinned file)" : "G16 (pinned file deleted in Finder)"
+            let pdf = "local/report.pdf"
+            let directories = [
+                "docs", "local", "local/build", "node_modules", "node_modules/.bin",
+                "node_modules/@scope",
+            ]
+            // One downloaded file in every directory but `docs`.
+            let downloaded = [
+                "package.json", "local/notes.txt", "local/build/run.log",
+                "node_modules/.package-lock.json", "node_modules/.bin/tsc",
+                "node_modules/@scope/index.js",
+            ]
+            let harness = try AgentHarness()
+            let server = FakeTransport(root: "/srv/fake")
+            for directory in directories {
+                try await server.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            for file in downloaded + ["docs/README.md", pdf] {
+                try await server.apply(
+                    .createFile(
+                        path: try RelativePath(string: file), contents: Data("\(file)\n".utf8),
+                        mode: 0o644))
+            }
+            let location = try await harness.addLocation(
+                nickname: "app", backend: .sftp, remotePath: server.root)
+
+            // The index as that version left it: every directory listed, the PDF pinned
+            // and, in the first case, deleted in Finder, and the `pinned` root it stored
+            // for the pin.
+            let seeding = try harness.makeRuntime(location: location, transport: server)
+            try await seeding.start()
+            _ = await seeding.probeRenameSemantics()
+            _ = try await seeding.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in directories {
+                let (identifier, _) = try await seeding.identifier(forPath: directory)
+                _ = try await seeding.enumerateItems(container: identifier, pageToken: nil)
+            }
+            var materialized: [String] = []
+            for file in downloaded {
+                materialized.append(try await seeding.identifier(forPath: file).identifier)
+            }
+            _ = try await seeding.applyPin(pathString: pdf, request: .keep)
+            let (pdfIdentifier, _) = try await seeding.identifier(forPath: pdf)
+            if pdfOnServer {
+                materialized.append(pdfIdentifier)
+            } else {
+                try await seeding.deleteItem(identifier: pdfIdentifier, recursive: false)
+            }
+            harness.replica.setMaterialized(materialized, locationID: location.id)
+            do {
+                let index = try harness.indexWriter(locationID: location.id)
+                for directory in [""] + directories where directory != "docs" {
+                    try index.addRoot(path: Data(directory.utf8), reason: "materialized")
+                }
+                try index.addRoot(path: Data(pdf.utf8), reason: "pinned")
+                #expect(
+                    try index.rootRows().contains {
+                        $0.path == Data(pdf.utf8) && $0.reason == "pinned"
+                    }, "\(what): the index starts with the stored root")
+            }
+
+            // The agent starts on it. Its first cycle is a full pass over the root set.
+            let capture = LogCapture()
+            capture.install()
+            defer { capture.uninstall() }
+            let recorder = PathRecordingTransport(server)
+            harness.launcher.transportFactory = { _ in recorder }
+            let runtime = try await harness.manager.runtime(for: location)
+            let detector = try #require(await harness.manager.detector(locationID: location.id))
+            await harness.settle { (await detector.status()["cycles"] as? Int ?? 0) >= 1 }
+            await harness.quiesceConnects()
+            await detector.stop()
+            let first = await detector.status()
+            #expect((first["cycles"] as? Int ?? 0) >= 1, "\(what): the first cycle ran")
+            #expect(
+                (first["lastCycle"] as? [String: Any])?["errors"] == nil,
+                "\(what): \(first["lastCycle"] ?? "no cycle")")
+
+            // The stored root is gone, and what is stored is `materialized` and `viewed`.
+            let stored = try await runtime.dumpRoots()
+            #expect(
+                !stored.contains { $0.path == Data(pdf.utf8) }, "\(what): the stored root is gone")
+            #expect(
+                stored.allSatisfy { $0.reason == "materialized" || $0.reason == "viewed" },
+                "\(what): \(stored.map(\.reason))")
+
+            // The PDF is not a root. Its directory is, for the reasons it has, and the pin
+            // adds `holdsPin` while the PDF is there and pinned.
+            let report = try await harness.control("debug.roots", ["name": "app"])
+            var roots: [String: [String: Any]] = [:]
+            for root in report["roots"] as? [[String: Any]] ?? [] {
+                roots[root["path"] as? String ?? ""] = root
+            }
+            #expect(roots[pdf] == nil, "\(what): the PDF is not a root")
+            #expect(
+                Set(roots.keys) == Set([""] + directories),
+                "\(what): every directory and nothing else: \(roots.keys.sorted())")
+            #expect(
+                roots["local"]?["reasons"] as? [String]
+                    == (pdfOnServer
+                        ? ["holdsPin", "materialized", "viewed"] : ["materialized", "viewed"]),
+                "\(what): \(roots["local"]?["reasons"] ?? "no root at local")")
+            #expect(roots["local"]?["watch"] as? String == "shallow")
+            let split = try await runtime.currentRootSet().sweepRoots()
+            #expect(split.recursive.isEmpty, "\(what): no recursive root: \(split.recursive)")
+            #expect(Set(split.shallow) == Set(([""] + directories).map { Data($0.utf8) }))
+            #expect(
+                try await runtime.pinMarkers().pinRoots == (pdfOnServer ? [Data(pdf.utf8)] : []),
+                "\(what): the marker is as it was")
+
+            // Nothing read the PDF's path, and its directory was listed.
+            let touched = await recorder.paths
+            let listed = await recorder.listed
+            #expect(!touched.contains(pdf), "\(what): nothing listed or stat'd the PDF")
+            #expect(listed.contains("local"), "\(what): \(listed)")
+
+            // Idle cycles find nothing, refuse nothing and write no anchor.
+            let quiet = try await runtime.currentSequence()
+            for _ in 0 ..< 2 {
+                let idle = await detector.runCycle()
+                #expect(idle.isEmpty && idle.errors.isEmpty, "\(what): \(idle.errors)")
+            }
+            #expect(
+                try await runtime.currentSequence() == quiet,
+                "\(what): no anchor while nothing changed")
+            #expect(!(await recorder.paths).contains(pdf))
+
+            // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+            // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+            #if !canImport(os)
+                let refusals = capture.messages(category: Log.Category.agent).filter {
+                    $0.contains("report.pdf") && $0.contains("no longer a directory")
+                }
+                #expect(refusals.isEmpty, "\(what): \(refusals)")
+            #endif
+
+            await harness.manager.dropRuntime(locationID: location.id)
+        }
+
         // MARK: What the scenarios above stage
 
         /// `MQ-018`: a pending upload and a kept item are refused with **this** value, and
@@ -1035,5 +1208,82 @@ extension AgentScenarios {
                     contents: Data("p1".utf8), mode: 0o644))
             return (id, runtime)
         }
+    }
+}
+
+/// The fake server, with every `lstat` and `readdir` recorded by path: what `G16` reads
+/// to tell which paths the agent asked about. Everything is forwarded unchanged.
+actor PathRecordingTransport: SFTPTransport {
+    private let inner: FakeTransport
+    /// Every path `lstat`ed or `readdir`ed, in the order asked, as index paths ("" is
+    /// the location root).
+    private(set) var paths: [String] = []
+    /// The `readdir`s alone.
+    private(set) var listed: [String] = []
+
+    init(_ inner: FakeTransport) { self.inner = inner }
+
+    var extensions: SFTPServerExtensions {
+        get async { await inner.extensions }
+    }
+
+    func realpath(_ path: RelativePath) async throws -> String { try await inner.realpath(path) }
+
+    func lstat(_ path: RelativePath) async throws -> SFTPFileAttributes {
+        paths.append(path.description)
+        return try await inner.lstat(path)
+    }
+
+    func readdir(_ path: RelativePath) async throws -> [SFTPDirectoryEntry] {
+        paths.append(path.description)
+        listed.append(path.description)
+        return try await inner.readdir(path)
+    }
+
+    func read(_ path: RelativePath, offset: UInt64, length: Int?) async throws -> Data {
+        try await inner.read(path, offset: offset, length: length)
+    }
+
+    func write(_ path: RelativePath, contents: Data, mode: UInt32) async throws {
+        try await inner.write(path, contents: contents, mode: mode)
+    }
+
+    func writeExclusive(
+        _ path: RelativePath, mode: UInt32, window: Int,
+        source: @Sendable @escaping () throws -> Data,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws {
+        try await inner.writeExclusive(
+            path, mode: mode, window: window, source: source, progress: progress)
+    }
+
+    func mkdir(_ path: RelativePath, mode: UInt32) async throws {
+        try await inner.mkdir(path, mode: mode)
+    }
+
+    func remove(_ path: RelativePath) async throws { try await inner.remove(path) }
+
+    func rmdir(_ path: RelativePath) async throws { try await inner.rmdir(path) }
+
+    func rename(_ source: RelativePath, to destination: RelativePath) async throws {
+        try await inner.rename(source, to: destination)
+    }
+
+    func posixRename(_ source: RelativePath, to destination: RelativePath) async throws {
+        try await inner.posixRename(source, to: destination)
+    }
+
+    func setstat(_ path: RelativePath, mode: UInt32?, mtime: Int64?) async throws {
+        try await inner.setstat(path, mode: mode, mtime: mtime)
+    }
+
+    func symlink(target: String, at path: RelativePath) async throws {
+        try await inner.symlink(target: target, at: path)
+    }
+
+    func readlink(_ path: RelativePath) async throws -> String { try await inner.readlink(path) }
+
+    func statvfs(_ path: RelativePath) async throws -> SFTPFilesystemStats {
+        try await inner.statvfs(path)
     }
 }
