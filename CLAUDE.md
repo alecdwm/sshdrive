@@ -106,8 +106,12 @@ on the VM).
   `cargo test` for `helper/` runs here too.
 - **App bundles need the Mac VM.** `scripts/mac-build.sh` syncs the tree to
   `alec@100.114.204.5:~/sshdrive`, runs xcodegen, `swift test` and an ad-hoc signed `xcodebuild`
-  (`app` or `test` argument to run one half). The VM has Xcode 26.4 on macOS 26.4, no GUI, no signing
-  identities, no passwordless sudo. On Linux: edit code, then run the script.
+  (`app` or `test` argument to run one half). The VM has Xcode 26.6 on macOS 27.2, headless: logged
+  in at the console with nobody at the screen, and no passwordless sudo. Its Developer ID
+  Application identity, `D853BADB70715CDE1F3F7A4435B45F1AB45667F6`, is not the release certificate,
+  so a build signed with it (`SIGN_IDENTITY` set to it, `scripts/release.sh build`, then `install`)
+  runs from `/Applications` without `keychain-access-groups` (gotcha 91), and no stored password or
+  passphrase works in it. On Linux: edit code, then run the script.
 - **The VM measures; the Linux suite proves.** A behaviour of macOS or of a server is measured on the
   VM (or on a real Mac, for anything Finder draws), written into `docs/quirks/macos.md` or
   `docs/quirks/servers.md` as a row with its version and date, taught to `SystemModel`/`ServerModel`
