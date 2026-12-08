@@ -111,9 +111,20 @@ sshdrive remove --all
 ```
 
 - Removes the domain and the config entry.
-- Removes each keychain item the location names that no remaining location also names. Items
-  are keyed by `user@hostname:port` ([secrets](secrets.md)), so two locations on one host share
-  one.
+- Removes each keychain item the location's `secrets` names that no remaining location can use.
+  Items are keyed on what `ssh -G` resolves, never on a location
+  ([secrets](secrets.md#keychain-keys)), and a location can use an item it does not name. So an
+  item is kept when a remaining location names it, and also when `ssh -G` of a remaining
+  location, or of a hop it reaches its server through, resolves to the item's account or to the
+  key file the item is the passphrase of. A kept item of the second kind is added to that
+  location's `secrets`, so it goes with the last location that uses it. An identity file whose
+  `%` tokens or `${…}` variables could expand to the item's path keeps it without adding it:
+  `ssh -G` prints the file before `ssh` expands it.
+- Keeps every item still in question when `ssh -G` fails for a remaining location or one of its
+  hops, or when a remaining location reaches its server through a hand-written `ProxyCommand`
+  that runs `ssh`. `ssh -G` runs at most once for each remaining location and each hop, and stops
+  once every item is decided, so a `remove` whose items the remaining locations name, or that
+  leaves no location, runs none.
 - On the location's last connection, removes the helper binary and its directory from the
   server when no other location of this Mac on the same `user@hostname:port` uses them. Another
   Mac's helper running from there keeps its inode and re-uploads on its next connection.
@@ -121,6 +132,8 @@ sshdrive remove --all
 - `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
   kept in a folder the system chooses.
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
+- `-v` prints the locations removed, the keychain items deleted, and each item kept with the
+  reason.
 
 Replacing a stored password or passphrase is [`auth`](#auth).
 

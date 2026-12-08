@@ -23,7 +23,8 @@ connection.
                                      // password:<user>@<hostname>:<port>, passphrase:<keypath>;
                                      // user, hostname and port as resolved by ssh -G, never
                                      // the alias (secrets.md); an item is shared by every
-                                     // location naming it and deleted with the last one (cli.md)
+                                     // location that resolves to it, named here or not, and
+                                     // deleted with the last one (cli.md)
   "agentDependent": false,           // set by add when only the key agent could authenticate (secrets.md)
   "cacheTTL": "1h",                  // 15m | 1h | 12h | 1d | 1w | 1mo | never
   "permissions": "mode",             // mode | none: whether server mode bits become Finder capabilities

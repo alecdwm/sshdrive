@@ -474,77 +474,81 @@ public enum LocationCommands {
             targets = [try await resolve(arguments)]
         }
         guard !targets.isEmpty else {
-            return try ControlCommands.json(["removed": [String](), "secretsRemoved": [String]()])
+            return try ControlCommands.json([
+                "removed": [String](), "secretsRemoved": [String](),
+                "secretsKept": [[String: String]](),
+            ])
         }
 
         var removed: [String] = []
-        var secretsRemoved: [String] = []
         var helperRemoved: [String] = []
         // --keep-files: where the system put each location's downloaded files.
         var preserved: [[String: String]] = []
+        // The keychain items the locations removed so far named.
+        var named: Set<String> = []
+        // A refusal part-way through `--all` still settles the keychain items of the
+        // locations already removed, before it is reported.
+        var refusal: (any Error)?
         let keepFiles = arguments["keepFiles"] == "true"
         let removalMode: DomainRemovalMode = keepFiles ? .preserveDownloadedUserData : .removeAll
         for location in targets {
-            // Refuses while uploads are pending unless --force.
-            if arguments["force"] != "true",
-                let runtime = await AgentCommandContext.manager.startedRuntime(locationID: location.id),
-                await runtime.pendingUploadCount() > 0
-            {
-                throw SSHDriveAgentError.notImplemented.asNSError(
-                    "\(location.displayName) has uploads in flight. Wait, or pass --force.")
-            }
-            // On its last connection the helper binary and its directory come off the
-            // server, when no other location of this Mac on the same user@hostname:port
-            // uses them. The stream has to stop before the file goes, and both need the
-            // connection that is about to be dropped.
-            // Everything this command is about to remove counts as gone, or `remove --all`
-            // over two locations on one host would leave the binary behind for a sibling
-            // that is being removed in the same breath.
-            let targetIDs = Set(targets.map(\.id))
-            let remainingAfter = file.locations.filter {
-                !targetIDs.contains($0.id) && HelperCleanup.sharesHelperDirectory($0, with: location)
-            }
-            if remainingAfter.isEmpty,
-                let detector = await AgentCommandContext.manager.detector(locationID: location.id)
-            {
-                helperRemoved += await detector.shutDownHelper(removeFromServer: true)
-            }
-            if let path = try? await AgentCommandContext.manager.removeDomain(
-                for: location, mode: removalMode)
-            {
-                preserved.append(["name": location.displayName, "path": path])
-            }
-            await AgentCommandContext.manager.dropRuntime(locationID: location.id)
-            try await AgentCommandContext.manager.mutateConfiguration { config in
-                config.locations.removeAll { $0.id == location.id }
-            }
-            if !keepFiles,
-                let url = try? GroupContainer.domainURL(locationID: location.id)
-            {
-                try? FileManager.default.removeItem(at: url)
-            }
-            removed.append(location.displayName)
-
-            // Each keychain item the location names that no remaining location also
-            // names. Items are keyed by user@hostname:port, so two locations on one host
-            // share one.
-            let remaining = try await AgentCommandContext.manager.configuration().locations
-            for account in location.secrets {
-                guard !remaining.contains(where: { $0.secrets.contains(account) }) else { continue }
-                guard let key = SecretKey(account: account) else { continue }
-                do {
-                    try AgentCommandContext.manager.secrets.store.removeSecret(for: key)
-                    secretsRemoved.append(account)
-                } catch {
-                    Log.agent.error(
-                        "could not remove keychain item \(account, privacy: .public): \(error, privacy: .public)"
-                    )
+            do {
+                // Refuses while uploads are pending unless --force.
+                if arguments["force"] != "true",
+                    let runtime = await AgentCommandContext.manager.startedRuntime(locationID: location.id),
+                    await runtime.pendingUploadCount() > 0
+                {
+                    throw SSHDriveAgentError.notImplemented.asNSError(
+                        "\(location.displayName) has uploads in flight. Wait, or pass --force.")
                 }
+                // On its last connection the helper binary and its directory come off the
+                // server, when no other location of this Mac on the same user@hostname:port
+                // uses them. The stream has to stop before the file goes, and both need the
+                // connection that is about to be dropped.
+                // Everything this command is about to remove counts as gone, or `remove --all`
+                // over two locations on one host would leave the binary behind for a sibling
+                // that is being removed in the same breath.
+                let targetIDs = Set(targets.map(\.id))
+                let remainingAfter = file.locations.filter {
+                    !targetIDs.contains($0.id) && HelperCleanup.sharesHelperDirectory($0, with: location)
+                }
+                if remainingAfter.isEmpty,
+                    let detector = await AgentCommandContext.manager.detector(locationID: location.id)
+                {
+                    helperRemoved += await detector.shutDownHelper(removeFromServer: true)
+                }
+                if let path = try? await AgentCommandContext.manager.removeDomain(
+                    for: location, mode: removalMode)
+                {
+                    preserved.append(["name": location.displayName, "path": path])
+                }
+                await AgentCommandContext.manager.dropRuntime(locationID: location.id)
+                try await AgentCommandContext.manager.mutateConfiguration { config in
+                    config.locations.removeAll { $0.id == location.id }
+                }
+                if !keepFiles,
+                    let url = try? GroupContainer.domainURL(locationID: location.id)
+                {
+                    try? FileManager.default.removeItem(at: url)
+                }
+                removed.append(location.displayName)
+                named.formUnion(location.secrets)
+            } catch {
+                refusal = error
+                break
             }
         }
+
+        // Each keychain item a removed location named that no remaining location names or
+        // can be answered from, decided once against the locations that are left, so a
+        // location removed in the same command keeps nothing alive (`KeychainCleanup`).
+        let keychain = await KeychainCleanup.run(
+            named: named, manager: AgentCommandContext.manager)
+        if let refusal { throw refusal }
         return try ControlCommands.json([
             "removed": removed,
-            "secretsRemoved": secretsRemoved,
+            "secretsRemoved": keychain.removed,
+            "secretsKept": keychain.kept.map { ["item": $0.item, "reason": $0.reason] },
             "keepFiles": keepFiles,
             "preserved": preserved,
             "helperRemoved": helperRemoved,
@@ -826,7 +830,8 @@ public enum LocationCommands {
                 let retry = await gate.retryAfterStoring(stored, recorded: Set(other.secrets))
                 guard retry.retried else { continue }
                 alsoReconnecting.append(other.displayName)
-                // So `remove` of either location never deletes an item the other uses.
+                // Recorded on this location too, so the item is deleted with whichever of
+                // the two is removed last.
                 let missing = Set(retry.missing)
                 guard !missing.isSubset(of: Set(other.secrets)) else { continue }
                 let id = other.id

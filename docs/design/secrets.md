@@ -90,7 +90,11 @@ Items are keyed `password:<user>@<hostname>:<port>` and `passphrase:<keypath>`, 
   (the usual NAT layout); `known_hosts` keys entries as `[host]:port` for the same reason. `ssh`
   puts no port in any prompt, so the agent adds it from the resolution of the asking `ssh`, found by
   its argv (a hop carries its `-p` there, [SSH process management](ssh.md)).
-- An item is shared by every location that names it ([the location model](locations.md)).
+- An item answers every location whose `ssh -G` resolves to its account or lists its key file,
+  whether or not that location's `secrets` names it ([the location model](locations.md)): a
+  location added by key or through the key agent names no password, and its `ssh` still falls
+  back to the password another location's `auth` stores later. So `remove` deletes an item only
+  when no remaining location names it and `ssh -G` shows none can use it ([cli](cli.md#remove)).
 
 ## Prompts with no stored answer
 
@@ -254,10 +258,10 @@ is dropped. A location whose connection is not up clears its stop and connects a
 `agentDependent` changed starts its connection again from the saved location, because the master's
 `IdentityAgent` follows it. Every other location stopped by a refusal that the stored items answer -
 its last attempt found one of them missing, or it names one in its own `secrets` - clears its stop
-and connects too, and records an item it found missing, so `remove` of either location never deletes
-an item the other uses. Two locations behind one key, or on one account, are fixed by one `auth`.
-A location whose gate holds a refused stored password that this `auth` did not replace stays
-stopped, since connecting would send that password again; it waits for its own `auth`.
+and connects too, and records an item it found missing. Two locations behind one key, or on one
+account, are fixed by one `auth`. A location whose gate holds a refused stored password that this
+`auth` did not replace stays stopped, since connecting would send that password again; it waits
+for its own `auth`.
 
 ### The terminal's environment versus the agent's
 

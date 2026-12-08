@@ -738,6 +738,8 @@ is a stub of ours:
 | Q13 | `auth` for one location reconnects every location that found the same item missing |
 | Q14 | `auth` asks for a refused password without sending the stored one again |
 | Q15 | `auth` accepts a new host key once a changed one is removed, and `status` prints both commands |
+| Q16 | `remove` keeps an item a location with no runtime can use, and records it there |
+| Q17 | `remove` reads `ssh -G` of each remaining location and its hops, and keeps what they use |
 
 ## What stays a manual check
 

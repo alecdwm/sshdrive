@@ -299,6 +299,9 @@ struct Remove: ParsableCommand {
         if !secrets.isEmpty {
             global.detail("Keychain items removed: \(secrets.joined(separator: ", "))")
         }
+        for entry in report["secretsKept"] as? [[String: String]] ?? [] {
+            global.detail("Keychain item kept: \(entry["item"] ?? "") (\(entry["reason"] ?? ""))")
+        }
     }
 }
 

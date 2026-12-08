@@ -1544,6 +1544,188 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q16 .. Q17: what `remove` deletes from the keychain
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// The host of every `ssh -G` the stub ran after the first `since` invocations.
+    static func resolvedHosts(_ bed: Bed, since: Int) -> [String] {
+        bed.stub.invocations.dropFirst(since).filter { $0.contains("-G") }.compactMap(\.last)
+    }
+
+    /// A server that takes a key held only in the key agent, or a password.
+    static func agentKeyOrPasswordProfile(_ password: String = "spike-password") -> ServerProfile {
+        ServerProfile.debian.with(auth: .keyOrPassword(password))
+    }
+
+    /// **Q16** - `remove` keeps a keychain item that a location with no runtime can use.
+    ///
+    /// Items are keyed on the account, never on a location, and a location's `secrets`
+    /// names only what its own collect connection used and what `auth` recorded for it
+    /// (docs/design/secrets.md). Both locations here were added through the key agent
+    /// alone, so neither stored anything, and the second was unmounted, so it had no
+    /// runtime when `auth` for the first stored the password: nothing tied the item to
+    /// it, and it can still be answered from it, since its master falls back to the
+    /// password whenever the key agent has nothing to offer. `remove` of the first
+    /// resolves the second with one `ssh -G`, keeps the item, says why, and records it in
+    /// the second's `secrets`, so `remove` of that one deletes it, and resolves nothing,
+    /// since no location is left to ask about. An item the removed location names and the
+    /// keychain does not hold is reported neither removed nor kept.
+    @Test func q16RemoveKeepsAnItemALocationWithNoRuntimeCanUse() async throws {
+        let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        for name in ["nas", "nas-docs"] {
+            _ = try await bed.add(
+                "alec@nas:2201", ScriptedTerminal([.init(match: "password", answer: "")]),
+                nickname: name)
+        }
+        #expect(try await bed.locations.map(\.agentDependent) == [true, true])
+        _ = try await bed.harness.control("unmount", ["name": "nas-docs"])
+        let docs = try #require(try await bed.locations.first { $0.displayName == "nas-docs" })
+        #expect(await bed.harness.manager.gate(locationID: docs.id) == nil, "Q16: no runtime")
+
+        let report = try await bed.harness.control(
+            "auth", ["name": "nas"],
+            relay: ScriptedTerminal([.init(match: "password", answer: "spike-password")]))
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        #expect(report["alsoReconnecting"] as? [String] == [])
+        #expect(try bed.store.accounts() == [account])
+        #expect(
+            try await bed.locations.map(\.secrets) == [[account], []],
+            "Q16: the location with no runtime does not name the item")
+
+        // An item `nas` names that the keychain no longer holds, as after
+        // `sshdrive debug secrets delete`.
+        let gone = SecretKey.passphrase(path: "/Users/alec/.ssh/id_gone").account
+        try await bed.harness.manager.mutateConfiguration { file in
+            if let index = file.locations.firstIndex(where: { $0.displayName == "nas" }) {
+                file.locations[index].secrets.append(gone)
+            }
+        }
+
+        var since = bed.stub.invocations.count
+        let removal = try await bed.harness.control("remove", ["name": "nas"])
+        #expect(removal["removed"] as? [String] == ["nas"])
+        #expect(removal["secretsRemoved"] as? [String] == [], "Q16: nothing nas-docs can use")
+        #expect(
+            removal["secretsKept"] as? [[String: String]]
+                == [["item": account, "reason": "nas-docs can use it"]],
+            "Q16: kept, with the reason, and the item nobody holds is neither")
+        #expect(
+            Self.resolvedHosts(bed, since: since) == ["nas"],
+            "one ssh -G, for the location that is left")
+        #expect(try bed.store.secret(forKey: account) == "spike-password", "Q16: still there")
+        #expect(
+            try await bed.locations.map(\.secrets) == [[account]],
+            "Q16: and the location that can use it names it now")
+
+        since = bed.stub.invocations.count
+        let last = try await bed.harness.control("remove", ["name": "nas-docs"])
+        #expect(last["secretsRemoved"] as? [String] == [account], "Q16: it goes with the last")
+        #expect((last["secretsKept"] as? [[String: String]])?.isEmpty == true)
+        #expect(Self.resolvedHosts(bed, since: since).isEmpty, "with nobody left to ask about")
+        #expect(try bed.store.accounts().isEmpty)
+    }
+
+    /// **Q17** - `remove` reads what a remaining location can use off `ssh -G`: here the
+    /// same account under another alias.
+    ///
+    /// `ssh -G` resolves `nas` to `nas.example.internal`, and the second location was
+    /// added under that name, so the two share `password:alec@nas.example.internal:2201`
+    /// without naming each other. Both were added through the key agent alone, and the
+    /// second was connected when `auth` for the first stored the password, so `auth` did
+    /// not retry it and recorded nothing for it. `remove` of the first resolves the
+    /// second, finds the same item, and keeps it.
+    @Test func q17RemoveKeepsAnItemTheSameAccountUnderAnotherAliasCanUse() async throws {
+        let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setResolvedHostname("nas.example.internal", forAlias: "nas")
+        _ = try await bed.add(
+            "alec@nas:2201", ScriptedTerminal([.init(match: "password", answer: "")]),
+            nickname: "nas")
+        _ = try await bed.add(
+            "alec@nas.example.internal:2201",
+            ScriptedTerminal([.init(match: "password", answer: "")]), nickname: "fqdn")
+        let fqdn = try #require(try await bed.locations.first { $0.displayName == "fqdn" })
+        let gate = try #require(await bed.harness.manager.gate(locationID: fqdn.id))
+        #expect(await gate.isConnected, "Q17: connected through the key agent")
+
+        let report = try await bed.harness.control(
+            "auth", ["name": "nas"],
+            relay: ScriptedTerminal([.init(match: "password", answer: "spike-password")]))
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas.example.internal", port: 2201)).account
+        #expect(report["alsoReconnecting"] as? [String] == [], "a connected location is not retried")
+        #expect(try bed.store.accounts() == [account], "keyed on the resolved hostname")
+        #expect(
+            try await bed.locations.map(\.secrets) == [[account], []],
+            "Q17: the location under the other alias does not name the item")
+
+        let since = bed.stub.invocations.count
+        let removal = try await bed.harness.control("remove", ["name": "nas"])
+        #expect(removal["secretsRemoved"] as? [String] == [])
+        #expect(
+            removal["secretsKept"] as? [[String: String]]
+                == [["item": account, "reason": "fqdn can use it"]])
+        #expect(Self.resolvedHosts(bed, since: since) == ["nas.example.internal"])
+        #expect(try bed.store.secret(forKey: account) == "spike-password", "Q17: still there")
+        #expect(try await bed.locations.map(\.secrets) == [[account]])
+    }
+
+    /// **Q17**, through a `ProxyJump` hop: `remove` resolves each hop of a remaining
+    /// location's chain too, keeps the item of the bastion that location reaches its
+    /// server through, and deletes the destination's, which nothing left uses.
+    ///
+    /// The second location's first pass took the bastion's password from the keychain and
+    /// was skipped at its own server's prompt, so it connected through the key agent and
+    /// stored nothing; its hop still falls back to that password whenever the key agent
+    /// has nothing to offer.
+    @Test func q17RemoveKeepsTheItemOfABastionARemainingLocationGoesThrough() async throws {
+        let bed = try await Bed(
+            profile: Self.agentKeyOrPasswordProfile("destination-password"), agentOnlyKey: true
+        ) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("hop-a-password", forHost: "bastion-a")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([
+                .init(match: "alec@bastion-a's password: ", answer: "hop-a-password"),
+                .init(match: "alec@nas's password: ", answer: "destination-password"),
+            ]),
+            nickname: "one", jump: "alec@bastion-a:2301")
+        _ = try await bed.add(
+            "alec@lab:2201",
+            ScriptedTerminal([.init(match: "alec@lab's password: ", answer: "")]),
+            nickname: "two", jump: "alec@bastion-a:2301")
+        let hop = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "bastion-a", port: 2301)).account
+        let destination = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let locations = try await bed.locations
+        #expect(locations.map(\.agentDependent) == [false, true])
+        #expect(
+            locations.map(\.secrets) == [[hop, destination], []],
+            "Q17: the second location names nothing")
+
+        let since = bed.stub.invocations.count
+        let removal = try await bed.harness.control("remove", ["name": "one"])
+        #expect(removal["secretsRemoved"] as? [String] == [destination])
+        #expect(
+            removal["secretsKept"] as? [[String: String]]
+                == [["item": hop, "reason": "two can use it"]])
+        #expect(
+            Self.resolvedHosts(bed, since: since) == ["lab", "bastion-a"],
+            "Q17: the location and its hop, each with its own ssh -G")
+        #expect(try bed.store.accounts() == [hop])
+        #expect(try await bed.locations.map(\.secrets) == [[hop]])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

@@ -185,8 +185,9 @@ final class CollectConnection: AddFlow.AttemptRunning, @unchecked Sendable {
             unansweredPrompts: missed)
     }
 
-    /// Keychain accounts the successful attempt wrote. `add` records them on the location,
-    /// which is what `remove` counts references against.
+    /// Keychain accounts the successful attempt wrote. `add` records them in the location's
+    /// `secrets`, and `remove` deletes what a removed location names unless a remaining
+    /// location names it or can use it (docs/design/cli.md).
     private(set) var committedKeys: [String] = []
 
     /// "remote software version <x>" as this connection's `ssh` reported it, e.g.
