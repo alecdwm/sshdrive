@@ -159,9 +159,6 @@ public actor LocationRuntime {
     /// that has gone can never be mistaken for a new one at the same address.
     private weak var appliedConnection: AnyObject?
 
-    /// The last transport error, for `show` and `status`.
-    public var lastTransportError: String?
-
     /// Index recovery: what `IndexReconcile` found and did at start, and whether the
     /// replica walk is still owed. The walk needs the File Provider domain to exist, so it
     /// runs after `add(domain)` rather than inside `start()`.
@@ -326,7 +323,6 @@ public actor LocationRuntime {
             uid: Int64(rootAttributes.uid),
             gid: Int64(rootAttributes.gid))
         try refreshRootRow(rootAttributes)
-        lastTransportError = nil
 
         // The "server free space" figure `status` prints, taken on the connection that is
         // already here. One round trip beside the `realpath` and the `lstat` above, so
@@ -1566,12 +1562,8 @@ public actor LocationRuntime {
         {
             return failure
         }
-        return lastTransportError
+        return nil
     }
-
-    /// Recorded wherever a transport error is turned into an `NSError` for the extension,
-    /// so `status` can name the last thing that went wrong without keeping a log.
-    public func recordTransportError(_ text: String) { lastTransportError = text }
 
     /// Uploads the agent has in flight. `remove` and a domain-recreating `set` refuse
     /// while this is non-zero unless `--force`.
