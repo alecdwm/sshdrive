@@ -333,7 +333,10 @@ public actor ConnectionGate {
         self.breaker = breaker
     }
 
+    /// The breaker's clock: uptime, which stops while the Mac sleeps.
     private var now: TimeInterval { environment.clock.uptime() }
+    /// The clock that counts sleep, for the breaker's debounce and refusal window.
+    private var continuousNow: TimeInterval { environment.clock.continuousTime() }
 
     public func setOnConnected(_ hook: @escaping @Sendable (String, Connected) async -> Void) {
         onConnected = hook
@@ -410,7 +413,9 @@ public actor ConnectionGate {
                 )
                 throw SFTPError.noConnection
             }
-            switch breaker.admit(now: now, screenLocked: presence().screenLocked) {
+            switch breaker.admit(
+                now: now, screenLocked: presence().screenLocked, continuousNow: continuousNow)
+            {
             case .proceed:
                 if let connection { return (connection, generation) }
                 // The breaker says up and there is nothing: a drop the breaker has not
@@ -633,7 +638,7 @@ public actor ConnectionGate {
         default:
             break
         }
-        breaker.attemptFailed(classification, now: now)
+        breaker.attemptFailed(classification, now: now, continuousNow: continuousNow)
         rearm.noteStop(classification)
         scheduleRetry()
         if classification.stopsReconnection {
@@ -801,7 +806,10 @@ public actor ConnectionGate {
             )
             return
         }
-        guard case .connect = breaker.admit(now: now, screenLocked: presence().screenLocked) else {
+        guard
+            case .connect = breaker.admit(
+                now: now, screenLocked: presence().screenLocked, continuousNow: continuousNow)
+        else {
             scheduleRetry()
             return
         }
@@ -873,7 +881,8 @@ public actor ConnectionGate {
         _ trigger: @autoclosure () -> CircuitBreaker.EarlyRetryTrigger, named name: String
     ) {
         guard breaker.isStopped else { return }
-        let outcome = breaker.retryStopNow(now: now, trigger: trigger())
+        let outcome = breaker.retryStopNow(
+            now: now, trigger: trigger(), continuousNow: continuousNow)
         switch outcome {
         case .attempt:
             Log.ssh.notice(
@@ -1003,7 +1012,7 @@ public actor ConnectionGate {
             "stopped": breaker.isStopped,
             "stopRetryLevel": breaker.stopRetryLevel,
             "earlyRetryUsed": breaker.earlyRetryUsed,
-            "refusalsInLastTenMinutes": breaker.refusals(inWindowEndingAt: now),
+            "refusalsInLastTenMinutes": breaker.refusals(inWindowEndingAt: continuousNow),
             "recovering": recoveriesInFlight > 0,
             "retryScheduled": retry != nil,
             "rearmArmed": rearm.isArmed,

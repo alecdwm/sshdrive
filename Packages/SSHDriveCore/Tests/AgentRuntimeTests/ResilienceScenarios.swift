@@ -388,8 +388,9 @@ extension AgentScenarios {
             }
         }
 
-        /// **R6** with no wake message either: nothing at all tells the agent the Mac was
-        /// away, and the dead master is found by whatever uses it next.
+        /// **R6** with no wake message either: no power message tells the agent the Mac was
+        /// away, and its look at its clocks is what finds the sleep and runs the wake path,
+        /// which checks the dead master and replaces it (R29).
         @Test func r6ASleepWithNoPowerMessagesAtAll() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)

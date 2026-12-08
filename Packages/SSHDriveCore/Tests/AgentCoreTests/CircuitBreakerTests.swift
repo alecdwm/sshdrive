@@ -235,6 +235,58 @@ final class CircuitBreakerTests: XCTestCase {
         XCTAssertEqual(breaker.admit(now: 110), .failFast(.stopped(.authenticationFailed)))
     }
 
+    /// A refusal, the lid closed seconds later, and the Mac opened ten minutes on with the
+    /// user there. Uptime has moved five seconds, the clock that counts sleep six hundred
+    /// and five: the wake is not part of the attempt made before the sleep and makes the
+    /// interval's early attempt. The same wake with no sleep between is merged.
+    func testAWakeIsNeverMergedIntoAnAttemptMadeBeforeTheSleep() {
+        var slept = self.breaker()
+        _ = slept.admit(now: 0, continuousNow: 0)
+        slept.attemptFailed(.authenticationFailed, now: 1, continuousNow: 1)
+        XCTAssertEqual(
+            slept.retryStopNow(now: 5, trigger: .wake(screenLocked: false), continuousNow: 605),
+            .attempt)
+        XCTAssertEqual(slept.admit(now: 5, continuousNow: 605), .connect)
+
+        var awake = self.breaker()
+        _ = awake.admit(now: 0, continuousNow: 0)
+        awake.attemptFailed(.authenticationFailed, now: 1, continuousNow: 1)
+        XCTAssertEqual(
+            awake.retryStopNow(now: 5, trigger: .wake(screenLocked: false), continuousNow: 5),
+            .merged)
+    }
+
+    /// The four in ten minutes counts sleep, as the server's count of failed logins does:
+    /// four refusals and then ten minutes asleep leave nothing in the window, though uptime
+    /// has hardly moved.
+    func testTheRefusalWindowCountsSleep() {
+        var breaker = CircuitBreaker(jitter: { $0 * 0.8 })
+        _ = breaker.admit(now: 0, continuousNow: 0)
+        breaker.attemptFailed(.authenticationFailed, now: 0, continuousNow: 0)
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 230, trigger: .wake(screenLocked: false), continuousNow: 230),
+            .attempt)
+        _ = breaker.admit(now: 230, continuousNow: 230)
+        breaker.attemptFailed(.authenticationFailed, now: 230, continuousNow: 230)
+        _ = breaker.admit(now: 290, screenLocked: true, continuousNow: 290)
+        breaker.attemptFailed(.authenticationFailed, now: 290, continuousNow: 290)
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 291, trigger: .screenUnlock, continuousNow: 291), .attempt)
+        _ = breaker.admit(now: 291, continuousNow: 291)
+        breaker.attemptFailed(.authenticationFailed, now: 291, continuousNow: 291)
+        XCTAssertEqual(breaker.stopRetryAt, 770)
+        _ = breaker.admit(now: 770, screenLocked: true, continuousNow: 770)
+        breaker.attemptFailed(.authenticationFailed, now: 770, continuousNow: 770)
+        XCTAssertEqual(breaker.refusals(inWindowEndingAt: 771), 4)
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 771, trigger: .screenUnlock, continuousNow: 771), .overBudget)
+
+        XCTAssertEqual(breaker.refusals(inWindowEndingAt: 771 + 600), 0)
+        XCTAssertEqual(
+            breaker.retryStopNow(now: 772, trigger: .wake(screenLocked: false), continuousNow: 1371),
+            .attempt, "after ten minutes asleep")
+    }
+
     /// One early attempt per stop interval: a second wake, path change or unlock in the
     /// same interval waits for the scheduled retry, and the scheduled retry opens a new
     /// interval with a new allowance.

@@ -390,7 +390,9 @@ or is killed, a wiped cache directory, a missing root, a full disk. A refused pa
 through the agent's own askpass broker as a prompt, so the classification reads the same record
 of it that it reads on a Mac. `ResilienceHarness` adds the Mac's side: the network path, sleep with and
 without the will-sleep message, time asleep, a sleep with no power message at all, a jump of the
-wall clock, and an agent restart over the same group container.
+wall clock, and an agent restart over the same group container. Time asleep is a sleep as macOS
+has one: uptime stands still while the wall clock and the clock that counts sleep run on, so no
+timer on uptime goes off during it and the agent's look at its clocks finds it at the wake.
 
 `ResilienceHarness.converged()` returns the violations, not a Bool:
 

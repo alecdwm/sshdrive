@@ -31,6 +31,13 @@ import SSHProcess
 ///    leaves that attempt to the unlock. A refused password is retried by nothing at all
 ///    until the user acts. A deadline stop gets no schedule, only the screen-unlock or
 ///    present-user re-arm (`DeadlineRearmState`, docs/design/secrets.md).
+///
+/// `now` is uptime, which stops while the Mac sleeps: the backoff, the bound on a wait and
+/// the slow retry are measured on it, as the timers that act on them are. The two windows
+/// about how close together attempts are - the debounce and the refusal budget - are
+/// measured on `continuousNow`, the clock that counts sleep, because a sleep separates two
+/// attempts as much as time awake does. A caller with one clock passes `now` alone and
+/// both are read from it.
 public struct CircuitBreaker: Sendable {
 
     /// After a failed connection attempt the location is marked down for a backoff
@@ -53,13 +60,16 @@ public struct CircuitBreaker: Sendable {
     /// Wake, the network path coming back and the unlock arrive seconds apart when a lid
     /// opens. An early retry asked for within this long of the last attempt is merged into
     /// that attempt: it makes none of its own and does not use the interval's allowance.
-    /// The unlock is not merged into an attempt made with the screen locked.
+    /// The unlock is not merged into an attempt made with the screen locked. Measured on
+    /// the clock that counts sleep, so a wake is never merged into an attempt made before
+    /// the Mac slept.
     public static let earlyRetryDebounceSeconds: TimeInterval = 60
     /// The four in ten minutes, held as a rule of its own rather than left to fall out of
     /// the schedule: an early attempt is never let out when this many attempts that ended
     /// in a stop were let out in the last `refusalWindowSeconds`. On the schedule alone it
     /// never binds. An unlock that is not merged into a locked attempt seconds before it is
-    /// what can need it.
+    /// what can need it. The window counts sleep, as the server's own count of failed
+    /// logins does.
     public static let refusalBudget = 4
     public static let refusalWindowSeconds: TimeInterval = 600
 
@@ -190,14 +200,15 @@ public struct CircuitBreaker: Sendable {
     /// Whether this stop interval's one early attempt has been made. Cleared when the
     /// scheduled retry is let out, by a success, and by `clearStop`.
     public private(set) var earlyRetryUsed = false
-    /// When the last attempt of any kind was let out, for the debounce.
+    /// When the last attempt of any kind was let out, for the debounce, on the clock that
+    /// counts sleep (each method's `continuousNow`).
     public private(set) var lastAttemptAt: TimeInterval?
     /// Whether the screen was locked when that attempt was let out. An unlock is never
     /// merged into such an attempt: it could not have had the user's key agent, keychain
     /// or answer, and the unlock is the first moment that can.
     public private(set) var lastAttemptWhileLocked = false
     /// When the last `refusalBudget` attempts that ended in a stop were let out, oldest
-    /// first.
+    /// first, on the clock that counts sleep.
     public private(set) var recentRefusals: [TimeInterval] = []
 
     /// What let the attempt in flight out.
@@ -225,11 +236,15 @@ public struct CircuitBreaker: Sendable {
 
     // MARK: Admission
 
-    /// - Parameter screenLocked: read only when an attempt is let out, so a caller on the
-    ///   hot path can pass a presence reading that costs something.
+    /// - Parameters:
+    ///   - screenLocked: read only when an attempt is let out, so a caller on the hot path
+    ///     can pass a presence reading that costs something.
+    ///   - continuousNow: the clock that counts sleep, for the debounce (`now` when nil).
     public mutating func admit(
-        now: TimeInterval, screenLocked: @autoclosure () -> Bool = false
+        now: TimeInterval, screenLocked: @autoclosure () -> Bool = false,
+        continuousNow: TimeInterval? = nil
     ) -> Decision {
+        let attemptAt = continuousNow ?? now
         guard hasNetworkPath else { return .failFast(.noNetworkPath) }
         switch state {
         case .up:
@@ -238,7 +253,7 @@ public struct CircuitBreaker: Sendable {
             state = .connecting(since: now)
             attemptKind = earlyRetryPending ? .earlyStopRetry : .ordinary
             earlyRetryPending = false
-            noteAttempt(at: now, screenLocked: screenLocked)
+            noteAttempt(at: attemptAt, screenLocked: screenLocked)
             return .connect
         case let .connecting(since):
             // Rule 3. The bound is what is left of the attempt's own deadline, never the
@@ -252,7 +267,7 @@ public struct CircuitBreaker: Sendable {
                 state = .connecting(since: now)
                 attemptKind = .ordinary
                 earlyRetryPending = false
-                noteAttempt(at: now, screenLocked: screenLocked)
+                noteAttempt(at: attemptAt, screenLocked: screenLocked)
                 return .connect
             }
             return .failFast(.backingOff(remaining: until - now))
@@ -264,7 +279,7 @@ public struct CircuitBreaker: Sendable {
                 stopRetryAt = nil
                 attemptKind = .scheduledStopRetry
                 earlyRetryUsed = false
-                noteAttempt(at: now, screenLocked: screenLocked)
+                noteAttempt(at: attemptAt, screenLocked: screenLocked)
                 return .connect
             }
             return .failFast(.stopped(classification))
@@ -293,13 +308,16 @@ public struct CircuitBreaker: Sendable {
     /// Reports the attempt's outcome. The classification decides between rule 2 and rule
     /// 4; it is the same `SSHExitClassifier` answer the master's exit produced, so there
     /// is one definition of "does this stop reconnection" and not two (docs/design/ssh.md).
-    public mutating func attemptFailed(_ classification: SSHExitClassification, now: TimeInterval) {
+    public mutating func attemptFailed(
+        _ classification: SSHExitClassification, now: TimeInterval,
+        continuousNow: TimeInterval? = nil
+    ) {
         let kind = attemptKind
         attemptKind = .ordinary
         let resumeAt = stopRetryAtBeforeEarly
         stopRetryAtBeforeEarly = nil
         if classification.stopsReconnection {
-            recentRefusals.append(lastAttemptAt ?? now)
+            recentRefusals.append(lastAttemptAt ?? continuousNow ?? now)
             if recentRefusals.count > Self.refusalBudget {
                 recentRefusals.removeFirst(recentRefusals.count - Self.refusalBudget)
             }
@@ -382,10 +400,11 @@ public struct CircuitBreaker: Sendable {
     ///   whatever refused the last one - a key agent, a keychain or a server waiting for
     ///   the user - and the unlock, the moment someone is there, would find the
     ///   allowance spent. It is kept for the unlock instead.
-    /// - it is within `earlyRetryDebounceSeconds` of the last attempt. A lid opening is a
-    ///   wake, a path and an unlock seconds apart, and the first of them is the only
-    ///   attempt they make. The unlock after an attempt made with the screen locked is not
-    ///   merged into it.
+    /// - it is within `earlyRetryDebounceSeconds` of the last attempt, sleep included. A
+    ///   lid opening is a wake, a path and an unlock seconds apart, and the first of them
+    ///   is the only attempt they make; an attempt made before the Mac slept is not part
+    ///   of it. The unlock after an attempt made with the screen locked is not merged into
+    ///   it.
     /// - `refusalBudget` refused attempts were let out in the last
     ///   `refusalWindowSeconds`.
     ///
@@ -393,19 +412,20 @@ public struct CircuitBreaker: Sendable {
     /// the re-arm's.
     @discardableResult
     public mutating func retryStopNow(
-        now: TimeInterval, trigger: EarlyRetryTrigger
+        now: TimeInterval, trigger: EarlyRetryTrigger, continuousNow: TimeInterval? = nil
     ) -> EarlyRetryOutcome {
         guard case let .stopped(classification) = state, classification.retriesSlowly else {
             return .notRetriedEarly
         }
         guard !earlyRetryUsed else { return .allowanceSpent }
         if trigger.screenLocked { return .deferredToUnlock }
-        if let last = lastAttemptAt, now - last < Self.earlyRetryDebounceSeconds,
+        let at = continuousNow ?? now
+        if let last = lastAttemptAt, at - last < Self.earlyRetryDebounceSeconds,
             !(trigger == .screenUnlock && lastAttemptWhileLocked)
         {
             return .merged
         }
-        if refusals(inWindowEndingAt: now) >= Self.refusalBudget { return .overBudget }
+        if refusals(inWindowEndingAt: at) >= Self.refusalBudget { return .overBudget }
         state = .idle
         stopRetryAtBeforeEarly = stopRetryAt
         stopRetryAt = nil
@@ -415,7 +435,7 @@ public struct CircuitBreaker: Sendable {
     }
 
     /// How many attempts that ended in a stop were let out in the `refusalWindowSeconds`
-    /// before `now`.
+    /// before `now`, on the clock that counts sleep.
     public func refusals(inWindowEndingAt now: TimeInterval) -> Int {
         recentRefusals.filter { now - $0 < Self.refusalWindowSeconds }.count
     }

@@ -110,8 +110,8 @@ extension AgentScenarios {
                 try await harness.start()
                 try await harness.run(for: 10)
                 try await harness.sleepMac()
-                // The Wi-Fi goes with the sleep, before the clock passes: every timer that
-                // came due during the sleep goes off at the wake.
+                // The Wi-Fi goes with the sleep, before the clock passes: the wake message
+                // and the look at the clocks meet it.
                 try await harness.setNetworkPath(false)
                 harness.host.failNameResolution(times: 2)
                 let before = harness.host.attempts.count
@@ -326,7 +326,7 @@ extension AgentScenarios {
                 let before = harness.host.attempts.count
                 let runs = await Self.wakePathRuns(harness)
                 try await harness.sleepMac()
-                harness.sleepUnannounced(for: 600)
+                harness.passTimeAsleep(600)
                 if !messageFirst {
                     // The clock moves before the message arrives, and the look the sleep
                     // made due goes off with it.
@@ -543,8 +543,8 @@ extension AgentScenarios {
                 try await harness.run(for: 10)
                 harness.base.presence.setPresent()
                 try await harness.sleepMac()
-                // In place before the clock passes: every timer that came due during the
-                // sleep goes off at the wake, and any of them may be the first attempt.
+                // In place before the clock passes: the wake message and the look at the
+                // clocks both run the wake path, and either may be the first attempt.
                 harness.host.failAuthentication(times: 2)
                 let before = harness.host.attempts.count
                 harness.passTimeAsleep(600)
@@ -814,8 +814,8 @@ extension AgentScenarios {
                 try await harness.run(for: 10)
                 harness.base.presence.setPresent()
                 try await harness.sleepMac()
-                // In place before the clock passes: every timer that came due during the
-                // sleep goes off at the wake, and any of them may be the first attempt.
+                // In place before the clock passes: the wake message and the look at the
+                // clocks both run the wake path, and either may be the first attempt.
                 harness.host.enqueueConnectOutcomes([.keyAgentNotReady])
                 harness.host.failAuthentication(times: 1, stderr: "alec@nas: Permission denied (publickey).")
                 let before = harness.host.attempts.count
