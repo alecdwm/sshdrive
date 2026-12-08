@@ -171,6 +171,94 @@ final class RemoteSweepTests: XCTestCase {
         XCTAssertEqual(outcome.bytes, 0)
     }
 
+    // MARK: Waiting for the channel's exit
+
+    /// An exec channel that never exits, counting how often `run` asks whether it has.
+    private final class ChannelThatNeverExits: RemoteExecChannel, @unchecked Sendable {
+        let stream: PipeByteStream
+        let prefix = Data()
+        let stderrText = ""
+        private let lock = NSLock()
+        private var reads = 0
+
+        init(stream: PipeByteStream) { self.stream = stream }
+
+        var exitStatusReads: Int {
+            lock.lock()
+            defer { lock.unlock() }
+            return reads
+        }
+
+        func sendHeartbeat() async throws {}
+        func endInput() {}
+        func close() { stream.close() }
+        func exitStatus() -> ProcessExit? {
+            lock.lock()
+            defer { lock.unlock() }
+            reads += 1
+            return nil
+        }
+    }
+
+    /// A master whose one exec channel is `channel`. Nothing here opens an SFTP channel.
+    private final class MasterWithOneChannel: RemoteMaster, @unchecked Sendable {
+        final class NoSFTPChannel: RemoteSFTPChannel, @unchecked Sendable {
+            let stream: PipeByteStream
+            let stderrText = ""
+            init(stream: PipeByteStream) { self.stream = stream }
+            func close() {}
+        }
+        struct NoSFTP: Error {}
+
+        let channel: ChannelThatNeverExits
+        init(_ channel: ChannelThatNeverExits) { self.channel = channel }
+
+        var isRunning: Bool { get async { true } }
+        var lastStderr: String { get async { "" } }
+        func check() async -> Bool { true }
+        func shutdown() async {}
+        func openSFTPChannel(readinessDeadline: TimeInterval) async throws -> NoSFTPChannel {
+            throw NoSFTP()
+        }
+        func openExecChannel(script: RemoteScript, readinessDeadline: TimeInterval) async throws
+            -> ChannelThatNeverExits
+        {
+            channel
+        }
+    }
+
+    private let plan = SweepPlan(
+        shallowRoots: ["./docs"], recursiveRoots: [], flavour: .gnu, takesCmin: true,
+        takesPrintf: true, windowMinutes: 61)
+
+    /// A sweep stuck in `find` past its deadline gives up at once. Its channel is still
+    /// running, so there is no exit to wait for before reading its stderr, and a wait on
+    /// the real clock would hold the channel open while a scenario's virtual clock ran on.
+    func testASweepThatRunsIntoItsDeadlineDoesNotWaitForTheChannelToExit() async throws {
+        let master = MasterWithOneChannel(ChannelThatNeverExits(stream: try channel(holding: Data())))
+        do {
+            _ = try await RemoteSweep.run(
+                master: master, canonicalRoot: "/srv/data", plan: plan, timeout: 0.2)
+            XCTFail("a channel that never answers should time out")
+        } catch RemoteSweep.Failure.timedOut(_) {}
+        XCTAssertEqual(master.channel.exitStatusReads, 0, "a timed-out sweep waited for its channel")
+    }
+
+    /// The control: a channel that ended without the closing marker is waited for,
+    /// briefly, because what its mux client writes on the way out explains the EOF.
+    func testASweepWhoseChannelEndedEarlyWaitsForItsMuxClient() async throws {
+        let stream = try channel(holding: record("1764806400"))
+        for fd in writeEnds { close(fd) }
+        writeEnds = []
+        let master = MasterWithOneChannel(ChannelThatNeverExits(stream: stream))
+        do {
+            _ = try await RemoteSweep.run(
+                master: master, canonicalRoot: "/srv/data", plan: plan, timeout: 5)
+            XCTFail("a channel that ended without the closing marker should fail")
+        } catch RemoteSweep.Failure.endedEarly(_) {}
+        XCTAssertGreaterThan(master.channel.exitStatusReads, 0)
+    }
+
     // MARK: The log line
 
     private func outcome(
