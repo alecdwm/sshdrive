@@ -1,11 +1,30 @@
+import AgentRuntimeTestSupport
 import Testing
 
 /// Every agent-side scenario, in one serialized tree.
 ///
 /// `Config.GroupContainer`'s locator is process-wide - it is the app group container, and
 /// a process has one - so two harnesses cannot be up at the same time. `.serialized` on
-/// the outer suite is recursive, so it covers the nested suites as well, and it is the
-/// only thing here: the scenarios themselves take no real time, and the whole tree runs in
-/// well under a second.
-@Suite(.serialized)
+/// the outer suite is recursive, so it covers the nested suites as well.
+///
+/// `.removesHarnessContainers` is recursive too: every test in the tree ends by removing
+/// the group container of each `AgentHarness` it made, pass or fail, released or not.
+@Suite(.serialized, .removesHarnessContainers)
 struct AgentScenarios {}
+
+/// Runs `AgentHarness.removeContainers()` when each test it covers ends.
+struct RemovesHarnessContainers: SuiteTrait, TestTrait, TestScoping {
+    var isRecursive: Bool { true }
+
+    func provideScope(
+        for test: Test, testCase: Test.Case?,
+        performing function: @Sendable () async throws -> Void
+    ) async throws {
+        defer { AgentHarness.removeContainers() }
+        try await function()
+    }
+}
+
+extension Trait where Self == RemovesHarnessContainers {
+    static var removesHarnessContainers: Self { Self() }
+}

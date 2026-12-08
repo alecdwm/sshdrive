@@ -16,9 +16,14 @@ import XPCProtocols
 /// `~/Library/Group Containers/RWGDZAYBM8.org.shirls.sshdrive/`. Nothing here reaches
 /// macOS, the network, a keychain or a real clock.
 ///
-/// The container is per-harness because `Config.GroupContainer` is process-wide: the
-/// locator is installed on `setUp` and put back on `tearDown`, so the suites that use this
-/// are `.serialized`.
+/// The container is per-harness because `Config.GroupContainer` is process-wide: each
+/// harness installs its own locator when it is made and the next one replaces it, so the
+/// suites that use this are `.serialized`.
+///
+/// The container is removed by `removeContainers()`, which the agent scenarios run when
+/// each test ends, and not when the harness is released: a harness that something still
+/// holds - a closure the scenario handed one of its fakes, a task parked on the virtual
+/// clock - is never released, and a removal left to `deinit` would never run.
 public final class AgentHarness: @unchecked Sendable {
     public let container: URL
     public let replica: FakeReplica
@@ -48,6 +53,7 @@ public final class AgentHarness: @unchecked Sendable {
             .appendingPathComponent("sshdrive-agent-\(UUID().uuidString)")
         try FileManager.default.createDirectory(
             at: container, withIntermediateDirectories: true)
+        Self.unremoved.add(container)
         GroupContainer.locator = FixedGroupContainerLocator(container)
 
         replica = FakeReplica(mountRoot: container.appendingPathComponent("CloudStorage"))
@@ -93,15 +99,21 @@ public final class AgentHarness: @unchecked Sendable {
         self.manager = DomainManager(environment: environment, secrets: secrets)
     }
 
-    /// Deliberately **not** `GroupContainer.resetLocator()`.
+    /// The containers of the harnesses made since `removeContainers()` last ran.
+    private static let unremoved = Containers()
+
+    /// Removes the group container of every harness made since the last call, released
+    /// or not. The agent scenarios call it as each test ends (`AgentScenarios`), when no
+    /// harness of that test is used again.
     ///
-    /// `deinit` runs whenever ARC gets round to it, and a harness released after the next
-    /// test has already installed its own locator would put the default back underneath it.
-    /// Removing only this harness's own directory is safe at any time; the locator is
-    /// simply overwritten by the next `AgentHarness`, and the suites that use one are
-    /// `.serialized` for exactly that reason.
-    deinit {
-        try? FileManager.default.removeItem(at: container)
+    /// Deliberately **not** `GroupContainer.resetLocator()`: a task the test left parked
+    /// would then find the default locator, which on a Mac is the real app-group
+    /// container an installed agent uses. The locator is overwritten by the next
+    /// `AgentHarness`.
+    public static func removeContainers() {
+        for container in unremoved.takeAll() {
+            try? FileManager.default.removeItem(at: container)
+        }
     }
 
     /// A location in `config.json`, mounted, with whichever backend the scenario wants.
@@ -249,5 +261,20 @@ public final class AgentHarness: @unchecked Sendable {
         // One more pass either way, so a caller that passed no condition still gets the
         // few turns the default promises.
         if !settled { for _ in 0 ..< 20 { await Task.yield() } }
+    }
+}
+
+/// The containers `AgentHarness.removeContainers()` has yet to remove, behind a lock.
+private final class Containers: @unchecked Sendable {
+    private let lock = NSLock()
+    private var urls: [URL] = []
+
+    func add(_ url: URL) { lock.withLock { urls.append(url) } }
+
+    func takeAll() -> [URL] {
+        lock.withLock {
+            defer { urls.removeAll() }
+            return urls
+        }
     }
 }

@@ -117,6 +117,11 @@ public final class FakeSSHD: @unchecked Sendable {
     public let profile: ServerProfile
     /// Where the generated rc files and shell wrappers live. Removed by `shutdown()`.
     public let directory: URL
+    /// The server's own `$TMPDIR`, inside `directory`. What a script leaves there stays on
+    /// this server and goes with it: the heartbeat wrapper's stamp and mark files outlive
+    /// a wrapper killed before its `EXIT` trap runs, which is what closing a channel under
+    /// a running wrapper does here.
+    public var temporaryDirectory: URL { directory.appendingPathComponent("tmp") }
 
     private let lock = NSLock()
     private var openSessions = 0
@@ -141,7 +146,8 @@ public final class FakeSSHD: @unchecked Sendable {
         self.reservedSessions = reservedSessions
         directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sshdrive-servermodel-\(UUID().uuidString)")
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        try FileManager.default.createDirectory(
+            at: temporaryDirectory, withIntermediateDirectories: true)
     }
 
     deinit { shutdown() }
@@ -426,6 +432,7 @@ public final class FakeSSHD: @unchecked Sendable {
         var environment = ProcessInfo.processInfo.environment
         environment["HOME"] = profile.home
         environment["PATH"] = try shimmedPATH(environment["PATH"] ?? "/usr/bin:/bin")
+        environment["TMPDIR"] = temporaryDirectory.path
         switch profile.loginShell {
         case .bashNoisy, .bashBackgroundHolder, .bashQuiet:
             guard let bash = ScriptShell.bash.executablePath,
