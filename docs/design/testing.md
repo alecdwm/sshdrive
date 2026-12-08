@@ -644,6 +644,7 @@ fault they apply.
 | J15 | The wrapper ends with its child |
 | J16 | An exclusion reaches the helper |
 | J17 | The helper reports a root that has gone |
+| J18 | A relayed line that finds no reader |
 
 ### K - transport and `ssh`
 

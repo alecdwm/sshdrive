@@ -205,7 +205,10 @@ the sentinel is printed, and the `exit` stops it ever reading stdin as script ag
 lines and a child cannot swallow them and get itself killed for silence. The helper still needs
 input - its root set and its pings - and only one process may read a pipe, so the wrapper stays
 the reader and relays those lines into a FIFO the helper is given. A server where `mkfifo` fails
-runs the helper `< /dev/null` with its roots on its argv (gotcha 84).
+runs the helper `< /dev/null` with its roots on its argv (gotcha 84). A relayed line can find the
+FIFO with no reader, the helper having just exited, and the wrapper ignores `SIGPIPE` once the
+helper is started so that the write fails rather than ending the wrapper before its kill
+(SQ-088).
 
 ### Output is parsed as bytes
 
