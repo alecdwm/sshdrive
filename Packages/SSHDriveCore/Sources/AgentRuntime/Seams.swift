@@ -58,8 +58,11 @@ public protocol ReplicaControlling: Sendable {
     /// `enumeratorForMaterializedItems()`, drained. Nil means there is no manager for the
     /// domain, which is "no news" and never "the user evicted everything".
     func materializedIdentifiers(locationID: String) async -> [String]?
-    /// `enumeratorForPendingItems()`, drained.
-    func pendingIdentifiers(locationID: String) async -> [String]?
+    /// `enumeratorForPendingItems()`, drained. The set lists downloads that have not
+    /// finished as well as changes that have not been uploaded (`MQ-086`), so each item
+    /// carries the system's `isUploading` and `isDownloading` and the caller decides
+    /// which it is.
+    func pendingItems(locationID: String) async -> [PendingItem]?
 
     /// `evictItem`. The report carries `evicted` and, on a refusal, the error fields.
     func evict(locationID: String, identifier: String) async -> [String: Any]
@@ -91,6 +94,31 @@ public struct ReplicaDomain: Sendable, Hashable {
         self.identifier = identifier
         self.displayName = displayName
     }
+}
+
+/// One item of `enumeratorForPendingItems()`, with the two flags that say what it waits
+/// for. Nil is a flag the item did not answer.
+///
+/// The set is not only uploads. An item whose download has not finished is in it too: a
+/// directory a pin is downloading eagerly, which stays there while its listing fails.
+/// The set's items answer `isUploaded` false for that download as for an edit, so the
+/// two are told apart by `isUploading` and `isDownloading` (`MQ-086`).
+public struct PendingItem: Sendable, Equatable {
+    public var identifier: String
+    public var isUploading: Bool?
+    public var isDownloading: Bool?
+
+    public init(identifier: String, isUploading: Bool?, isDownloading: Bool?) {
+        self.identifier = identifier
+        self.isUploading = isUploading
+        self.isDownloading = isDownloading
+    }
+
+    /// Whether the replica may hold a change the server does not have yet, which is what
+    /// the mass-deletion guard and the reconcile walk mean by "pending". Only an item
+    /// that says it is downloading and not uploading is left out: holding a deletion is
+    /// the mistake that loses nothing.
+    public var awaitsUpload: Bool { !(isDownloading == true && isUploading == false) }
 }
 
 extension ReplicaControlling {

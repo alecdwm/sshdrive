@@ -33,7 +33,7 @@ struct UnconfiguredReplica: ReplicaControlling {
     }
     func signalErrorResolved(locationID: String) async throws { complain("signalErrorResolved") }
     func materializedIdentifiers(locationID: String) async -> [String]? { nil }
-    func pendingIdentifiers(locationID: String) async -> [String]? { nil }
+    func pendingItems(locationID: String) async -> [PendingItem]? { nil }
     func evict(locationID: String, identifier: String) async -> [String: Any] {
         ["evicted": false, "errorDescription": "the agent is not configured"]
     }

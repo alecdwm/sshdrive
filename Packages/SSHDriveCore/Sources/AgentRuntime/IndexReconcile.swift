@@ -368,13 +368,17 @@ enum IndexReconcile {
             return report
         }
 
-        // The pending exception. An item the system lists here holds a pending edit in
-        // its replica file, so its size and mtime are the edit's and not the server's:
-        // its content version is left empty and comes back through its own `modifyItem`.
-        // A nil answer means there was no manager to ask, which is "no news", never "no
+        // The pending exception. An item the system lists here as waiting for an upload
+        // holds a pending edit in its replica file, so its size and mtime are the edit's
+        // and not the server's: its content version is left empty and comes back through
+        // its own `modifyItem`. A download the set lists (`MQ-086`) holds the server's
+        // size and mtime like any other replica file and is versioned like one. A nil
+        // answer means there was no manager to ask, which is "no news", never "no
         // pending items", and the safe reading of no news here is to treat nothing as
         // pending rather than to leave every version empty.
-        let pending = Set(await replica.pendingIdentifiers(locationID: locationID) ?? [])
+        let pending = Set(
+            (await replica.pendingItems(locationID: locationID) ?? [])
+                .filter(\.awaitsUpload).map(\.identifier))
 
         let rootRow: IndexItem
         do {

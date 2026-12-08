@@ -579,11 +579,19 @@ It does not apply to the helper's delete events. An `rm -rf Photos` produces one
 and is real; a vanished mount produces no events at all. Holding events would only leave thousands
 of ghosts in Finder for 35 minutes.
 
-### Pending items are always held
+### Pending uploads are always held
 
-Deletions of items the system lists as pending are held as well. The system does not lose a
+Deletions of items the system has not uploaded are held as well. The system does not lose a
 pending edit on an item reported deleted: it re-offers it as a **`createItem`**. The path is still
 on the server - the deletion was wrong - so the create collides with `.filenameCollision` and is
 retried for ever with no alert ([writes](writes.md), `MQ-080`, `MQ-014`). The save never reaches
 the server, and since there are no tombstones the item also comes back under a new identifier,
 losing any pin or tag even if the create eventually succeeds.
+
+`enumeratorForPendingItems()` lists more than uploads: an item whose download has not finished
+is in it too, and answers `isUploaded` false just as an edit does (`MQ-086`). What tells them
+apart is `isUploading` and `isDownloading`, and an item that is downloading and not uploading
+holds no deletion. A download has no edit to strand, and a hold for it would never end: a pinned
+directory deleted on the server leaves its eager download pending, the extension's listing of
+the path fails for as long as the row is there, and the row is there because the deletion is
+held. An item that leaves either flag unanswered holds.

@@ -41,12 +41,13 @@ extension LocationRuntime {
 
     // MARK: The mass-deletion guard
 
-    /// The paths the system currently lists in `enumeratorForPendingItems()`, refreshed at
-    /// the start of every cycle. A deletion of one of these is held whatever the counts
-    /// say: the system re-offers a pending edit on an item we report deleted as a
+    /// The paths the system currently lists in `enumeratorForPendingItems()`,
+    /// refreshed at the start of every cycle, less the downloads the same set lists
+    /// (`MQ-086`). A deletion of one of these is held whatever the counts say: the
+    /// system re-offers a pending edit on an item we report deleted as a
     /// `createItem`, that create collides with the path still on the server, and the
-    /// system retries a collided create for ever with no alert - the save is stranded and
-    /// the identifier is lost (measured 2026-09-04).
+    /// system retries a collided create for ever with no alert - the save is stranded
+    /// and the identifier is lost (measured 2026-09-04).
     public func setPendingPaths(_ pending: Set<Data>) {
         pendingPaths = pending
     }

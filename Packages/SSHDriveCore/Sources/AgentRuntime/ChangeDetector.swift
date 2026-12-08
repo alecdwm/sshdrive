@@ -337,12 +337,16 @@ public actor ChangeDetector {
 
         // The mass-deletion guard needs the pending set, and the root set needs the
         // materialized one. Both are the system's answers, taken before anything is listed.
-        let pendingIdentifiers = await environment.replica.pendingIdentifiers(
-            locationID: locationID)
+        let pending = await environment.replica.pendingItems(locationID: locationID)
         let materialized = await environment.replica.materializedIdentifiers(
             locationID: locationID)
         runtime.materialized.record(materialized, at: environment.clock.now())
-        await runtime.setPendingPaths(await runtime.paths(forIdentifiers: pendingIdentifiers ?? []))
+        // A download does not hold a deletion. The pending set lists one that has not
+        // finished as well as an edit (`MQ-086`), and one under a directory deleted on the
+        // server never finishes while the row is there, so a hold for it would last for
+        // ever.
+        let unsent = (pending ?? []).filter(\.awaitsUpload).map(\.identifier)
+        await runtime.setPendingPaths(await runtime.paths(forIdentifiers: unsent))
         _ = try? await runtime.refreshRootSet(materializedIdentifiers: materialized, now: now)
 
         var application = LocationRuntime.ChangeApplication()

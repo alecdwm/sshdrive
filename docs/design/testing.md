@@ -455,7 +455,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 155 ids in the fifteen families A to Q, and 140 of them are named in `Tests/`. The
+There are 156 ids in the fifteen families A to Q, and 141 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -530,6 +530,7 @@ fault they apply.
 | D10 | The temp+rename upload restores mode and mtime |
 | D11 | The stale temp sweep takes only our prefix |
 | D12 | Both `fetchContents` failures are reversible |
+| D13 | A pending download does not hold a deletion |
 
 ### E - the index
 
