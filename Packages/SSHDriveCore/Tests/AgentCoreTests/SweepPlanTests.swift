@@ -129,7 +129,7 @@ final class SweepPlanTests: XCTestCase {
     }
 
     func testTheExcludedPruneComesBeforeTheTypeTest() {
-        let plan = self.plan(shallow: ["a"], excluded: ["Photos/Raw", "b*c"])
+        let plan = self.plan(shallow: [], recursive: ["Photos"], excluded: ["Photos/Raw", "b*c"])
         let (body, arguments) = plan.script()
         guard let line = body.split(separator: "\n").map(String.init).first(where: { $0.contains("-type d") }),
               let prune = line.range(of: "-prune"),
@@ -143,6 +143,22 @@ final class SweepPlanTests: XCTestCase {
         XCTAssertEqual(Array(arguments.prefix(2)), ["Photos/Raw", #"b\*c"#])
         XCTAssertFalse(body.contains("Photos/Raw"))
         XCTAssertEqual(plan.excluded, ["Photos/Raw", #"b\*c"#])
+    }
+
+    /// An exclusion is what the recursive watch of a pin root skips. A shallow root is a
+    /// directory watched for a reason of its own - one opened inside an excluded subtree,
+    /// or one holding a pinned file there - and pruning the shallow `find` would stop it
+    /// at its own starting point (docs/design/root-set.md).
+    func testOnlyTheRecursiveInvocationTakesThePrunes() {
+        let plan = self.plan(
+            shallow: ["./Photos/Raw"], recursive: ["./Photos"], excluded: ["./Photos/Raw"])
+        let lines = plan.script().body.split(separator: "\n").map(String.init)
+            .filter { $0.contains("-type d") }
+        XCTAssertEqual(lines.count, 2)
+        XCTAssertTrue(lines[0].contains("-maxdepth 1"))
+        XCTAssertFalse(lines[0].contains("-prune"), "the shallow invocation prunes nothing")
+        XCTAssertTrue(lines[1].contains(#"-path "$__sd_x1" -prune -o"#))
+        XCTAssertFalse(lines[1].contains("-maxdepth"))
     }
 
     func testNoExclusionsMeansNoPruneAtAll() {

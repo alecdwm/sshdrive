@@ -97,8 +97,14 @@ one writer and no second store to keep in sync.
 `sshdrive pins --export` writes the marker list as JSON and `--import` reads it back, for a
 rebuilt index or a new Mac.
 
-Pins are on paths, so a re-enumeration keeps them; deleting the path removes them
-([item index](item-index.md)).
+Pins are on paths, so a re-enumeration keeps them. Deleting the path removes them, whichever way
+the deletion arrives - Finder, a listing at any tier, a helper event, `accept-deletions` - because
+the marker is a column of the row the deletion removes ([item index](item-index.md)). The root set
+reads the markers, so it stops watching for the pin at once, and `pins.json` is rewritten, so a
+restore cannot pin whatever is created at that path next. A path created again is a new item with
+no marker (gotcha 9). A rename on the server keeps a pin only where the helper reports it as a
+rename; the polling tiers see a deletion and a creation, and the pin goes with the deleted row
+([root set](root-set.md#directory-renames)).
 
 ## How a pin takes effect
 
@@ -139,9 +145,11 @@ Finder offers only "Download Now" and "Remove Download" for a third-party domain
     scheduler sits under. It refuses to evict the subtree because of the inherited `contentPolicy`,
     not `allowsEvicting` (`MQ-024`, gotcha 23).
 
-3. **Keep it current.** Pin roots are always in the [root set](root-set.md), watched recursively.
-   New or changed remote files show up in the working-set diff and the system fetches them under
-   the eager policy.
+3. **Keep it current.** A pinned directory is a recursive root of the [root set](root-set.md), and
+   the directory any pinned item sits in is a shallow one. A pinned file has nothing beneath it to
+   walk, so its directory's listing is what keeps it current, and a pinned directory's own
+   deletion or rename shows only there. New or changed remote files show up in the working-set
+   diff and the system fetches them under the eager policy.
 
 4. **Unpin.** On an explicitly pinned item, `unpin` clears it and every explicit state beneath it;
    on an item that inherits a pin it records an exclusion. Either way the content stays on disk

@@ -157,8 +157,9 @@ extension LocationRuntime {
             try? index.noteHoldChecked(path: row.path, nextRecheckAt: next)
         }
         if directories.isEmpty { directories.insert(Data()) }
+        var read: Set<Data> = []
         for directory in directories.sorted(by: { $0.count < $1.count }) {
-            application.absorb(await listOne(directory))
+            application.absorb(await listOne(directory, read: &read))
         }
         return application
     }
@@ -194,6 +195,7 @@ extension LocationRuntime {
                 try index.releaseHold(path: row.path)
             }
         }
+        noteDeletedMarkers()
         Log.agent.notice(
             "\(self.location.id, privacy: .public): accept-deletions applied \(applied, privacy: .public) held deletion(s)"
         )
@@ -218,8 +220,7 @@ extension LocationRuntime {
 
     /// Rebuilds the `materialized` reason from the system's own
     /// `enumeratorForMaterializedItems()`, applies the 256-entry cap to `viewed`, and
-    /// drops both reasons for directories that sit under a pin root, whose recursive
-    /// watch already covers them.
+    /// drops both reasons for directories that a recursive pin watch already covers.
     ///
     /// `materialized` is nil when the system had no manager for the domain, which happens
     /// while a domain is being added or removed. That is "no news", never "the user
@@ -230,15 +231,21 @@ extension LocationRuntime {
         materializedIdentifiers: [String]?, now: Double = Date().timeIntervalSince1970
     ) throws -> RootSet {
         var rows = try index.rootRows()
-        let pinned = Set(rows.filter { $0.reason == RootReason.pinned.rawValue }.map(\.path))
+        let markers = try pinMarkers()
+        // The pin roots alone: what "a recursive pin watch covers it" is asked of.
+        let pins = try LocationRuntime.rootSet(
+            from: [], markers: markers, isDirectory: { try self.isDirectoryRow($0) })
 
-        func underPin(_ path: Data) -> Bool {
-            for root in pinned where root != path {
-                if root.isEmpty { return true }
-                if path.count > root.count && path.starts(with: root + Data([0x2F])) { return true }
-            }
-            return false
+        // Only `materialized` and `viewed` are stored; the pin reasons are read from the
+        // markers each time. A row with any other reason, such as the `pinned` row an index
+        // written by an earlier version holds for every pin, says nothing the markers do
+        // not, and goes.
+        var stale = false
+        for row in rows where RootReason(rawValue: row.reason).map({ !$0.isStored }) == true {
+            try index.removeRoot(path: row.path, reason: row.reason)
+            stale = true
         }
+        if stale { rows = try index.rootRows() }
 
         if let materializedIdentifiers, !suppressMaterializedRefresh {
             // "every directory that contains at least one materialized file": the system
@@ -248,7 +255,7 @@ extension LocationRuntime {
                 guard let row = try index.item(identifier: identifier) else { continue }
                 let path = try RelativePath.fromIndexBytes(row.path)
                 let directory = row.type == "directory" ? path : (path.parent ?? .root)
-                guard !underPin(directory.bytes) else { continue }
+                guard !pins.isUnderPinRoot(directory.bytes) else { continue }
                 wanted.insert(directory.bytes)
             }
             let existing = Set(
@@ -262,54 +269,74 @@ extension LocationRuntime {
             if wanted != existing { rows = try index.rootRows() }
         }
 
-        // A directory under a recursive pin root is never *kept* in the viewed set either:
-        // the pin already covers it, and it would only cost a readdir per cycle.
+        // A directory a recursive pin watch covers is never *kept* in the viewed set
+        // either: the pin already covers it, and it would only cost a readdir per cycle.
+        // One inside an excluded subtree is not covered and keeps its reasons.
         var dropped = false
-        for row in rows where row.reason != RootReason.pinned.rawValue && underPin(row.path) {
+        for row in rows where pins.isUnderPinRoot(row.path) {
             try index.removeRoot(path: row.path, reason: row.reason)
             dropped = true
         }
         if dropped { rows = try index.rootRows() }
 
-        var set = LocationRuntime.rootSet(from: rows)
+        var set = try LocationRuntime.rootSet(
+            from: rows, markers: markers, isDirectory: { try self.isDirectoryRow($0) })
         let evictions = set.viewedEvictions()
         if !evictions.isEmpty {
             for path in evictions {
                 try index.removeRoot(path: path, reason: RootReason.viewed.rawValue)
             }
-            set = LocationRuntime.rootSet(from: try index.rootRows())
+            set = try LocationRuntime.rootSet(
+                from: try index.rootRows(), markers: markers,
+                isDirectory: { try self.isDirectoryRow($0) })
         }
         return set
     }
 
+    /// The root set every tier reads: tier 0's cycle, the sweep's two `find`s, the
+    /// helper's roots, the catch-up sweep, `status` and `debug roots`.
     public func currentRootSet() throws -> RootSet {
-        LocationRuntime.rootSet(from: try index.rootRows())
+        try LocationRuntime.rootSet(
+            from: index.rootRows(), markers: pinMarkers(),
+            isDirectory: { try self.isDirectoryRow($0) })
     }
 
-    /// One `roots` row per (path, reason); the set groups them by path, so a directory
-    /// may carry several reasons and leaves the set only when the last one goes.
-    public static func rootSet(from rows: [IndexWriter.RootRow]) -> RootSet {
-        var byPath: [Data: RootSet.Entry] = [:]
-        for row in rows {
-            guard let reason = RootReason(rawValue: row.reason) else { continue }
-            if var entry = byPath[row.path] {
-                entry.reasons.insert(reason)
-                entry.lastSeen = max(entry.lastSeen, row.lastSeen)
-                entry.lastListed = max(entry.lastListed, row.lastListed)
-                byPath[row.path] = entry
-            } else {
-                byPath[row.path] = RootSet.Entry(
-                    path: row.path, reasons: [reason],
-                    lastSeen: row.lastSeen, lastListed: row.lastListed)
-            }
+    /// The one way the root set is built from an index, shared with the read-only reader
+    /// `status` uses, so that the set `status` counts is the set the tiers watch.
+    ///
+    /// The stored rows give the `materialized` and `viewed` reasons, one row per (path,
+    /// reason), grouped by path: a directory may carry several reasons and leaves the set
+    /// only when the last one goes. The markers give the pin reasons, and whether a pin
+    /// is a recursive root or a file watched through its parent is the pinned row's kind,
+    /// which `isDirectory` answers.
+    public static func rootSet(
+        from rows: [IndexWriter.RootRow], markers: PinMarkerSet,
+        isDirectory: (Data) throws -> Bool
+    ) rethrows -> RootSet {
+        var directoryPins: Set<Data> = []
+        for pin in markers.pinRoots {
+            if try isDirectory(pin) { directoryPins.insert(pin) }
         }
-        return RootSet(entries: byPath.values.sorted { $0.path.lexicographicallyPrecedes($1.path) })
+        let stored = rows.compactMap { row -> RootSet.Entry? in
+            guard let reason = RootReason(rawValue: row.reason) else { return nil }
+            return RootSet.Entry(
+                path: row.path, reasons: [reason],
+                lastSeen: row.lastSeen, lastListed: row.lastListed)
+        }
+        return RootSet(stored: stored, markers: markers, directoryPins: directoryPins)
+    }
+
+    /// Whether the row at `path` is a directory. The location root always is. A path
+    /// with no row is not: there is nothing there to list.
+    func isDirectoryRow(_ path: Data) throws -> Bool {
+        if path.isEmpty { return true }
+        return try index.item(path: path)?.type == "directory"
     }
 
     // MARK: Tier 0 - the SFTP poll
 
-    /// One tier 0 cycle: `readdir` every `viewed` and `pinned` root and at most 64
-    /// `materialized`-only roots, round-robin by least recent listing. `fullSweep`
+    /// One tier 0 cycle: `readdir` every `viewed`, `pinned` and `holdsPin` root and at
+    /// most 64 `materialized`-only roots, round-robin by least recent listing. `fullSweep`
     /// suspends the rotation for that one cycle, which is what a reconnect and a fresh
     /// working-set anchor both ask for.
     public func runPollCycle(fullSweep: Bool, now: Double? = nil) async
@@ -335,26 +362,93 @@ extension LocationRuntime {
             application.errors.append("\(error)")
             return application
         }
-        for path in paths.sorted(by: { $0.count < $1.count }) {
-            application.absorb(await listOne(path))
-            try? index.markRootListed(path: path, at: now)
+        // Each directory is read once a cycle however many roots lead to it: a root
+        // whose row is not a directory is listed through its parent (`listingDirectory`).
+        var rootsByDirectory: [Data: [Data]] = [:]
+        for path in paths {
+            guard let directory = listingDirectory(for: path) else {
+                try? index.markRootListed(path: path, at: now)
+                continue
+            }
+            rootsByDirectory[directory, default: []].append(path)
+        }
+        let directories = rootsByDirectory.keys.sorted {
+            $0.count == $1.count ? $0.lexicographicallyPrecedes($1) : $0.count < $1.count
+        }
+        var read: Set<Data> = []
+        for directory in directories {
+            application.absorb(await listOne(directory, read: &read))
+            for path in rootsByDirectory[directory] ?? [] {
+                try? index.markRootListed(path: path, at: now)
+            }
         }
         return application
     }
 
-    /// One directory, listed and diffed. Every failure is contained: one unreadable
-    /// directory must not abandon the rest of a cycle.
+    /// The directory a listing of `path` reads: the path itself while its row is a
+    /// directory, and its parent while the row is anything else. SFTP `opendir` of a file
+    /// is an error, and a file is kept current by its parent's listing anyway, so a root
+    /// whose row is a file - a directory replaced by a file on the server, say - is read
+    /// that way, quietly, on every cycle it is due. Nil when the index has no row at that
+    /// path: there is nothing to list, and the deletion that took the row took its roots
+    /// rows too.
+    public func listingDirectory(for path: Data) -> Data? {
+        guard let row = try? index.item(path: path) else { return nil }
+        if path.isEmpty || row.type == "directory" { return path }
+        return RootSet.parent(of: path)
+    }
+
+    /// One directory, listed and diffed - or, when the server no longer has it, the
+    /// nearest ancestor it does have (`reconcileNearest`). Every failure is contained:
+    /// one unreadable directory must not abandon the rest of a cycle.
     public func listOne(_ pathBytes: Data) async -> ReconcileResult {
+        var read: Set<Data> = []
+        return await listOne(pathBytes, read: &read)
+    }
+
+    /// `listOne` as one step of a pass that lists several directories. `read` holds
+    /// every directory the pass has listed or tried, so a fallback that reaches one of
+    /// them stops there rather than reading it again: the pass lists a parent before its
+    /// children, and that listing has already recorded whatever a child's absence means.
+    func listOne(_ pathBytes: Data, read: inout Set<Data>) async -> ReconcileResult {
         do {
-            let path = try RelativePath.fromIndexBytes(pathBytes)
-            guard let containerRow = try index.item(path: pathBytes) else { return ReconcileResult() }
-            return try await reconcile(directory: path, containerRow: containerRow)
+            guard let directory = listingDirectory(for: pathBytes) else { return ReconcileResult() }
+            return try await reconcileNearest(directory, read: &read)
         } catch {
             Log.agent.debug(
                 "\(self.location.id, privacy: .public): could not list \(String(decoding: pathBytes, as: UTF8.self), privacy: .public): \(error, privacy: .public)"
             )
             return ReconcileResult()
         }
+    }
+
+    /// Lists `directory`, or, when the server no longer has it, the nearest ancestor it
+    /// does have. A deletion is only visible as an absence in the listing of the
+    /// directory it was in, and the parent of a watched directory need not be watched
+    /// itself, so a root that has gone is recorded through its parent's listing, one
+    /// level up at a time; the location root always answers. That listing goes through
+    /// the mass-deletion guard like any other, and the deletion takes the row's roots
+    /// rows and its pin marker with it. A directory already in `read` is not listed
+    /// again (`listOne(_:read:)`).
+    func reconcileNearest(_ directory: Data, read: inout Set<Data>) async throws
+        -> ReconcileResult
+    {
+        var path = directory
+        while read.insert(path).inserted {
+            guard let containerRow = try index.item(path: path) else { break }
+            do {
+                return try await reconcile(
+                    directory: try RelativePath.fromIndexBytes(path), containerRow: containerRow)
+            } catch let error as NSError
+                where error.sshDriveAgentError == .noSuchItem && !path.isEmpty
+            {
+                Log.agent.debug(
+                    "\(self.location.id, privacy: .public): \(String(decoding: path, as: UTF8.self), privacy: .public) is not on the server; listing the directory it was in"
+                )
+                path = RootSet.parent(of: path)
+            }
+        }
+        return ReconcileResult()
     }
 
     // MARK: Tier 1 - the remote sweep
@@ -420,8 +514,9 @@ extension LocationRuntime {
             }
         }
 
+        var read: Set<Data> = []
         for path in dirty.sorted(by: { $0.count < $1.count }) {
-            application.absorb(await listOne(path))
+            application.absorb(await listOne(path, read: &read))
         }
         return application
     }
@@ -483,9 +578,11 @@ extension LocationRuntime {
             }
         }
 
+        var read: Set<Data> = []
         for path in dirty.sorted(by: { $0.count < $1.count }) {
-            application.absorb(await listOne(path))
+            application.absorb(await listOne(path, read: &read))
         }
+        noteDeletedMarkers()
         return application
     }
 

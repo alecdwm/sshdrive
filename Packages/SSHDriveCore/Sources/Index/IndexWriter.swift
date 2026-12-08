@@ -16,6 +16,9 @@ public final class IndexWriter {
 
     private let connection: SQLiteConnection
     public let path: String
+    /// The paths whose pin marker a `delete` has taken with its row, collected until
+    /// `takeDeletedMarkers` hands them over.
+    private var deletedMarkers: [Data] = []
 
     public init(path: String) throws {
         self.path = path
@@ -408,14 +411,42 @@ public final class IndexWriter {
     }
 
     /// Deleted rows are deleted: no tombstones. The row goes in the same transaction that
-    /// writes the deletion anchor, and its pin marker and xattrs go with it.
+    /// writes the deletion anchor, and its pin marker and xattrs go with it, and so does
+    /// every `roots` row at its path: a root-set reason names a directory to watch, and
+    /// there is no longer one there. A marker that goes is noted for
+    /// `takeDeletedMarkers`.
     public func delete(identifier: String) throws {
         try connection.transaction {
+            let select = try connection.prepare(
+                "SELECT path, pin_state FROM items WHERE identifier = ?1")
+            select.bind(1, identifier)
+            var gone: (path: Data, marker: Int64)?
+            if try select.step() { gone = (select.data(0) ?? Data(), select.int(1)) }
+            select.reset()
+
             let statement = try connection.prepare("DELETE FROM items WHERE identifier = ?1")
             statement.bind(1, identifier)
             try statement.run()
+            if let gone {
+                let roots = try connection.prepare("DELETE FROM roots WHERE path = ?1")
+                roots.bind(1, gone.path)
+                try roots.run()
+                if gone.marker != 0 { deletedMarkers.append(gone.path) }
+            }
             try appendAnchorLocked(identifier: identifier, kind: .deleted)
         }
+    }
+
+    /// The paths whose pin marker went with a deleted row since the last call, oldest
+    /// first, and empties the list. The agent rewrites `pins.json` when it is not empty:
+    /// the sidecar is the copy a restored index takes its markers back from, and a marker
+    /// left in it would come back on whatever is later created at the same path.
+    ///
+    /// A delete inside a transaction that later rolls back is still listed, so the list
+    /// says which markers may have gone and the index says which have.
+    public func takeDeletedMarkers() -> [Data] {
+        defer { deletedMarkers.removeAll() }
+        return deletedMarkers
     }
 
     /// Moving a directory rewrites `path` on every descendant row, and on the matching rows
@@ -630,9 +661,10 @@ public final class IndexWriter {
         try statement.run()
     }
 
-    /// Drops a directory from the root set whatever its reasons, which is what a deleted
-    /// directory needs: every root-set reason is refreshed from live evidence and there is
-    /// nothing left to refresh them from.
+    /// Drops a directory from the root set whatever its reasons, which is what a path that
+    /// stopped being a directory needs: every root-set reason is refreshed from live
+    /// evidence and there is nothing left to refresh them from. `delete` does the same for
+    /// a row that goes.
     public func removeRoot(path: Data) throws {
         let statement = try connection.prepare("DELETE FROM roots WHERE path = ?1")
         statement.bind(1, path)

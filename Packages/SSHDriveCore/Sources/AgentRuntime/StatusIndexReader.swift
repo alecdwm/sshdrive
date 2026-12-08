@@ -280,7 +280,12 @@ public actor StatusIndexReader {
         out["lastFullSweep"] =
             (try index.metaString(IndexSchema.MetaKey.lastFullSweep)).flatMap(Double.init) ?? 0
         out["heldDeletions"] = try index.heldCount()
-        let set = LocationRuntime.rootSet(from: try index.rootRows())
+        let set = try LocationRuntime.rootSet(
+            from: try index.rootRows(), markers: PinMarkerSet(rows: try index.pinMarkerRows()),
+            isDirectory: { path in
+                if path.isEmpty { return true }
+                return try index.item(path: path)?.type == "directory"
+            })
         out["roots"] = set.entries.count
         out["rotationPeriod"] = set.rotationPeriod()
         return out

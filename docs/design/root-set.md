@@ -1,19 +1,36 @@
 # The root set and the maintenance timers
 
-Every change-detection tier watches the same bounded set of directories, kept in the `roots`
-table. Nothing outside it is polled, so tier 0's cost follows what the user is looking at or
-holding, not everything they ever browsed.
+Every change-detection tier watches the same bounded set of directories. Nothing outside it is
+polled, so tier 0's cost follows what the user is looking at or holding, not everything they ever
+browsed.
 
-## The three reasons
+## The reasons
 
 | Reason | Directories | Leaves when |
 |---|---|---|
 | `materialized` | every directory holding at least one materialized file, from `enumeratorForMaterializedItems()` refreshed on `materializedItemsDidChange` | the last materialized file in it is evicted |
-| `pinned` | every pin root, watched recursively, excluded subtrees pruned | the pin is removed |
+| `pinned` | every pinned directory, watched recursively, excluded subtrees pruned | the pin is removed, or the directory is deleted |
+| `holdsPin` | every directory a pinned item sits in, watched one level deep | no pin is left in it |
 | `viewed` | every directory the extension has been asked to enumerate this session | the 256-entry cap evicts it, or the agent restarts |
 
-A directory under a pin root is never added as `viewed` or `materialized`: the pin's recursive
-watch already covers it.
+Every root is a directory: a `readdir`, a `find -maxdepth 1` and an inotify watch are all done to
+a directory. A pinned file is never a root. It is kept current by the listing of the directory it
+sits in, which is a `holdsPin` root. A pinned directory gives its parent the same reason, because
+its own recursive watch starts inside it: its deletion or rename shows only in the parent's
+listing. The location root sits in nothing, so a pin on it is the one pin with no `holdsPin`.
+
+`materialized` and `viewed` are rows in the `roots` table. `pinned` and `holdsPin` are not
+stored: they are read from the pin markers ([pinning](pinning.md)) whenever the set is built, so
+they follow every change to a pin - an unpin, a deletion, which takes the marker with its row, a
+rename the helper reports - with no write of their own. A deleted item's row takes its `roots`
+rows with it.
+
+A directory a recursive pin watch covers is never added as `viewed`, `materialized` or
+`holdsPin`: the watch already walks it. A directory at or under an exclusion inside the pin is not
+covered, since the watch prunes the excluded subtree, and keeps its own reasons.
+
+`sshdrive debug roots <name>` lists every root with its reasons and with how the sweep and the
+helper take it: `shallow`, `recursive`, or `covered` by a recursive root above it.
 
 ## No per-folder refresh
 
@@ -44,7 +61,7 @@ anything the user is doing.
 
 So each tier 0 cycle lists:
 
-- every `viewed` and `pinned` root;
+- every `viewed`, `pinned` and `holdsPin` root, and every directory under a `pinned` one;
 - at most **64** `materialized`-only roots, round-robin in order of least recent listing.
 
 A directory holding only cached files is refreshed every `ceil(M / 64)` cycles, and the cost per
@@ -53,6 +70,21 @@ cycle is bounded whatever `M` is. `status` shows the rotation period when it exc
 The rotation is tier 0's alone. Tier 1 passes the whole set to `find`, whose cost is the
 server's, and the helper watches all of it. A reconnect's full sweep suspends the rotation for one
 cycle ([change detection](change-detection.md#reconnect)).
+
+## A root that has gone
+
+A deletion is only visible as an absence in the listing of the directory it was in. When the agent
+lists a directory the server no longer has - a root in a tier 0 cycle or in the catch-up sweep
+([change detection](change-detection.md#reconnect)), a directory a sweep or the helper reported -
+it lists the nearest ancestor the server does have instead, one level up at a time; the location
+root always answers. That listing goes through the mass-deletion guard like any other, and the
+deletion takes the row's `roots` rows and its pin marker with it. A root whose row is not a
+directory - a directory the server replaced with a file - is listed through its parent the same
+way.
+
+At tiers 1 and 2 a `find` of a root that has gone prints nothing, and the helper's watch on it
+reports nothing of it going. There the absence is seen only from the directory it sat in, which is
+why the directory every pin sits in is a root.
 
 ## Sharing the materialized set
 

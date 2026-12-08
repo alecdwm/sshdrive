@@ -66,7 +66,8 @@ extension LocationRuntime {
     }
 
     /// `pins.json` beside the index: "a write-only copy for recovery, never read while the
-    /// index is healthy". Rewritten after every marker change.
+    /// index is healthy". Rewritten after every marker change, a marker that went with a
+    /// deleted item included (`noteDeletedMarkers`).
     public func writePinsSidecar() {
         guard let url = try? GroupContainer.pinsURL(locationID: location.id),
             let rows = try? exportPins()
@@ -80,6 +81,29 @@ extension LocationRuntime {
             withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
         else { return }
         try? data.write(to: url, options: .atomic)
+    }
+
+    /// A deleted item takes its pin marker with it, whichever path deleted it: the
+    /// extension's `deleteItem`, a listing that no longer has the name, a helper `delete`
+    /// event, a deletion the guard held and then applied. The pin reasons of the root set
+    /// are read from the markers, so the watch goes with it at once; what is left is
+    /// `pins.json`, which is rewritten here so that a later restore of the index does not
+    /// put the pin back on whatever is created at that path next.
+    ///
+    /// Called after each of those paths has finished writing. It costs nothing when no
+    /// marker went.
+    public func noteDeletedMarkers() {
+        let candidates = index.takeDeletedMarkers()
+        guard !candidates.isEmpty else { return }
+        // A transaction that rolled back leaves its row, and its marker, in place.
+        let gone = candidates.filter { ((try? index.item(path: $0))?.pinState ?? 0) == 0 }
+        guard !gone.isEmpty else { return }
+        for path in gone {
+            Log.agent.notice(
+                "\(self.location.id, privacy: .public): the pin marker on \(String(decoding: path, as: UTF8.self), privacy: .public) went with its deleted item"
+            )
+        }
+        writePinsSidecar()
     }
 
     // MARK: The pin change itself (steps 1, 2 and 4)
@@ -99,8 +123,9 @@ extension LocationRuntime {
     ///    anchor each. The descendants are not optional: `contentPolicy` is inherited by
     ///    the system, but `userInfo.kept`, the badge and the capabilities are per item and
     ///    cached until that item's own metadata version moves.
-    /// 3. **Keep it current** is the root set: a pin root joins it, watched
-    ///    recursively, and leaves it when the pin goes.
+    /// 3. **Keep it current** is the root set, which reads the markers: a pinned
+    ///    directory is watched recursively, the directory any pinned item sits in one
+    ///    level deep, and both leave the set when the marker goes.
     /// 4. The working-set signal and the **replica lookup** are the caller's, because both
     ///    are File Provider calls and nothing that talks to the system should run while
     ///    this actor holds the index.
@@ -194,21 +219,11 @@ extension LocationRuntime {
                 try applyKept(&descendant, kept: change.keptAfter)
                 rewritten += 1
             }
-
-            // A pin root is in the root set, watched recursively; a path that
-            // has stopped being one leaves, and so does every pin the change cleared.
-            for cleared in clearedPins {
-                try index.removeRoot(path: cleared, reason: RootReason.pinned.rawValue)
-            }
-            if marker == .pinned {
-                try index.addRoot(path: pathBytes, reason: RootReason.pinned.rawValue)
-            } else {
-                try index.removeRoot(path: pathBytes, reason: RootReason.pinned.rawValue)
-            }
         }
 
-        // Directories under a pin root take neither the `viewed` nor the `materialized`
-        // reason: the recursive watch already covers them.
+        // The root set reads the markers just written, so nothing is added to it here.
+        // What the refresh does is take the `viewed` and `materialized` reasons off the
+        // directories a pinned directory's recursive watch now covers.
         _ = try? refreshRootSet(materializedIdentifiers: nil)
         writePinsSidecar()
         return (clearedPins, clearedExclusions, rewritten)
@@ -282,7 +297,8 @@ extension LocationRuntime {
     /// the root set: a pinned root puts the whole location into the recursive part of the
     /// root set, and at tier 0 that is a `readdir` of every directory in the location per
     /// cycle. Excluded subtrees are skipped, since the recursive watch of a kept subtree
-    /// skips them.
+    /// skips them. A pinned file has nothing under it and adds nothing here: its parent
+    /// is in the root set already.
     ///
     /// Tier 1 needs none of this: the pin roots go to `find` as recursive roots and the
     /// exclusions go with them as `-path ... -prune` globs.

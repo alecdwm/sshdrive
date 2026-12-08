@@ -729,9 +729,7 @@ enum IndexReconcile {
                 RowBuilder.restamp(&row)
                 try writer.upsert(row)
                 try writer.appendAnchor(identifier: row.identifier, kind: .modified)
-                if marker == 1 {
-                    try writer.addRoot(path: path.bytes, reason: "pinned")
-                }
+                // Nothing is written to `roots`: the root set reads the marker itself.
                 report.pinsRestored += 1
             } catch {
                 report.errors.append(

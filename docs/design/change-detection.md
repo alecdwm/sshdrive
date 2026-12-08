@@ -109,6 +109,13 @@ signal went out; none of that can be reconstructed afterwards.
 The scope is the [root set](root-set.md). When it changes, the helper is sent the new set on its
 stdin and applies it live; tiers 0 and 1 read it at the start of every cycle.
 
+Every root is a directory, and the sweep and the helper take the set in the same two parts: the
+pinned directories recursively, everything else one level deep. A pinned file is seen through its
+directory, which is a shallow root. A directory's own deletion or rename is seen only from the
+directory it sits in: a `find` of a root that has gone prints nothing, and the helper's watch on a
+directory reports nothing of it going (`IN_DELETE_SELF` only removes the watch). That is why the
+directory every pin sits in is a root too.
+
 ### Schedule for tiers 0 and 1
 
 - Every **60 s** while the domain has been touched in the last 10 minutes: a File Provider request
@@ -145,21 +152,27 @@ location and up to 10 minutes on an idle one.
 
 ## Tier 0: SFTP poll
 
-`readdir` every root and compare name, size and mtime against the index. This is the only tier for
-SFTP-only accounts (chrooted `internal-sftp`) and the final fallback for everyone else.
+`readdir` every root and compare name, size and mtime against the index. A root the server no
+longer has is read through the nearest ancestor it does have
+([root set](root-set.md#a-root-that-has-gone)). This is the only tier for SFTP-only accounts
+(chrooted `internal-sftp`) and the final fallback for everyone else.
 
 ## Tier 1: remote sweep
 
 One `sh -s` exec channel per cycle, fed a script on stdin ([security](security.md)) that runs:
 
 ```
-find "$@" -maxdepth 1 \( -type d -o -type f \) -cmin -<N> -print0     # working-set roots
-find "$@"             \( -type d -o -type f \) -cmin -<N> -print0     # pin roots
+find "$@" -maxdepth 1 \( -type d -o -type f \) -cmin -<N> -print0     # shallow roots
+find "$@"             \( -type d -o -type f \) -cmin -<N> -print0     # pinned directories
                                                                     # (excluded subtrees pruned
                                                                     # with -path … -prune)
 ```
 
 - **Two invocations** because `-maxdepth` applies to every starting point of one `find`.
+- **The prunes go to the recursive invocation alone.** A shallow root can sit inside an excluded
+  subtree - a folder opened in Finder, or the directory of a file pinned again under the
+  exclusion - and in its own `find` the exclusion's `-path` would match the starting point and
+  prune it before anything under it was printed.
 - **Batched** at 64 KB of root arguments per invocation: the roots are `find`'s argv, and a few
   thousand `materialized` roots would otherwise approach a kernel's argument limit.
 - **Files and directories both.** A directory's ctime moves on create, delete and rename inside

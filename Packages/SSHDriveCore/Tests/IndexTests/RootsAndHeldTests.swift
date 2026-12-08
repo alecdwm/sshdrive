@@ -182,6 +182,46 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertNil(try writer.heldRow(path: bytes("Documents/a.txt")))
     }
 
+    /// Deleted rows are deleted (docs/design/item-index.md), and a path that is gone has
+    /// nothing left to watch: every `roots` row at it goes in the same transaction, while
+    /// a sibling sharing the prefix keeps its own. A pin marker that goes with its row is
+    /// handed over once, which is what tells the agent to rewrite `pins.json`.
+    func testDeletingARowTakesItsRootsRowsAndHandsOverItsMarker() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        var photos = IndexItem(
+            identifier: "photos", path: bytes("Photos"),
+            parent: IndexWriter.rootIdentifier, type: "directory")
+        photos.pinState = 1
+        try writer.upsert(photos)
+        try writer.upsert(
+            IndexItem(
+                identifier: "photos2", path: bytes("Photos2"),
+                parent: IndexWriter.rootIdentifier, type: "directory"))
+        try writer.addRoot(path: bytes("Photos"), reason: "viewed")
+        try writer.addRoot(path: bytes("Photos"), reason: "materialized")
+        try writer.addRoot(path: bytes("Photos2"), reason: "viewed")
+
+        try writer.delete(identifier: "photos")
+
+        XCTAssertNil(try writer.item(identifier: "photos"))
+        XCTAssertEqual(try writer.rootRows().map(\.path), [bytes("Photos2")])
+        XCTAssertEqual(writer.takeDeletedMarkers(), [bytes("Photos")])
+        XCTAssertEqual(writer.takeDeletedMarkers(), [], "each marker is handed over once")
+        XCTAssertTrue(try writer.pinMarkerRows().isEmpty)
+
+        // A row with no marker goes without a note.
+        try writer.delete(identifier: "photos2")
+        XCTAssertTrue(try writer.rootRows().isEmpty)
+        XCTAssertEqual(writer.takeDeletedMarkers(), [])
+
+        // Deleting an identifier that has no row still writes its anchor and nothing else.
+        let before = try writer.currentSequence()
+        try writer.delete(identifier: "never-existed")
+        XCTAssertEqual(try writer.currentSequence(), before + 1)
+        XCTAssertEqual(writer.takeDeletedMarkers(), [])
+    }
+
     // MARK: held
 
     func testHoldingAndReleasingOneDeletion() throws {

@@ -234,6 +234,37 @@ final class SweepScenarios: XCTestCase {
         }
     }
 
+    // MARK: - H12: a shallow root inside an excluded subtree
+
+    /// **H12**, the sweep's half: a directory inside an excluded subtree can be a shallow
+    /// root of its own - one opened in Finder, or the directory a file re-pinned inside
+    /// the exclusion sits in (docs/design/root-set.md) - and the exclusion's `-path …
+    /// -prune` belongs to the recursive invocation alone. In the shallow one it would
+    /// match the root itself at depth 0 and prune it before anything under it was printed.
+    ///
+    /// Real `find`, real tree: the shallow root returns its own children, and the pin's
+    /// walk still skips the excluded subtree.
+    func testH12_aShallowRootInsideAnExcludedSubtreeIsSweptOneLevelDeep() async throws {
+        let server = try sshd(.debian)
+        let root = try makeTree([
+            "Photos/keep.jpg", "Photos/Raw/best.dng", "Photos/Raw/2023/old.dng",
+        ])
+        let plan = SweepPlan(
+            shallowRoots: ["./Photos/Raw"], recursiveRoots: ["./Photos"],
+            excluded: ["./Photos/Raw"], flavour: .gnu, takesCmin: true, takesPrintf: false,
+            windowMinutes: nil)
+        let outcome = try await sweep(server, root: root, plan: plan)
+        XCTAssertFalse(outcome.truncated)
+        let found = paths(outcome)
+        XCTAssertTrue(
+            found.contains { $0.hasSuffix("Photos/Raw/best.dng") },
+            "the shallow root inside the exclusion returned its own child")
+        XCTAssertTrue(found.contains { $0.hasSuffix("Photos/keep.jpg") }, "the pin's walk")
+        XCTAssertFalse(
+            found.contains { $0.hasSuffix("Photos/Raw/2023/old.dng") },
+            "pruned from the pin's walk, and two levels below the shallow root")
+    }
+
     // MARK: - H4 / H5 / H7: the harness those three share
 
     /// A real directory with real files in it. Nothing about these sweeps is in memory:

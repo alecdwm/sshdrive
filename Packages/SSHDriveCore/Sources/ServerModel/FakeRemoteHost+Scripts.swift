@@ -139,8 +139,9 @@ extension FakeRemoteHost {
     // MARK: The sweep
 
     /// What `RemoteSweep.script` would print on this server: the server's clock, the hits
-    /// of every batch with the plan's window, prunes and output format applied to the
-    /// tree's change times, and the closing sentinel.
+    /// of every batch with the plan's window and output format applied to the tree's
+    /// change times, the prunes applied to the recursive batches, and the closing
+    /// sentinel.
     func runSweep(_ script: RemoteScript) -> (Data, Int32, String) {
         let arguments = script.arguments
         guard let canonical = arguments.first else { return (Data(), 1, "") }
@@ -186,8 +187,8 @@ extension FakeRemoteHost {
                 }
                 walk(
                     absolute: absolute, printed: spelled, depth: 0,
-                    maxDepth: recursive ? nil : 1, excluded: excluded, window: window,
-                    now: now, printf: printf, into: &out)
+                    maxDepth: recursive ? nil : 1, excluded: recursive ? excluded : [],
+                    window: window, now: now, printf: printf, into: &out)
             }
         }
         out.append(Data(script.sentinel.hex.utf8))
@@ -358,6 +359,11 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     private var shallow: [Data] = []
     private var recursive: [Data] = []
     private var excluded: [Data] = []
+    /// The roots that were not directories when the helper was given them. It `lstat`s
+    /// each root once, as it walks a new root set, and puts no watch on anything that is
+    /// not a directory (`directories_under` in `helper/src/walk.rs`), so nothing is ever
+    /// reported through one of these.
+    private var unwatchable: Set<Data> = []
     private var lastInput: Double = 0
     private var inputBuffer = Data()
     private var tasks: [Task<Void, Never>] = []
@@ -393,6 +399,21 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
             }
             index += 2
         }
+        unwatchable = nonDirectories(shallow + recursive)
+    }
+
+    /// The roots that exist on the server and are not directories, as the walk of a new
+    /// root set finds them.
+    private func nonDirectories(_ roots: [Data]) -> Set<Data> {
+        Set(roots.filter { root in
+            var absolute = rootBytes
+            if !root.isEmpty {
+                absolute.append(0x2F)
+                absolute.append(root)
+            }
+            guard let node = host.sftp.node(absolute: absolute) else { return false }
+            return node.type != .directory
+        })
     }
 
     var isReady: Bool { lock.withLock { state == .ready } }
@@ -493,10 +514,14 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
                     return nil
                 }
             }
+            let newShallow = paths("shallow")
+            let newRecursive = paths("recursive")
+            let skipped = nonDirectories(newShallow + newRecursive)
             lock.withLock {
-                shallow = paths("shallow")
-                recursive = paths("recursive")
+                shallow = newShallow
+                recursive = newRecursive
                 excluded = paths("excluded")
+                unwatchable = skipped
             }
             startWalk()
         }
@@ -598,20 +623,27 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     }
 
     /// Whether an inotify watch on the root set sees this path: a direct child of a
-    /// shallow root, or anything under a recursive one that no exclusion covers.
+    /// shallow root, or anything strictly under a recursive one that no exclusion covers.
+    /// A recursive root's own creation, deletion or rename is seen only by a watch on the
+    /// directory it sits in: on its own watch `IN_DELETE_SELF` and `IN_MOVE_SELF` only
+    /// remove the watch (`helper/src/watch_inotify.rs`). A root that was not a directory
+    /// when the set was given sees nothing.
     private func watched(_ path: Data) -> Bool {
-        let (shallow, recursive, excluded) = lock.withLock { (self.shallow, self.recursive, self.excluded) }
-        func under(_ root: Data) -> Bool {
+        let (shallow, recursive, excluded, unwatchable) = lock.withLock {
+            (self.shallow, self.recursive, self.excluded, self.unwatchable)
+        }
+        func strictlyUnder(_ root: Data) -> Bool {
             if root.isEmpty { return true }
-            if path == root { return true }
             var prefix = root
             prefix.append(0x2F)
             return path.starts(with: prefix)
         }
-        if excluded.contains(where: { !$0.isEmpty && under($0) }) { return false }
+        if excluded.contains(where: { !$0.isEmpty && (path == $0 || strictlyUnder($0)) }) {
+            return false
+        }
         let parent = path.lastIndex(of: 0x2F).map { Data(path[path.startIndex ..< $0]) } ?? Data()
-        if shallow.contains(parent) { return true }
-        return recursive.contains(where: under)
+        if shallow.contains(parent) && !unwatchable.contains(parent) { return true }
+        return recursive.contains { !unwatchable.contains($0) && strictlyUnder($0) }
     }
 
     private func event(_ op: String, path: Data, node: FakeSFTPServer.Node?) -> [String: Any] {

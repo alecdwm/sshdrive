@@ -386,8 +386,9 @@ says which reason applies: no shell access (`ForceCommand internal-sftp`), no sp
 (`MaxSessions 2`), an unknown architecture, or `helper off`.
 
 Only some folders are watched ([the root set](design/root-set.md)): those holding downloaded
-files, pinned folders, and folders opened since the agent started, up to 256. Nothing else is
-checked, by design. To see the list:
+files, pinned folders and the folders pinned items sit in, and folders opened since the agent
+started, up to 256. A pinned file is watched through its folder. Nothing else is checked, by
+design. To see the list, with why each folder is on it:
 
 ```sh
 sshdrive debug roots <name>

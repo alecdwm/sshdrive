@@ -191,4 +191,170 @@ final class RootSetTests: XCTestCase {
         XCTAssertEqual(roots.shallow, [path("Docs")])
         XCTAssertEqual(roots.recursive, [path("Photos")])
     }
+
+    // MARK: Pins, read from the markers
+
+    private func markers(_ pairs: [(String, PinPolicy.Marker)]) -> PinMarkerSet {
+        PinMarkerSet(markers: Dictionary(uniqueKeysWithValues: pairs.map { (path($0.0), $0.1) }))
+    }
+
+    /// A pinned file is never a root: `readdir`, `find -maxdepth 1` and the helper's
+    /// watches are all things done to a directory. It is watched through its parent,
+    /// which is a shallow root listed every cycle (docs/design/root-set.md).
+    func testAPinnedFileIsWatchedThroughItsParentAndNeverAsARoot() {
+        let set = RootSet(
+            stored: [], markers: markers([("Docs/report.pdf", .pinned)]), directoryPins: [])
+
+        XCTAssertEqual(set.entries.map(\.path), [path("Docs")])
+        XCTAssertEqual(set.entries.first?.reasons, [.holdsPin])
+
+        let roots = set.sweepRoots()
+        XCTAssertEqual(roots.shallow, [path("Docs")])
+        XCTAssertTrue(roots.recursive.isEmpty)
+        XCTAssertEqual(set.tier0Cycle(), [path("Docs")])
+    }
+
+    /// A pinned directory is the recursive root, and its parent is a shallow one: the
+    /// recursive watch starts inside the directory, so the directory's own deletion or
+    /// rename is only in its parent's listing.
+    func testAPinnedDirectoryIsARecursiveRootAndItsParentAShallowOne() {
+        let set = RootSet(
+            stored: [], markers: markers([("Media/Photos", .pinned)]),
+            directoryPins: [path("Media/Photos")])
+
+        XCTAssertEqual(set.entries.map(\.path), [path("Media"), path("Media/Photos")])
+        XCTAssertEqual(set.entries.map(\.reasons), [[.holdsPin], [.pinned]])
+        let roots = set.sweepRoots()
+        XCTAssertEqual(roots.shallow, [path("Media")])
+        XCTAssertEqual(roots.recursive, [path("Media/Photos")])
+        XCTAssertEqual(Set(set.tier0Cycle()), [path("Media"), path("Media/Photos")])
+    }
+
+    /// A pin whose directory a recursive watch already walks adds no entry for it. The
+    /// pin policy never writes one pin directly under another, but markers move with
+    /// their paths: a pinned file the helper sees renamed into a pinned directory is one.
+    func testAPinInsideAWalkedSubtreeAddsNoEntryForItsDirectory() {
+        let set = RootSet(
+            stored: [],
+            markers: markers([("Photos", .pinned), ("Photos/2024/best.dng", .pinned)]),
+            directoryPins: [path("Photos")])
+        XCTAssertEqual(set.entries.map(\.path), [Data(), path("Photos")])
+        XCTAssertEqual(set.sweepRoots().shallow, [Data()])
+        XCTAssertEqual(set.sweepRoots().recursive, [path("Photos")])
+    }
+
+    /// The pinned file's directory is listed every cycle, like a pin root, and takes no
+    /// rotation slot: a kept file is downloaded eagerly, so it is the one the user has
+    /// said must not go stale.
+    func testADirectoryHoldingAPinnedFileIsNeverRotated() {
+        var stored = (0..<200).map { entry("m/\($0)", [.materialized], lastListed: 1_000 + Double($0)) }
+        // Holding cached files too, and listed longer ago than anything else.
+        stored.append(entry("Docs", [.materialized], lastListed: 0))
+        let set = RootSet(
+            stored: stored, markers: markers([("Docs/report.pdf", .pinned)]), directoryPins: [])
+
+        let docs = set.entries.first { $0.path == path("Docs") }
+        XCTAssertEqual(docs?.reasons, [.materialized, .holdsPin])
+        XCTAssertEqual(docs?.isMaterializedOnly, false)
+        let cycle = set.tier0Cycle()
+        XCTAssertTrue(cycle.contains(path("Docs")))
+        XCTAssertEqual(cycle.count, RootSet.materializedPerCycle + 1)
+    }
+
+    /// Several pinned files in one directory are one root, and a pinned file at the top
+    /// level makes the location root a shallow root.
+    func testPinnedFilesShareTheirParentAndATopLevelOneUsesTheLocationRoot() {
+        let set = RootSet(
+            stored: [entry("Docs", [.viewed], lastSeen: 7, lastListed: 9)],
+            markers: markers([
+                ("Docs/a.pdf", .pinned), ("Docs/b.pdf", .pinned), ("notes.txt", .pinned),
+            ]),
+            directoryPins: [])
+        XCTAssertEqual(set.entries.map(\.path), [Data(), path("Docs")])
+        XCTAssertEqual(set.entries[0].reasons, [.holdsPin])
+        XCTAssertEqual(set.entries[1].reasons, [.viewed, .holdsPin])
+        // The stored row's bookkeeping survives the merge.
+        XCTAssertEqual(set.entries[1].lastSeen, 7)
+        XCTAssertEqual(set.entries[1].lastListed, 9)
+        XCTAssertEqual(set.sweepRoots().shallow, [Data(), path("Docs")])
+        XCTAssertTrue(set.sweepRoots().recursive.isEmpty)
+    }
+
+    /// The markers are the one authority. A stored `pinned` row, which an index written
+    /// by an earlier version holds for every pin, is not a pin: with no marker behind it,
+    /// the path is not in the set at all.
+    func testAStoredPinnedRowIsNotAPin() {
+        let set = RootSet(
+            stored: [entry("gone.txt", [.pinned]), entry("Docs", [.pinned, .viewed])],
+            markers: PinMarkerSet(), directoryPins: [])
+        XCTAssertEqual(set.entries.map(\.path), [path("Docs")])
+        XCTAssertEqual(set.entries.first?.reasons, [.viewed])
+        XCTAssertTrue(set.sweepRoots().recursive.isEmpty)
+    }
+
+    /// The location root is a directory whatever the caller says about it, and it sits
+    /// in nothing, so nothing holds it.
+    func testAPinOnTheLocationRootIsAlwaysRecursive() {
+        let set = RootSet(stored: [], markers: markers([("", .pinned)]), directoryPins: [])
+        XCTAssertEqual(set.entries.map(\.reasons), [[.pinned]])
+        XCTAssertEqual(set.sweepRoots().recursive, [Data()])
+        XCTAssertTrue(set.sweepRoots().shallow.isEmpty)
+    }
+
+    /// A recursive watch prunes an excluded subtree, so a directory at or under the
+    /// exclusion is not covered by it and keeps its own reasons: one opened in Finder is
+    /// a shallow root as it would be with no pin at all, and a file re-pinned inside the
+    /// exclusion is watched through its parent (docs/design/pinning.md's re-pin). The
+    /// location root holds the pinned `Photos`.
+    func testADirectoryInsideAnExcludedSubtreeIsNotCoveredByThePin() {
+        let set = RootSet(
+            stored: [
+                entry("Photos/Raw", [.viewed]),
+                entry("Photos/Raw/2024", [.materialized]),
+                entry("Photos/Edited", [.viewed]),
+            ],
+            markers: markers([
+                ("Photos", .pinned), ("Photos/Raw", .excluded),
+                ("Photos/Raw/2023/best.dng", .pinned),
+            ]),
+            directoryPins: [path("Photos")])
+
+        XCTAssertEqual(set.exclusions, [path("Photos/Raw")])
+        XCTAssertFalse(set.isUnderPinRoot(path("Photos/Raw")))
+        XCTAssertFalse(set.isUnderPinRoot(path("Photos/Raw/2023")))
+        XCTAssertTrue(set.isUnderPinRoot(path("Photos/Edited")))
+        // The separator test applies to the exclusion too.
+        XCTAssertTrue(set.isUnderPinRoot(path("Photos/Raw2")))
+
+        let roots = set.sweepRoots()
+        XCTAssertEqual(roots.recursive, [path("Photos")])
+        XCTAssertEqual(
+            roots.shallow,
+            [Data(), path("Photos/Raw"), path("Photos/Raw/2023"), path("Photos/Raw/2024")])
+    }
+
+    /// A directory re-pinned inside an exclusion is a recursive root of its own, and what
+    /// is under it is covered by it. The excluded directory it sits in is not walked by
+    /// the outer pin, so it is the shallow root that sees the inner one's own name.
+    func testARePinnedDirectoryInsideAnExclusionCoversItsOwnSubtree() {
+        let set = RootSet(
+            stored: [entry("Photos/Raw/Keep/a", [.viewed]), entry("Photos/Raw/b", [.viewed])],
+            markers: markers([
+                ("Photos", .pinned), ("Photos/Raw", .excluded), ("Photos/Raw/Keep", .pinned),
+            ]),
+            directoryPins: [path("Photos"), path("Photos/Raw/Keep")])
+        XCTAssertTrue(set.isUnderPinRoot(path("Photos/Raw/Keep/a")))
+        XCTAssertFalse(set.isUnderPinRoot(path("Photos/Raw/b")))
+        let roots = set.sweepRoots()
+        XCTAssertEqual(roots.recursive, [path("Photos"), path("Photos/Raw/Keep")])
+        XCTAssertEqual(roots.shallow, [Data(), path("Photos/Raw"), path("Photos/Raw/b")])
+        XCTAssertEqual(
+            set.entries.first { $0.path == path("Photos/Raw") }?.reasons, [.holdsPin])
+    }
+
+    func testTheParentOfAPath() {
+        XCTAssertEqual(RootSet.parent(of: path("a/b/c.txt")), path("a/b"))
+        XCTAssertEqual(RootSet.parent(of: path("c.txt")), Data())
+        XCTAssertEqual(RootSet.parent(of: Data([0x61, 0xFF, 0x2F, 0x62])), Data([0x61, 0xFF]))
+    }
 }

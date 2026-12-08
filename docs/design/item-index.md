@@ -31,7 +31,8 @@ items(identifier TEXT PK, path BLOB UNIQUE, parent TEXT,
 anchors(seq INTEGER PK AUTOINCREMENT, changed_identifier TEXT,
         change_kind TEXT,            -- modified | deleted
         at REAL)                     -- when the change was recorded
-roots(path BLOB, reason TEXT,        -- materialized | pinned | viewed
+roots(path BLOB, reason TEXT,        -- materialized | viewed; the pin reasons are
+                                     -- read from items.pin_state
       last_seen REAL,                -- when the reason was last refreshed; the viewed LRU key
       last_listed REAL DEFAULT 0,    -- when tier 0 last listed it; the rotation key
       PRIMARY KEY (path, reason))    -- the change-detection root set; one directory may
@@ -139,8 +140,9 @@ The system re-reads an item only when its own version moves. The metadata versio
 
 When an item is reported deleted - by a Finder `deleteItem`, a listing diff, a helper delete
 event, or the mass-deletion guard applying a held deletion ([change detection](change-detection.md))
-- its row is removed in the same transaction that writes the deletion anchor, and its `pin_state`
-and `xattrs` go with it.
+- its row is removed in the same transaction that writes the deletion anchor, and its `pin_state`,
+`xattrs` and `roots` rows go with it. When a deletion took a pin marker, `pins.json` is rewritten
+once the deletions are applied.
 
 - **No tombstones.** A path re-created later is a new item with a new identifier; the system drops
   the old cache and Finder tags as it does for any deleted item.
@@ -148,8 +150,9 @@ and `xattrs` go with it.
   save reaches the extension as `createItem` + `deleteItem`, which loses an explicit pin or tag on
   that file. The ordinary atomic save is not one of them: TextEdit and a shell temp+rename both
   arrive as one `modifyItem` on the original item (`MQ-049`).
-- **No dangling pins.** A pin marker vanishes with its path, so `sshdrive pins` never shows one.
-  The only pin that outlives its item is on a directory whose deletion the guard is holding.
+- **No dangling pins.** A pin marker vanishes with its path, so `sshdrive pins` never shows one,
+  and the [root set](root-set.md), which reads the markers, stops watching for it. The only pin
+  that outlives its item is on an item whose deletion the guard is holding.
 - **Local-only rows are the exception** (`hidden = 3`,
   [names and attributes](names-and-attributes.md#ds-store)). They have no remote content, so a
   `readdir` that does not mention one is no evidence it went, and the differ skips it. Only a
@@ -263,7 +266,7 @@ The index runs in WAL mode, and the agent takes `VACUUM INTO domains/<id>/index.
   hundreds of items produces one backup.
 
 `pins.json` beside the index is a second, human-readable copy of the pin markers, written on every
-change.
+change, a deletion that takes a marker included.
 
 ## Restore
 

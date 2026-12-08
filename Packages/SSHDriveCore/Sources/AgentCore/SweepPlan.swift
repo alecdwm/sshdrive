@@ -41,7 +41,8 @@ public struct SweepPlan: Sendable, Equatable {
     /// Nil is unbounded: a full sweep with no stored server stamp, which reports every
     /// file under the roots (docs/design/change-detection.md).
     public var windowMinutes: Int?
-    /// Excluded subtrees, pruned with `-path <glob> -prune`. Already glob-escaped.
+    /// Excluded subtrees, pruned with `-path <glob> -prune` from the recursive batches.
+    /// Already glob-escaped.
     public var excluded: [String]
     /// False means the busybox `-mmin` fallback, which misses `chmod`, `chown` and
     /// preserved-mtime writes; `status` says so.
@@ -259,12 +260,17 @@ public struct SweepPlan: Sendable, Equatable {
     }
 
     /// The `find` expression appended after the roots, in the order
-    /// docs/design/change-detection.md states it: the depth limit, then the prunes, then
-    /// the type test, then the time test, then the output.
+    /// docs/design/change-detection.md states it: the depth limit or the prunes, then the
+    /// type test, then the time test, then the output.
     ///
     /// The prunes come **before** the type test and are `-o`-joined, so a pruned directory
     /// is never descended into and never printed: `-a` binds tighter than `-o`, so the
     /// output action belongs to the last branch only.
+    ///
+    /// Only a recursive batch takes them. An exclusion is what the recursive watch of a
+    /// pin root skips; a shallow root is a directory watched for a reason of its own, and
+    /// one that is itself an excluded directory - opened in Finder, or holding a pinned
+    /// file - would otherwise be pruned at its own starting point and report nothing.
     ///
     /// Both files and directories are matched: a directory's ctime changes on create,
     /// delete and rename inside it, but an in-place edit changes only the file's own, so
@@ -273,9 +279,12 @@ public struct SweepPlan: Sendable, Equatable {
     /// (docs/design/security.md), not from staying on one filesystem.
     private func expression(recursive: Bool) -> String {
         var parts: [String] = []
-        if !recursive { parts.append("-maxdepth 1") }
-        for offset in excluded.indices {
-            parts.append("-path \"$__sd_x\(offset + 1)\" -prune -o")
+        if recursive {
+            for offset in excluded.indices {
+                parts.append("-path \"$__sd_x\(offset + 1)\" -prune -o")
+            }
+        } else {
+            parts.append("-maxdepth 1")
         }
         parts.append("'(' -type d -o -type f ')'")
         if let windowMinutes {

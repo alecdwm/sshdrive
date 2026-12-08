@@ -2,17 +2,22 @@ import Foundation
 
 /// The root set (docs/design/root-set.md), as a pure value.
 ///
-/// Every tier watches the same bounded set of directories, and the three reasons a
-/// directory is in it - it holds a materialized file, it is a pin root, the extension has
-/// enumerated it this session - are kept together on one entry rather than in three lists,
-/// because most of the rules are about a directory that has more than one
-/// of them: a `viewed` directory that also holds cached files is listed every cycle and
-/// takes no rotation slot, and a directory under a pin root gets neither reason at all.
+/// Every tier watches the same bounded set of directories, and the reasons a directory is
+/// in it - it holds a materialized file, it is a pinned directory, a pinned item sits in
+/// it, the extension has enumerated it this session - are kept together on one entry
+/// rather than in separate lists, because most of the rules are about a directory that
+/// has more than one of them: a `viewed` directory that also holds cached files is listed
+/// every cycle and takes no rotation slot, and a directory under a pin root gets no reason
+/// at all.
+///
+/// Every entry is a directory. A pinned file is never a root: it is watched through its
+/// parent's listing, one level deep, because a `readdir`, a `find -maxdepth 1` and the
+/// helper's watches are all things done to a directory.
 ///
 /// This type does no I/O and reads no clock. It answers four questions and nothing else:
 /// which roots one tier 0 cycle lists, how long a rotation takes, which `viewed` entries
 /// the 256-entry cap evicts, and how the whole set splits into the shallow and recursive
-/// roots one tier 1 `find` takes.
+/// roots one tier 1 `find` and the helper take.
 ///
 /// Paths are index path bytes ("a/b/c", no leading slash, empty for the location root) and
 /// every comparison here is byte-wise. A server name need not be valid UTF-8
@@ -45,7 +50,7 @@ public struct RootSet: Sendable {
         /// the entries the tier 0 rotation applies to; everything else is listed every
         /// cycle.
         public var isMaterializedOnly: Bool {
-            reasons.contains(.materialized) && !reasons.contains(.pinned) && !reasons.contains(.viewed)
+            reasons == [.materialized]
         }
     }
 
@@ -57,15 +62,70 @@ public struct RootSet: Sendable {
     public static let materializedPerCycle = 64
 
     public var entries: [Entry]
+    /// The exclusions that sit inside a pinned subtree (`PinMarkerSet.prunedExclusions`).
+    /// The recursive watch of a pin root skips them, so a directory at or under one is
+    /// not covered by that watch and keeps its own reasons.
+    public var exclusions: [Data]
 
-    public init(entries: [Entry] = []) {
+    public init(entries: [Entry] = [], exclusions: [Data] = []) {
         self.entries = entries
+        self.exclusions = exclusions
+    }
+
+    /// The set every tier reads: the reasons the index stores, plus what the pin markers
+    /// add.
+    ///
+    /// Only `materialized` and `viewed` are stored, one `roots` row per reason; any other
+    /// reason in `stored` is ignored. The pin markers (`pin_state`) are the one authority
+    /// for pins (docs/design/pinning.md), so the pin reasons are read from them each time
+    /// rather than kept in a second table that a deletion or a rename would have to keep
+    /// in step:
+    ///
+    /// - a pin on a directory makes it a `pinned` entry, the recursive root;
+    /// - every pin gives the directory it sits in the `holdsPin` reason, a shallow root,
+    ///   unless a recursive pin watch already covers that directory. A pinned file has
+    ///   nothing else watching it, and a pinned directory's own name - its deletion, its
+    ///   rename - is in that listing and nowhere in its recursive watch.
+    ///
+    /// `directoryPins` holds the pinned paths whose row is a directory. The location root
+    /// is one whatever it says, and sits in nothing.
+    public init(stored: [Entry], markers: PinMarkerSet, directoryPins: Set<Data>) {
+        var byPath: [Data: Entry] = [:]
+        func merge(_ entry: Entry) {
+            if var existing = byPath[entry.path] {
+                existing.reasons.formUnion(entry.reasons)
+                existing.lastSeen = max(existing.lastSeen, entry.lastSeen)
+                existing.lastListed = max(existing.lastListed, entry.lastListed)
+                byPath[entry.path] = existing
+            } else {
+                byPath[entry.path] = entry
+            }
+        }
+        for entry in stored {
+            let reasons = entry.reasons.filter(\.isStored)
+            guard !reasons.isEmpty else { continue }
+            merge(Entry(path: entry.path, reasons: reasons, lastSeen: entry.lastSeen,
+                        lastListed: entry.lastListed))
+        }
+        for pin in markers.pinRoots where pin.isEmpty || directoryPins.contains(pin) {
+            merge(Entry(path: pin, reasons: [.pinned]))
+        }
+        let exclusions = markers.prunedExclusions()
+        let recursive = byPath.values.filter { $0.reasons.contains(.pinned) }.map(\.path)
+        for pin in markers.pinRoots where !pin.isEmpty {
+            let parent = RootSet.parent(of: pin)
+            guard !RootSet.isCovered(parent, recursive: recursive, exclusions: exclusions)
+            else { continue }
+            merge(Entry(path: parent, reasons: [.holdsPin]))
+        }
+        self.entries = byPath.values.sorted { $0.path.lexicographicallyPrecedes($1.path) }
+        self.exclusions = exclusions
     }
 
     // MARK: Tier 0
 
-    /// The roots one tier 0 cycle lists: every `viewed` and `pinned` root, plus at most
-    /// `perCycle` materialized-only roots in order of least recent listing.
+    /// The roots one tier 0 cycle lists: every `viewed`, `pinned` and `holdsPin` root,
+    /// plus at most `perCycle` materialized-only roots in order of least recent listing.
     ///
     /// The rotation is the whole point of the cap on tier 0's cost. A photo library
     /// browsed under a one-month TTL leaves thousands of directories holding one
@@ -90,7 +150,7 @@ public struct RootSet: Sendable {
         for entry in entries {
             if entry.isMaterializedOnly {
                 rotating.append(entry)
-            } else if entry.reasons.contains(.viewed) || entry.reasons.contains(.pinned) {
+            } else if !entry.reasons.isDisjoint(with: [.viewed, .pinned, .holdsPin]) {
                 if seen.insert(entry.path).inserted { out.append(entry.path) }
             }
         }
@@ -147,14 +207,29 @@ public struct RootSet: Sendable {
     // MARK: Pin roots
 
     /// A directory under a recursive pin root is never added to `viewed`, since the pin's
-    /// recursive watch already covers it, and the `materialized` reason skips it too
-    /// (docs/design/root-set.md).
+    /// recursive watch already covers it, and the `materialized` and `holdsPin` reasons
+    /// skip it too (docs/design/root-set.md).
     ///
-    /// True when `path` is *strictly* under some pinned root. The pin root itself is not
-    /// under itself: it is in the set on its own account, as the recursive root.
+    /// True when `path` is *strictly* under some pinned root and no exclusion inside that
+    /// root lies between them: the recursive watch prunes an excluded subtree, so a
+    /// directory at or under the exclusion is watched for its own reasons, as it would be
+    /// with no pin at all. The pin root itself is not under itself: it is in the set on
+    /// its own account, as the recursive root.
     public func isUnderPinRoot(_ path: Data) -> Bool {
-        for entry in entries where entry.reasons.contains(.pinned) {
-            if RootSet.isStrictlyUnder(path, root: entry.path) { return true }
+        let recursive = entries.filter { $0.reasons.contains(.pinned) }.map(\.path)
+        return RootSet.isCovered(path, recursive: recursive, exclusions: exclusions)
+    }
+
+    /// The rule behind `isUnderPinRoot`, over a list of recursive roots the caller has
+    /// already picked out, so that a pass over the whole set does not pick them out again
+    /// for every entry.
+    private static func isCovered(_ path: Data, recursive: [Data], exclusions: [Data]) -> Bool {
+        for root in recursive where isStrictlyUnder(path, root: root) {
+            let pruned = exclusions.contains { exclusion in
+                isStrictlyUnder(exclusion, root: root)
+                    && (exclusion == path || isStrictlyUnder(path, root: exclusion))
+            }
+            if !pruned { return true }
         }
         return false
     }
@@ -162,14 +237,17 @@ public struct RootSet: Sendable {
     // MARK: Tier 1
 
     /// A sweep passes the whole set to one `find` per shape
-    /// (docs/design/change-detection.md), so this splits it in two: the shallow roots take
-    /// `-maxdepth 1` and the recursive ones do not.
+    /// (docs/design/change-detection.md), and the helper takes the same two lists, so this
+    /// splits it in two: the shallow roots take `-maxdepth 1` and the recursive ones do
+    /// not.
     ///
-    /// A pinned entry is recursive whatever else it is; everything else is shallow. A
-    /// shallow root that lies under a recursive one is dropped, because the recursive
-    /// `find` already walks it and a duplicate root only costs the server another walk of
-    /// the same subtree. That can only happen if the caller let the pin-root
-    /// exclusion slip, so it is a guard rather than the normal path.
+    /// A pinned entry is recursive whatever else it is; everything else is shallow,
+    /// including a directory that is here only because a pinned item sits in it. A shallow
+    /// root the recursive watch covers is dropped, because the recursive `find` already
+    /// walks it and a duplicate root only costs the server another walk of the same
+    /// subtree. That can only happen if the caller let the pin-root exclusion slip, so it
+    /// is a guard rather than the normal path. A shallow root inside an excluded subtree
+    /// is not covered, and stays.
     public func sweepRoots() -> (shallow: [Data], recursive: [Data]) {
         var recursive: [Data] = []
         var recursiveSeen: Set<Data> = []
@@ -181,8 +259,9 @@ public struct RootSet: Sendable {
         var shallowSeen: Set<Data> = []
         for entry in entries {
             guard !entry.reasons.contains(.pinned) else { continue }
-            guard entry.reasons.contains(.materialized) || entry.reasons.contains(.viewed) else { continue }
-            guard !recursive.contains(where: { RootSet.isStrictlyUnder(entry.path, root: $0) }) else { continue }
+            guard !entry.reasons.isDisjoint(with: [.materialized, .viewed, .holdsPin]) else { continue }
+            guard !RootSet.isCovered(entry.path, recursive: recursive, exclusions: exclusions)
+            else { continue }
             if shallowSeen.insert(entry.path).inserted { shallow.append(entry.path) }
         }
         return (shallow, recursive)
@@ -210,6 +289,13 @@ public struct RootSet: Sendable {
         return path[pathIndex] == 0x2F
     }
 
+    /// The directory a path sits in: everything before the last "/", or the location root
+    /// for a top-level name.
+    public static func parent(of path: Data) -> Data {
+        guard let slash = path.lastIndex(of: 0x2F) else { return Data() }
+        return Data(path[path.startIndex ..< slash])
+    }
+
     /// A total byte order, used only as a tiebreak so that two entries with the same
     /// timestamp still sort deterministically.
     private static func isOrderedBefore(_ left: Data, _ right: Data) -> Bool {
@@ -226,13 +312,26 @@ public struct RootSet: Sendable {
 }
 
 /// Why a directory is in the root set (docs/design/root-set.md).
+///
+/// `materialized` and `viewed` are stored, one `roots` row each. `pinned` and `holdsPin`
+/// are read from the pin markers whenever the set is built, so they leave with the
+/// marker - an unpin, or the deletion of the pinned item, whose marker goes with its
+/// row - and follow a rename without a write of their own.
 public enum RootReason: String, Sendable, CaseIterable {
     /// It contains at least one materialized file. Leaves when the last one is evicted.
     case materialized
-    /// It is a pin root, watched recursively with excluded subtrees pruned.
+    /// It is a pinned directory, watched recursively with excluded subtrees pruned.
     case pinned
+    /// A pinned item sits directly in it, and it is listed one level deep like any other
+    /// shallow root. A pinned file is kept current through this listing, since a file has
+    /// nothing beneath it to walk; a pinned directory's deletion or rename is seen here,
+    /// since its own recursive watch starts inside it. Leaves when no pin is left in it.
+    case holdsPin
     /// The extension has been asked to enumerate it this session. Leaves when the
     /// 256-entry cap evicts it, or when the agent restarts: the system
     /// gives no second enumeration of a folder, so there is no later call to time from.
     case viewed
+
+    /// True for the reasons the `roots` table holds a row for.
+    public var isStored: Bool { self == .materialized || self == .viewed }
 }
