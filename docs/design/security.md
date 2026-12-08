@@ -145,7 +145,10 @@ the agent stops writing to it ([change detection](change-detection.md)).
 rc files print on non-interactive startup in every shell shape (SQ-015), and whatever they write
 lands on stdout ahead of the first byte we care about. So every script begins by printing a random
 128-bit sentinel the agent chose for that channel, followed by a NUL, and the agent discards
-everything up to and including it.
+everything up to and including it. That read takes the sentinel and nothing after it: whatever
+followed it in the same read goes back to the channel for the script's own reader, byte for byte.
+The sweep prints the same sentinel again as its closing marker, and only the sweep's reader may
+consume that copy ([change detection](change-detection.md)).
 
 !!! warning "The NUL is printed by a `printf` of its own"
     `printf "\0<sentinel>"` reads the `\0` and the octal digits after it as one character, so a

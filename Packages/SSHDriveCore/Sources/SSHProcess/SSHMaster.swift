@@ -456,39 +456,23 @@ public actor SSHMaster {
             throw try channelFailure(spawned: spawned, collector: collector)
         }
 
-        var parser = SentinelParser(sentinel: script.sentinel)
-        let deadline = Date().addingTimeInterval(readinessDeadline)
-        var sawEOF = false
-        do {
-            try await stream.drain(deadline: deadline) { chunk in
-                parser.append(chunk)
-                return parser.sawOpeningSentinel
-            }
-            sawEOF = !parser.sawOpeningSentinel
-        } catch {
-            parser.finish()
+        let opening = await ExecChannelOpening.read(
+            from: stream, sentinel: script.sentinel,
+            deadline: Date().addingTimeInterval(readinessDeadline))
+        guard opening.opened else {
             stream.close()
             Spawn.terminate(spawned, grace: 1)
-            if parser.looksLikeForceCommandRefusal { throw SSHProcessError.noShellAccess(prefix: parser.prefix) }
-            throw SSHProcessError.shellOutputUnusable(prefix: parser.prefix)
-        }
-        guard parser.sawOpeningSentinel else {
-            parser.finish()
-            stream.close()
-            Spawn.terminate(spawned, grace: 1)
-            if parser.looksLikeForceCommandRefusal { throw SSHProcessError.noShellAccess(prefix: parser.prefix) }
             // EOF with no sentinel and nothing on stdout is a channel that never opened,
             // which for a mux client is always master lost, never an auth failure.
-            if sawEOF, parser.prefix.isEmpty {
+            if opening.ending == .endOfStream, opening.prefix.isEmpty,
+                !opening.looksLikeForceCommandRefusal
+            {
                 throw try channelFailure(spawned: spawned, collector: collector)
             }
-            throw SSHProcessError.shellOutputUnusable(prefix: parser.prefix)
+            throw opening.failure
         }
-        // The sentinel scan reads past the marker; hand the rest back so the script's own
-        // first bytes are not swallowed.
-        if !parser.payload.isEmpty { stream.pushBack(parser.payload) }
         return ExecChannel(
-            stream: stream, prefix: parser.prefix, sentinel: script.sentinel,
+            stream: stream, prefix: opening.prefix, sentinel: script.sentinel,
             process: spawned, stderrCollector: collector
         )
     }

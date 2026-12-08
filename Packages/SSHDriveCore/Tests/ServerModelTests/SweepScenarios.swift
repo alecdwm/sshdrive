@@ -2,6 +2,7 @@ import Foundation
 import XCTest
 
 import AgentCore
+import Logging
 import SFTP
 import SSHProcess
 @testable import ServerModel
@@ -598,6 +599,101 @@ final class SweepScenarios: XCTestCase {
         XCTAssertFalse(
             paths(lost).contains { $0.hasSuffix("aged.txt") },
             "SQ-005: storing a truncated sweep's stamp would step the window over it")
+    }
+
+    /// **H5**: a sweep whose channel ends before its closing marker - here a root the
+    /// script cannot `cd` into, which prints nothing at all, not even the server time -
+    /// is not an outcome. `run` throws `.endedEarly`, so the cycle polls instead of
+    /// applying a prefix (docs/design/change-detection.md), and the `sweep:` line says
+    /// how the read ended and what the server wrote on stderr.
+    func testH5_aSweepWhoseChannelEndsEarlyThrowsAndItsLineSaysWhy() async throws {
+        let host = FakeRemoteHost(profile: .debian, root: "/srv/data", clock: SystemTimeSource())
+        defer { host.tearDown() }
+        guard case .connected(let master) = host.connect() else {
+            return XCTFail("the fake host refused a connection")
+        }
+        defer { master.shutdown() }
+        let sweepPlan = SweepPlan(
+            shallowRoots: ["."], recursiveRoots: [], flavour: .gnu, takesCmin: true,
+            takesPrintf: true, windowMinutes: nil)
+
+        let capture = LogCapture()
+        capture.install()
+        defer { capture.uninstall() }
+        do {
+            _ = try await RemoteSweep.run(
+                master: master, canonicalRoot: "/srv/gone", plan: sweepPlan, timeout: 30,
+                clock: host.clock, locationID: "H5-LOCATION", full: true)
+            XCTFail("a sweep that never reached its closing marker returns no outcome")
+        } catch RemoteSweep.Failure.endedEarly(let why) {
+            XCTAssertTrue(why.contains("EOF without the closing marker"), why)
+        }
+        #if canImport(os)
+            print("H5: the log assertion is Linux-only - `Log.agent` is os.Logger here")
+        #else
+            let line = capture.messages(
+                subsystem: Log.subsystem, category: Log.Category.agent, level: .notice
+            ).first { $0.hasPrefix("sweep: H5-LOCATION: ") }
+            let text = try XCTUnwrap(line, "the sweep logs its line whatever it met")
+            print("H5 line: \(text)")
+            for needle in [
+                "0 bytes (TRUNCATED: ended on EOF without the closing marker; no byte arrived",
+                "stderr: sh: cd: /srv/gone: No such file or directory)",
+                "roots 1 shallow, 0 recursive; window unbounded; full",
+            ] {
+                XCTAssertTrue(text.contains(needle), "`\(needle)` in: \(text)")
+            }
+        #endif
+    }
+
+    // MARK: - H14: the whole sweep in the channel's opening read
+
+    /// **H14**: the sweep's closing marker is the channel's opening marker printed a
+    /// second time, so the read that opens the channel must consume the opening marker
+    /// and nothing after it. A short sweep finishes before a busy agent gets to the
+    /// channel, and its whole output - rc noise, opening marker, server time, records,
+    /// closing marker - is then one read. An opening read that also looked for a closing
+    /// marker would take it, with the NUL in front of it, and the sweep's reader would
+    /// wait out its deadline with the channel still open: 900 s for a full sweep, logged
+    /// as `0 hit(s) in 900.18s over 1 batch(es), 10 bytes (TRUNCATED)`, the 10 bytes
+    /// being the server's `date +%s` without its NUL.
+    ///
+    /// Staged with a real shell running the shipping script: `openingReadDelay` holds
+    /// the channel's first read until the shell has finished, and the scenario checks
+    /// that the closing marker is in what that read handed back before it asserts
+    /// anything else, so a box too slow to stage it fails by name rather than passing.
+    func testH14_aSweepWholeInTheOpeningReadIsStillComplete() async throws {
+        // The flavour this box's own `find` really is (`SQ-081`): the scenario is about
+        // the opening read, and a GNU plan's `-printf` has no `find` to run on a Mac.
+        let host = try XCTUnwrap(HostTools.findFlavour, "this box has a `find`")
+        let profile = ServerProfile.debian.with(findFlavour: host)
+        let server = try sshd(profile)
+        server.openingReadDelay = 2
+        let root = try makeTree(["one.txt", "two.txt"])
+        let sweepPlan = plan(profile, windowMinutes: nil)
+
+        let sentinel = Sentinel()
+        let script = RemoteSweep.script(canonicalRoot: root.path, plan: sweepPlan, sentinel: sentinel)
+        let channel = try await server.openExecChannel(script: script, readinessDeadline: 20)
+        defer { channel.close() }
+        XCTAssertNotNil(
+            channel.openingRemainder.range(of: Data(sentinel.marker)),
+            "the whole output, closing marker included, arrived in the opening read, and that "
+                + "read left the marker in the stream for the sweep's reader")
+
+        let started = Date()
+        let outcome = await RemoteSweep.collect(
+            stream: channel.stream, sentinel: sentinel, usesPrintf: sweepPlan.usesPrintf,
+            batches: sweepPlan.batches.count, started: started,
+            deadline: started.addingTimeInterval(10))
+        channel.endInput()
+        XCTAssertEqual(outcome.ending, .closingMarker, "the sweep's reader found its closing marker")
+        XCTAssertFalse(outcome.truncated)
+        XCTAssertNotNil(outcome.serverTime, "record 0 is the server's clock, with its NUL")
+        XCTAssertEqual(paths(outcome).filter { $0.hasSuffix(".txt") }.count, 2)
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started), 5,
+            "the marker ended the read, not the deadline")
     }
 
     // MARK: - H7: a non-UTF-8 root goes to tier 0

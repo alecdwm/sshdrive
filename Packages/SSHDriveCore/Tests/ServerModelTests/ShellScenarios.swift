@@ -368,7 +368,7 @@ final class ShellScenarios: XCTestCase {
         }
         let stream = PipeByteStream(readFD: spawned.stdoutFD, writeFD: -1, label: "j14-eof-reader")
         defer { stream.close() }
-        var parser = SentinelParser(sentinel: sentinel)
+        var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
         var collected = Data()
         let legacyDeadline = Date().addingTimeInterval(4)
         var sawEOF = false

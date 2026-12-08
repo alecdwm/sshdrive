@@ -97,7 +97,7 @@ final class TestbedShellTests: XCTestCase {
             let channel = try await master.openExecChannel(script: script, readinessDeadline: 30)
             defer { channel.close() }
 
-            var parser = SentinelParser(sentinel: sentinel)
+            var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
             let started = Date()
             let deadline = started.addingTimeInterval(20)
             do {

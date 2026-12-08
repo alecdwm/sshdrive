@@ -14,6 +14,29 @@ import SSHProcess
 /// server).
 public enum RemoteSweep {
 
+    /// How the read of a sweep ended.
+    public enum Ending: Sendable, Equatable {
+        /// The closing sentinel arrived: the sweep is complete.
+        case closingMarker
+        /// The channel ended without it: the shell on the server exited, or the
+        /// connection went.
+        case endOfStream
+        /// A read failed.
+        case readFailed(String)
+        /// The deadline passed first.
+        case deadline
+
+        /// The words the `sweep:` log line uses.
+        public var summary: String {
+            switch self {
+            case .closingMarker: return "the closing marker"
+            case .endOfStream: return "EOF without the closing marker"
+            case .readFailed(let why): return "a read error (\(why))"
+            case .deadline: return "the deadline, without the closing marker"
+            }
+        }
+    }
+
     public struct Outcome: Sendable {
         /// The server's own `date +%s`, printed before the first `find` runs. Stored only
         /// after the results have been applied, never before
@@ -23,16 +46,49 @@ public enum RemoteSweep {
         public var duration: TimeInterval
         /// True when the closing sentinel never arrived: the output is a prefix of the
         /// sweep, and the server timestamp must NOT be stored.
-        public var truncated: Bool
+        public var truncated: Bool { ending != .closingMarker }
         public var bytes: Int
+        public var ending: Ending
+        /// Seconds from the start of the sweep to the last byte read, or nil when none was.
+        public var lastByteAfter: TimeInterval?
 
         public init(serverTime: Int64?, hits: [SweepHit], duration: TimeInterval,
-                    truncated: Bool, bytes: Int) {
+                    bytes: Int, ending: Ending, lastByteAfter: TimeInterval?) {
             self.serverTime = serverTime
             self.hits = hits
             self.duration = duration
-            self.truncated = truncated
             self.bytes = bytes
+            self.ending = ending
+            self.lastByteAfter = lastByteAfter
+        }
+    }
+
+    /// What the `sweep:` log line says about the sweep besides its result: whose it was
+    /// and the shape of its plan, so a line in `sshdrive logs` can be read without the
+    /// cycle around it.
+    public struct LogContext: Sendable, Equatable {
+        public var locationID: String?
+        public var shallowRoots: Int
+        public var recursiveRoots: Int
+        /// Nil is unbounded.
+        public var windowMinutes: Int?
+        public var full: Bool
+
+        public init(locationID: String?, shallowRoots: Int, recursiveRoots: Int,
+                    windowMinutes: Int?, full: Bool) {
+            self.locationID = locationID
+            self.shallowRoots = shallowRoots
+            self.recursiveRoots = recursiveRoots
+            self.windowMinutes = windowMinutes
+            self.full = full
+        }
+
+        public init(plan: SweepPlan, locationID: String?, full: Bool) {
+            self.init(
+                locationID: locationID,
+                shallowRoots: plan.batches.filter { !$0.recursive }.reduce(0) { $0 + $1.roots.count },
+                recursiveRoots: plan.batches.filter(\.recursive).reduce(0) { $0 + $1.roots.count },
+                windowMinutes: plan.windowMinutes, full: full)
         }
     }
 
@@ -50,12 +106,18 @@ public enum RemoteSweep {
         /// The closing sentinel did not arrive in time: a `find` stuck on an NFS mount, a
         /// connection that stalled, or a Mac that slept through the deadline.
         case timedOut(TimeInterval)
+        /// The channel ended before the closing sentinel arrived: the script stopped
+        /// short (a canonical root it could not `cd` into, a shell that was killed) or
+        /// the connection went. Like a timeout, it is about this attempt and costs only
+        /// the cycle.
+        case endedEarly(String)
 
         public var errorDescription: String? {
             switch self {
             case .noExecChannel(let why): return "no exec channel for the sweep: \(why)"
             case .noShellAccess(let why): return "the account has no shell access: \(why)"
             case .timedOut(let seconds): return "the sweep did not finish within \(Int(seconds))s"
+            case .endedEarly(let why): return "the sweep's channel ended before the sweep did: \(why)"
             }
         }
 
@@ -93,14 +155,21 @@ public enum RemoteSweep {
     }
 
     /// `clock` paces the heartbeat and bounds the read; the system clock unless a
-    /// scenario drives one.
+    /// scenario drives one. `locationID` and `full` are for the log line only.
+    ///
+    /// A sweep that does not reach its closing sentinel throws: `.timedOut` once the
+    /// deadline has passed, `.endedEarly` when the channel ends before it. The `Outcome`
+    /// it read is logged either way, and no partial outcome is returned: the cycle polls
+    /// instead (docs/design/change-detection.md).
     public static func run(
         master: any RemoteMaster,
         canonicalRoot: String,
         plan: SweepPlan,
         timeout: TimeInterval = 300,
         readinessDeadline: TimeInterval = 30,
-        clock: any TimeSource = SystemTimeSource()
+        clock: any TimeSource = SystemTimeSource(),
+        locationID: String? = nil,
+        full: Bool = false
     ) async throws -> Outcome {
         let sentinel = Sentinel()
         let started = clock.now()
@@ -131,13 +200,29 @@ public enum RemoteSweep {
         let outcome = await collect(
             stream: channel.stream, sentinel: sentinel, usesPrintf: plan.usesPrintf,
             batches: plan.batches.count, started: Date(timeIntervalSince1970: started),
-            deadline: Date(timeIntervalSince1970: deadline), clock: clock)
+            deadline: Date(timeIntervalSince1970: deadline), clock: clock,
+            context: LogContext(plan: plan, locationID: locationID, full: full),
+            stderr: {
+                // The mux client is usually a hair behind the EOF that ended the read,
+                // and what it writes on its way out is what explains the EOF. A channel
+                // still running at the deadline costs the wait and nothing more.
+                let settle = Date().addingTimeInterval(0.3)
+                while channel.exitStatus() == nil, Date() < settle {
+                    try? await Task.sleep(nanoseconds: 25_000_000)
+                }
+                return channel.stderrText
+            })
         // The agent stops writing and closes stdin; the wrapper reads EOF, kills whatever
         // is left of `find` and exits. Nothing we started outlives the channel.
         channel.endInput()
 
-        if outcome.truncated, clock.now() >= deadline { throw Failure.timedOut(timeout) }
-        return outcome
+        if outcome.ending == .closingMarker { return outcome }
+        // Past the deadline it is a timeout whatever ended the read: a Mac that slept
+        // through the deadline can wake to an EOF rather than to the deadline itself.
+        if outcome.ending == .deadline || clock.now() >= deadline {
+            throw Failure.timedOut(timeout)
+        }
+        throw Failure.endedEarly(outcome.ending.summary)
     }
 
     /// Reads one sweep off a channel and turns it into an `Outcome`.
@@ -157,7 +242,13 @@ public enum RemoteSweep {
     /// as far as reporting, and nothing would look at them again until the 30-minute
     /// insurance pass (docs/design/change-detection.md).
     ///
+    /// The closing sentinel is the only marker `collect` needs, and it can only find it
+    /// because the channel's opening read leaves it in the stream: the opening and
+    /// closing markers are the same bytes (`ExecChannelOpening`).
+    ///
     /// `started` and `deadline` are on `clock`'s wall clock, and so is the duration.
+    /// `context` and `stderr` are for the log line only; `stderr` is read once, after
+    /// the read has ended, and only for a truncated sweep.
     public static func collect(
         stream: ByteStream,
         sentinel: Sentinel,
@@ -165,40 +256,85 @@ public enum RemoteSweep {
         batches: Int = 1,
         started: Date? = nil,
         deadline: Date,
-        clock: any TimeSource = SystemTimeSource()
+        clock: any TimeSource = SystemTimeSource(),
+        context: LogContext? = nil,
+        stderr: @Sendable () async -> String = { "" }
     ) async -> Outcome {
         let started = started ?? Date(timeIntervalSince1970: clock.now())
         let marker = Data(sentinel.marker)
         var payload = Data()
-        var truncated = true
+        var ending = Ending.deadline
+        var lastByte: Double?
         while clock.now() < deadline.timeIntervalSince1970 {
             let chunk: Data
             do {
                 chunk = try await stream.read(upTo: 256 * 1024, deadline: deadline)
+            } catch ByteStreamError.readTimedOut {
+                break
             } catch {
+                ending = .readFailed(error.localizedDescription)
                 break
             }
-            if chunk.isEmpty { break }
+            if chunk.isEmpty {
+                ending = .endOfStream
+                break
+            }
+            lastByte = clock.now()
             let scanFrom = max(0, payload.count - (marker.count - 1))
             payload.append(chunk)
             if let index = find(marker, in: payload, from: scanFrom) {
                 payload = payload.prefix(index)
-                truncated = false
+                ending = .closingMarker
                 break
             }
         }
 
         let parsed = SweepParser.parse(payload, usesPrintf: usesPrintf)
         let outcome = Outcome(
-            serverTime: truncated ? nil : parsed.serverTime,
+            serverTime: ending == .closingMarker ? parsed.serverTime : nil,
             hits: parsed.hits,
             duration: clock.now() - started.timeIntervalSince1970,
-            truncated: truncated,
-            bytes: payload.count)
-        Log.agent.notice(
-            "sweep: \(outcome.hits.count, privacy: .public) hit(s) in \(String(format: "%.2f", outcome.duration), privacy: .public)s over \(batches, privacy: .public) batch(es), \(outcome.bytes, privacy: .public) bytes\(outcome.truncated ? " (TRUNCATED)" : "", privacy: .public)"
-        )
+            bytes: payload.count,
+            ending: ending,
+            lastByteAfter: lastByte.map { $0 - started.timeIntervalSince1970 })
+        let line = logLine(
+            outcome, batches: batches, context: context,
+            stderr: outcome.truncated ? await stderr() : "")
+        Log.agent.notice("\(line, privacy: .public)")
         return outcome
+    }
+
+    /// The `sweep:` line `collect` logs. A truncated sweep's line says how the read
+    /// ended, when the last byte arrived and what the channel wrote on stderr, which
+    /// between them tell a script that died on the server from a channel that stalled
+    /// from output the agent misread.
+    public static func logLine(
+        _ outcome: Outcome, batches: Int, context: LogContext?, stderr: String
+    ) -> String {
+        var line = "sweep: "
+        if let id = context?.locationID { line += "\(id): " }
+        line += "\(outcome.hits.count) hit(s) in \(String(format: "%.2f", outcome.duration))s"
+        line += " over \(batches) batch(es), \(outcome.bytes) bytes"
+        if outcome.truncated {
+            var why = ["ended on \(outcome.ending.summary)"]
+            if let last = outcome.lastByteAfter {
+                why.append("last byte at \(String(format: "%.2f", last))s")
+            } else {
+                why.append("no byte arrived")
+            }
+            let tail = stderr.trimmingCharacters(in: .whitespacesAndNewlines)
+            why.append(
+                tail.isEmpty
+                    ? "nothing on stderr"
+                    : "stderr: \(String(tail.suffix(ExecChannelDeath.stderrTailLimit)))")
+            line += " (TRUNCATED: \(why.joined(separator: "; ")))"
+        }
+        if let context {
+            line += "; roots \(context.shallowRoots) shallow, \(context.recursiveRoots) recursive"
+            line += "; window " + (context.windowMinutes.map { "\($0) min" } ?? "unbounded")
+            line += context.full ? "; full" : "; incremental"
+        }
+        return line
     }
 
     /// Byte search; the output is parsed as bytes throughout because a filename may contain a

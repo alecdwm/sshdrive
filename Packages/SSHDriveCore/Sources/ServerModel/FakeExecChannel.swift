@@ -23,6 +23,9 @@ public final class FakeExecChannel: @unchecked Sendable {
     public let stream: PipeByteStream
     /// What the account printed before the sentinel, which `status` shows.
     public let prefix: Data
+    /// What followed the sentinel in the read that carried it, already back at the front
+    /// of `stream`. A scenario reads it to show the whole output arrived in one read.
+    public let openingRemainder: Data
     public let sentinel: Sentinel
     public let pid: pid_t
     /// The process group the session was put in. Equal to `pid` under sshd's policy
@@ -34,10 +37,11 @@ public final class FakeExecChannel: @unchecked Sendable {
     private var closed = false
     private let closeLock = NSLock()
 
-    init(stream: PipeByteStream, prefix: Data, sentinel: Sentinel, process: SpawnedProcess,
-         processGroup: pid_t, onClose: @escaping @Sendable () -> Void) {
+    init(stream: PipeByteStream, prefix: Data, openingRemainder: Data, sentinel: Sentinel,
+         process: SpawnedProcess, processGroup: pid_t, onClose: @escaping @Sendable () -> Void) {
         self.stream = stream
         self.prefix = prefix
+        self.openingRemainder = openingRemainder
         self.sentinel = sentinel
         self.process = process
         self.pid = process.pid
@@ -121,6 +125,16 @@ public final class FakeSSHD: @unchecked Sendable {
     /// beside the metadata SFTP channel (`SQ-021`).
     private var reservedSessions: Int
     private var groupLeader: SpawnedProcess?
+
+    /// How long the agent takes to get to a new channel's first read. The shell runs in
+    /// the meantime and its output collects in the pipe, so a short script's whole
+    /// output - opening marker, payload and closing marker - arrives in that one read,
+    /// which is what a busy agent sees on a real server.
+    public var openingReadDelay: TimeInterval {
+        get { lock.withLock { _openingReadDelay } }
+        set { lock.withLock { _openingReadDelay = newValue } }
+    }
+    private var _openingReadDelay: TimeInterval = 0
 
     public init(profile: ServerProfile, reservedSessions: Int = 0) throws {
         self.profile = profile
@@ -226,33 +240,22 @@ public final class FakeSSHD: @unchecked Sendable {
             throw error
         }
 
-        var parser = SentinelParser(sentinel: script.sentinel)
-        let deadline = Date().addingTimeInterval(readinessDeadline)
-        do {
-            try await stream.drain(deadline: deadline) { chunk in
-                parser.append(chunk)
-                return parser.sawOpeningSentinel
-            }
-        } catch {
-            parser.finish()
+        if openingReadDelay > 0 {
+            try? await Task.sleep(nanoseconds: UInt64(openingReadDelay * 1_000_000_000))
         }
-        guard parser.sawOpeningSentinel else {
-            parser.finish()
+        let opening = await ExecChannelOpening.read(
+            from: stream, sentinel: script.sentinel,
+            deadline: Date().addingTimeInterval(readinessDeadline))
+        guard opening.opened else {
             stream.close()
             Spawn.terminate(spawned, grace: 1)
             release()
-            if parser.looksLikeForceCommandRefusal {
-                throw SSHProcessError.noShellAccess(prefix: parser.prefix)
-            }
-            throw SSHProcessError.shellOutputUnusable(prefix: parser.prefix)
+            throw opening.failure
         }
-        // The sentinel scan reads past the marker; hand the rest back so the script's own
-        // first bytes are not swallowed.
-        if !parser.payload.isEmpty { stream.pushBack(parser.payload) }
         let pgid = group ?? spawned.pid
         return FakeExecChannel(
-            stream: stream, prefix: parser.prefix, sentinel: script.sentinel,
-            process: spawned, processGroup: pgid, onClose: release)
+            stream: stream, prefix: opening.prefix, openingRemainder: opening.remainder,
+            sentinel: script.sentinel, process: spawned, processGroup: pgid, onClose: release)
     }
 
     /// Runs raw text through the profile's shell and returns everything it wrote, with
