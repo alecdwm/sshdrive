@@ -85,8 +85,11 @@ jobs:
           echo "tag=$TAG" >> "$GITHUB_OUTPUT"
           echo "version=$version" >> "$GITHUB_OUTPUT"
 
+      # The run takes about six minutes here. A scenario that hangs would otherwise hold
+      # the release for the six hours GitHub gives a job.
       - name: swift test
         working-directory: Packages/SSHDriveCore
+        timeout-minutes: 30
         run: swift test
 
   # cargo test and cargo clippy run in this workflow's own `test` job, which gates the
