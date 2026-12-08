@@ -347,21 +347,29 @@ and stores it:
 sshdrive auth nas
 ```
 
-### The host key changed
+### The host key changed, or is not known
 
-A changed host key stops the location, and `sshdrive status <name>` prints the `ssh-keygen
--R` line to run. SSH Drive never accepts a new key on its own: its slow retries check
-`known_hosts` like any other connection, so they recover a location that met another server on
-another network, never one whose server really has a new key. Connect once with your own `ssh`
-to write it to `~/.ssh/known_hosts`, then clear the stop:
+A host key that differs from the one in `~/.ssh/known_hosts`, or that is not in it at all, stops
+the location, and `sshdrive status <name>` prints what to run. SSH Drive never accepts a key on
+its own: its slow retries check `known_hosts` like any other connection, so they recover a
+location that met another server on another network, never one whose server really has a new
+key.
+
+`sshdrive auth` accepts it. It shows the key's fingerprint and asks, as `ssh` does; answer yes
+only if the fingerprint is the server's. `ssh` writes the key to `~/.ssh/known_hosts` and the
+location reconnects at once. A changed key has to be removed first, because `ssh` refuses a
+changed key without asking:
 
 ```sh
 ssh-keygen -R nas.local
-ssh alec@nas.local                  # check the fingerprint, answer yes, log out
-sshdrive debug breaker nas --connect
+sshdrive auth nas                   # check the fingerprint, answer yes
 ```
 
-`sshdrive agent restart` clears the stop as well.
+`ssh-keygen -R` needs the name `known_hosts` holds the key under, which is not always the one
+you typed: `'[nas.local]:2201'` for a server off port 22, quoted because zsh reads the brackets
+as a pattern, or the `HostKeyAlias` your `~/.ssh/config` sets. The line `status` prints uses the
+name `ssh` reported. For a key that is not in `known_hosts` at all, `sshdrive auth nas` alone
+is enough.
 
 ### Local Network permission, or a server on the LAN is unreachable
 

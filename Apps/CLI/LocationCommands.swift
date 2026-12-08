@@ -365,13 +365,15 @@ struct Auth: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Store the password or passphrase a location's server asks for, and reconnect.",
         discussion: """
-            Connects once with the command the agent uses, as add does: any password or
-            passphrase prompt appears here, and what the connection used is stored in the
-            keychain. A stored password the server refused on the last attempt is not sent
-            again; its prompt appears here instead. Any other stored answer the server
-            refuses is asked for again. The Finder location and its cache are left alone.
-            The location reconnects at once, and so does any other location that was
-            refused for want of the same stored item.
+            Connects once with the command the agent uses, as add does: a host-key question
+            and any password or passphrase prompt appear here, and what the connection used
+            is stored in the keychain. A stored password the server refused on the last
+            attempt is not sent again; its prompt appears here instead. Any other stored
+            answer the server refuses is asked for again. This is also how a new host key is
+            accepted; a changed one is refused without a question until ssh-keygen -R has
+            removed the old entry. The Finder location and its cache are left alone. The
+            location reconnects at once, and so does any other location that was refused
+            for want of the same stored item.
             """)
 
     @Argument var name: String
@@ -630,9 +632,11 @@ struct Status: ParsableCommand {
             if let error = row["lastError"] as? String, error != "none" {
                 print("       last error \(error)")
             }
-            if let advice = row["hostKeyAdvice"] as? String {
-                print("       the server's host key changed. Run:")
-                print("         \(advice)")
+            if let problem = row["hostKeyProblem"] as? String,
+                let commands = row["hostKeyAdvice"] as? [String]
+            {
+                print("       \(problem)")
+                for command in commands { print("         \(command)") }
             }
             if let capabilities = row["capabilities"] as? [String: Any] {
                 CapabilityRendering.print(capabilities, indent: "       ")

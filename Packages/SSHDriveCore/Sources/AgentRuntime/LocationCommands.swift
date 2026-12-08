@@ -1101,10 +1101,16 @@ public enum LocationCommands {
             row.fields["pins"] = index.pins
         }
 
-        // A changed host key needs no command of ours; `status` prints the
-        // `ssh-keygen -R` line to run.
-        if let text = hostKeyAdvice(location, lastError: facts.lastError) {
-            row.fields["hostKeyAdvice"] = text
+        // A host-key stop is fixed by `sshdrive auth`, after `ssh-keygen -R` for a changed
+        // key. Read from `facts.lastError`, not from the runtime again: `lastErrorText()`
+        // reaches `SSHMaster` for the master's own stderr, and one report has no reason to
+        // make that hop twice.
+        if let advice = HostKeyAdvice.advice(
+            lastError: facts.lastError, host: location.host, port: location.port,
+            locationName: location.displayName)
+        {
+            row.fields["hostKeyProblem"] = advice.problem
+            row.fields["hostKeyAdvice"] = advice.commands
         }
     }
 
@@ -1274,23 +1280,6 @@ public enum LocationCommands {
                 cached.cacheNote.isEmpty ? "no writable directory for helper" : cached.cacheNote)
         }
         return .unavailable("not connected; the helper starts on the next connection")
-    }
-
-    /// A host-key change needs no command of ours: `status` prints the `ssh-keygen -R`
-    /// line to run.
-    ///
-    /// Takes the sentence `status` already read rather than going back to the runtime for
-    /// it: `lastErrorText()` reaches `SSHMaster` for the master's own stderr, and one
-    /// report has no reason to make that hop twice.
-    private static func hostKeyAdvice(_ location: Location, lastError: String?) -> String? {
-        guard let error = lastError,
-            error.lowercased().contains("host key")
-                || error.lowercased().contains("remote host identification has changed")
-        else { return nil }
-        var host = location.host
-        if let port = location.port { host = "[\(host)]:\(port)" }
-        return "ssh-keygen -R \(host)    # then accept the new key with ssh once, and run: "
-            + "sshdrive debug breaker \(location.displayName) --connect"
     }
 
     private static func resolve(_ arguments: [String: String]) async throws -> Location {

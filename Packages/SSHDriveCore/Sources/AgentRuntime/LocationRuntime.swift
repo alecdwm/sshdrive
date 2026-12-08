@@ -1545,7 +1545,7 @@ public actor LocationRuntime {
     }
 
     /// The last error this location saw, for `show` and `status`'s "last error" line, and
-    /// the input to the `ssh-keygen -R` advice a changed host key earns.
+    /// the input to the advice a host-key stop earns (`HostKeyAdvice`).
     ///
     /// `ssh`'s own stderr comes first when there is any: a changed host key, a refused
     /// password and a dead key agent are all reported there and nowhere else, and the

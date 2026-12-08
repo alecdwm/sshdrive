@@ -226,7 +226,8 @@ and after a refused password it does not send the refused value at all ([below](
 the same two passes, the same masking of a stored answer the server refuses, the prompts relayed to
 the terminal, and nothing stored unless the connection authenticates. It is what the user runs when
 `status` names an item that is not stored, after a refused password (which nothing else retries,
-[offline behaviour](offline.md) rule 6), and after a password change on the server.
+[offline behaviour](offline.md) rule 6), after a password change on the server, and after a
+host-key stop, where it is how the new key is accepted ([below](#host-keys)).
 
 After a refused password it never offers the server the stored password that was refused: that
 would be one more failed login with a password already known to be wrong, which is what the stop
@@ -406,12 +407,28 @@ of our own, so `ssh`, `sftp` and SSH Drive can never disagree about a server.
 
 | Connection | Host-key options | An unknown or changed key |
 |---|---|---|
-| `add` (collect) | `ssh`'s default `StrictHostKeyChecking=ask`; `--trust-first` passes `accept-new` instead | Unknown: `ssh`'s fingerprint question arrives at askpass with `SSH_ASKPASS_PROMPT` unset, is recognised by its text, and is relayed to the terminal; `ssh` writes the answer to `known_hosts` as it would from a tty. Under `--trust-first` no question is asked |
-| every other | `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`; any `confirm` prompt is refused | Changed: `ssh` exits with its "REMOTE HOST IDENTIFICATION HAS CHANGED" banner, which the agent recognises on stderr. The domain goes `.notAuthenticated`, the fast backoff stops ([SSH process management](ssh.md)), and `status` shows the fingerprint `ssh` reported and the fix. The slow retry of [offline behaviour](offline.md) rule 6 continues, each attempt a fresh `ssh` against `known_hosts`, so a location that met another server's key on a foreign network comes back on its own at home and never connects to the other one |
+| collect (`add`, `auth`, and a `set` of the host, user, port or identity) | `ssh`'s default `StrictHostKeyChecking=ask`; `add --trust-first` passes `accept-new` instead | Unknown: `ssh`'s fingerprint question arrives at askpass with `SSH_ASKPASS_PROMPT` unset, is recognised by its text, and is relayed to the terminal; `ssh` writes the answer to `known_hosts` as it would from a tty. Under `--trust-first` no question is asked. Changed: no question at all (SQ-049); `ssh` prints its banner and exits, and the command fails, stores nothing, and names the `ssh-keygen -R` line to run first |
+| every other | `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`; any `confirm` prompt is refused | Both: `ssh` exits with "Host key verification failed.", after its "REMOTE HOST IDENTIFICATION HAS CHANGED" banner for a changed key, and the agent recognises either on stderr. The domain goes `.notAuthenticated`, the fast backoff stops ([SSH process management](ssh.md)), and `status` shows what `ssh` reported, the fingerprint of a changed key included, and the commands that fix it. The slow retry of [offline behaviour](offline.md) rule 6 continues, each attempt a fresh `ssh` against `known_hosts`, so a location that met another server's key on a foreign network comes back on its own at home and never connects to the other one |
 
-The fix for a changed key is `ssh-keygen -R <host>`, accepting the new key with `ssh` once, then
-`sshdrive debug breaker <name> --connect`, which retries at once rather than at the next slow
-attempt.
+The fix is `sshdrive auth <name>`. Its collect connection runs under `ask`, so an unknown key's
+fingerprint question reaches the terminal, `ssh` writes the answer to `known_hosts`, and the
+location reconnects at once rather than at the next slow attempt. A changed key raises no question
+under `ask` either, so its old entry is removed first, with `ssh-keygen -R`. `status` prints the
+commands below the last error:
+
+```
+the server's host key changed. If the server really has a new key, run:
+  ssh-keygen -R '[nas.local]:2201'
+  sshdrive auth nas
+```
+
+`ssh-keygen -R` is given the name `known_hosts` holds the key under, which is the one `ssh`'s own
+"Host key for … has changed" sentence names: the `HostKeyAlias` where the config sets one, and
+`[host]:port` off port 22, quoted because zsh reads the brackets as a glob. Without that sentence
+the location's host and port stand in. An unknown key gets `sshdrive auth <name>` alone, under
+"the server's host key is not in known_hosts". A failure to agree on a host-key algorithm
+(`no matching host key type found`) is classified with these and gets no advice, since neither
+command changes the key types the server offers.
 
 `UpdateHostKeys=no` matters because `UpdateHostKeys ask` in the user's config passes straight
 through `ssh -G` and would raise a `confirm` on a healthy server, which the refusal rule would turn

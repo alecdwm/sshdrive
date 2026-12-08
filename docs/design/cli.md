@@ -24,8 +24,9 @@ command that changes something prints nothing when it works.
   several locations is an error that names them. Display names are unique: `add` and `set`
   refuse one that is taken.
 - **A command naming a location is a touch** for the change-detection cadence (gotcha 77).
-- **Host-key changes** need no command of ours: `status` prints the `ssh-keygen -R` line to run
-  ([host keys](secrets.md)).
+- **A new host key** is accepted with `auth`. After a host-key stop `status` prints
+  `sshdrive auth <name>`, preceded for a changed key by the `ssh-keygen -R` line that removes the
+  old entry ([host keys](secrets.md#host-keys)).
 
 ```
 sshdrive <command> [args] [-v|--verbose]
@@ -167,8 +168,11 @@ with `ssh`'s words.
   locations that are reconnecting.
 
 It is the fix `status` names when a prompt found nothing stored ("the passphrase for ~/.ssh/id_lab
-is not stored; run `sshdrive auth talisapp`"), and the one for a refused password, which nothing
-retries on its own ([offline](offline.md) rule 6).
+is not stored; run `sshdrive auth talisapp`"), the one for a refused password, which nothing
+retries on its own ([offline](offline.md) rule 6), and the one for a host-key stop: an unknown
+key's fingerprint question is relayed, and a yes reconnects the location at once. A changed key
+raises no question, so `auth` fails naming the `ssh-keygen -R` line to run first
+([host keys](secrets.md#host-keys)).
 
 ### `mount`, `unmount`
 
@@ -362,7 +366,7 @@ form. The first line is name, destination, mounted, state word and cache TTL. Be
 8. pins
 9. held deletions
 10. last connection error
-11. `ssh-keygen -R` advice
+11. host-key advice: `sshdrive auth <name>`, after `ssh-keygen -R` for a changed key
 12. the capability report
 
 A line with nothing to say is left out, except held deletions, which reads `0 held deletions`.

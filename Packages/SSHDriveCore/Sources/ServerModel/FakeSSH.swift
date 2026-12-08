@@ -20,6 +20,8 @@ import SSHProcess
 /// - `SQ-036` `remote software version …` is printed only at `DEBUG1` and above.
 /// - `SQ-047`/`SQ-060` the askpass prompts, with their exact trailing spaces, and the
 ///   host-key question arriving with `SSH_ASKPASS_PROMPT` **unset**.
+/// - `SQ-049` a **changed** host key raises no question: the REMOTE HOST IDENTIFICATION
+///   HAS CHANGED banner, naming the key as `known_hosts` holds it, and an exit.
 /// - `SQ-021`/`SQ-079` `mux_client_request_session: session request failed` for a real
 ///   refusal, and `Control socket connect(…): No such file or directory` for a master
 ///   that has gone - which must never be cached as a `MaxSessions` budget.
@@ -333,6 +335,26 @@ public final class FakeSSH: @unchecked Sendable {
             encoding: .utf8)
     }
 
+    /// What `known_hosts` holds for the server's key, as `ssh` finds it.
+    public enum HostKey: String, Sendable {
+        /// The key is there and matches: no question.
+        case known
+        /// No key for the host: the fingerprint question, and a refusal unless it is
+        /// answered yes.
+        case unknown
+        /// Another key for the host: no question at all, the banner and an exit
+        /// (`SQ-049`).
+        case changed
+    }
+
+    /// What `known_hosts` holds for every host from now on, in place of the `hostKeyKnown`
+    /// this stub was built with. A `yes` to the question writes nothing back: a scenario
+    /// that needs the key known afterwards says so here.
+    public func setHostKey(_ key: HostKey) throws {
+        try key.rawValue.write(
+            to: state.appendingPathComponent("hostkey"), atomically: true, encoding: .utf8)
+    }
+
     /// A file name for a host: a hostname is a path component already, but an empty one
     /// or a `/` would not be.
     static func tableName(_ host: String) -> String {
@@ -612,9 +634,35 @@ public final class FakeSSH: @unchecked Sendable {
               return 1
             }
           fi
-          # `ask` raises the fingerprint question for an unknown host, and
-          # only for an unknown one - a *changed* key raises no prompt at all (`SQ-049`).
-          if [ "$HOST_KEY_KNOWN" != 1 ]; then
+          # What `known_hosts` holds: the stub's own setting, or what `setHostKey` put in
+          # its place.
+          __hostkey=known
+          [ "$HOST_KEY_KNOWN" = 1 ] || __hostkey=unknown
+          [ -f "$STATE/hostkey" ] && __hostkey=$(cat "$STATE/hostkey")
+          # SQ-049: a *changed* key raises no prompt at all, under `ask` as under `yes`.
+          # `warn_changed_key`'s banner, then the key as `known_hosts` holds it:
+          # `HostKeyAlias` where the config sets one, `[host]:port` off port 22.
+          if [ "$__hostkey" = changed ]; then
+            __kh="${host_key_alias:-$resolved_host}"
+            [ "$port" = 22 ] || __kh="[$__kh]:$port"
+            say "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@"
+            say "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @"
+            say "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@"
+            say "IT IS POSSIBLE THAT SOMEONE IS DOING SOMETHING NASTY!"
+            say "Someone could be eavesdropping on you right now (man-in-the-middle attack)!"
+            say "It is also possible that a host key has just been changed."
+            say "The fingerprint for the ED25519 key sent by the remote host is"
+            say "SHA256:1111111111111111111111111111111111111111111."
+            say "Please contact your system administrator."
+            say "Add correct host key in $HOME/.ssh/known_hosts to get rid of this message."
+            say "Offending ED25519 key in $HOME/.ssh/known_hosts:3"
+            say "Host key for $__kh has changed and you have requested strict checking."
+            say "Host key verification failed."
+            return 1
+          fi
+          # `ask` raises the fingerprint question for an unknown host, and only for an
+          # unknown one.
+          if [ "$__hostkey" = unknown ]; then
             # SQ-047: the host-key question reaches askpass with SSH_ASKPASS_PROMPT UNSET,
             # exactly like a password. Classifying on the hint would answer a stored
             # password to "Are you sure you want to continue connecting".
