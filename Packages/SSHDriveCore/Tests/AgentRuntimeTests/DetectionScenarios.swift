@@ -750,7 +750,122 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: id)
         }
 
+        // MARK: H15 - a `viewed` root survives an agent restart (docs/design/root-set.md)
+
+        /// **H15** - a directory the extension enumerated is still a root after an agent
+        /// restart, the new agent's cycles list it, and the cap still evicts the least
+        /// recently enumerated, whichever side of the restart the enumeration was on.
+        ///
+        /// docs/design/root-set.md: the system enumerates a folder once, ever (`MQ-001`),
+        /// and a restart brings no second enumeration, so `viewed` is kept in the `roots`
+        /// table across restarts. A set cleared on a restart would never refill, and a
+        /// folder with nothing downloaded or pinned in it would not be listed again: a file
+        /// added to it on the server would not reach Finder.
+        @Test func h15AViewedRootSurvivesAnAgentRestart() async throws {
+            let harness = try AgentHarness()
+            let server = FakeTransport(root: "/srv/fake")
+            let browse = (0 ..< RootSet.viewedCap).map { String(format: "Browse/d%03d", $0) }
+            for directory in ["Projects", "Projects/active", "Browse"] + browse {
+                try await server.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            try await Self.create("Projects/active/plan.txt", on: server)
+            let location = try await harness.addLocation(
+                nickname: "nas", backend: .sftp, remotePath: server.root)
+            harness.launcher.transportFactory = { _ in server }
+
+            // The first agent. Finder opens the mount and goes down to `Projects/active`;
+            // nothing is downloaded and nothing is pinned.
+            var enumerated: [String: Double] = [:]
+            do {
+                let runtime = try await harness.manager.runtime(for: location)
+                let detector = try #require(
+                    await harness.manager.detector(locationID: location.id))
+                await harness.settle { (await detector.status()["cycles"] as? Int ?? 0) >= 1 }
+                await harness.quiesceConnects()
+                _ = try await runtime.enumerateItems(
+                    container: IndexWriter.rootIdentifier, pageToken: nil)
+                for directory in ["Projects", "Projects/active"] {
+                    let (identifier, _) = try await runtime.identifier(forPath: directory)
+                    _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+                }
+                enumerated = try await Self.viewedRows(runtime)
+                #expect(Set(enumerated.keys) == ["", "Projects", "Projects/active"])
+            }
+
+            // The agent stops, and a file is added on the server while none is running.
+            _ = await harness.manager.shutdownAll()
+            try await Self.create("Projects/active/while-down.txt", on: server)
+
+            // A new agent over the same group container and index. Nothing enumerates.
+            let manager = DomainManager(environment: harness.environment)
+            let runtime = try await manager.runtime(for: location)
+            let detector = try #require(await manager.detector(locationID: location.id))
+            await harness.settle { (await detector.status()["cycles"] as? Int ?? 0) >= 1 }
+            await harness.quiesceConnects()
+            await detector.stop()
+            let first = await detector.status()
+            #expect(
+                (first["lastCycle"] as? [String: Any])?["errors"] == nil,
+                "H15: \(first["lastCycle"] ?? "no cycle")")
+            #expect(
+                try await Self.viewedRows(runtime) == enumerated,
+                "H15: the rows survive, with the times they were enumerated at")
+            #expect(
+                Set(try await runtime.currentRootSet().sweepRoots().shallow)
+                    == Set(["", "Projects", "Projects/active"].map { Data($0.utf8) }))
+            #expect(
+                (try? await runtime.identifier(forPath: "Projects/active/while-down.txt")) != nil,
+                "H15: the new agent's first cycle lists the folder and finds the file")
+
+            // An ordinary cycle lists it too.
+            try await Self.create("Projects/active/after-restart.txt", on: server)
+            let cycle = await detector.runCycle()
+            #expect(cycle.changed == 1 && cycle.errors.isEmpty, "H15: \(cycle.errors)")
+            #expect(
+                (try? await runtime.identifier(forPath: "Projects/active/after-restart.txt"))
+                    != nil)
+
+            // `Browse` and its 256 directories opened, then `Projects` again: 260 rows. The
+            // cycle's refresh applies the cap, which takes the four least recently
+            // enumerated: the location root and `Projects/active` from before the restart,
+            // then `Browse` and `Browse/d000`. `Projects` stays, its second enumeration
+            // being the newest of all.
+            for directory in ["Browse"] + browse + ["Projects"] {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+            #expect(try await Self.viewedRows(runtime).count == RootSet.viewedCap + 4)
+            let capped = await detector.runCycle()
+            #expect(capped.errors.isEmpty, "H15: \(capped.errors)")
+            let kept = try await Self.viewedRows(runtime)
+            let evicted = Set(["", "Projects", "Projects/active", "Browse"] + browse)
+                .subtracting(kept.keys).sorted()
+            #expect(
+                evicted == ["", "Browse", "Browse/d000", "Projects/active"],
+                "H15: the least recently enumerated go, across the restart")
+            #expect(kept.count == RootSet.viewedCap)
+
+            _ = await manager.shutdownAll()
+        }
+
         // MARK: Fixtures
+
+        /// Every `viewed` row in the index, by path, with the time it was enumerated at.
+        static func viewedRows(_ runtime: LocationRuntime) async throws -> [String: Double] {
+            var rows: [String: Double] = [:]
+            for row in try await runtime.dumpRoots() where row.reason == RootReason.viewed.rawValue {
+                rows[String(decoding: row.path, as: UTF8.self)] = row.lastSeen
+            }
+            return rows
+        }
+
+        static func create(_ path: String, on server: FakeTransport) async throws {
+            try await server.apply(
+                .createFile(
+                    path: try RelativePath(string: path), contents: Data("\(path)\n".utf8),
+                    mode: 0o644))
+        }
 
         static func cacheRoot(_ index: Int) -> Data {
             Data(String(format: "cache/dir-%04d", index).utf8)
