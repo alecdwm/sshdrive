@@ -162,18 +162,36 @@ public enum Spawn {
         #endif
         posix_spawnattr_init(&attributes)
         defer { posix_spawnattr_destroy(&attributes) }
+        // Every child starts with no signal blocked and every signal at its default
+        // action, as a session sshd starts does. Without the two flags it inherits the
+        // spawning thread's mask - a libdispatch worker blocks nearly every signal,
+        // SIGTERM and SIGCHLD among them - and every signal this process ignores, which
+        // in the agent includes SIGTERM, taken on a dispatch source instead (`MQ-085`).
+        // `ssh` neither unblocks a signal nor handles one it starts out ignoring, so
+        // `terminate`'s TERM would reach no master and no mux client, only the KILL
+        // after it; and a shell started with SIGCHLD blocked may never reap a
+        // background child, which keeps the heartbeat wrapper's `kill -0` answering
+        // for a zombie (`SQ-087`).
+        var noSignals = sigset_t()
+        sigemptyset(&noSignals)
+        posix_spawnattr_setsigmask(&attributes, &noSignals)
+        var allSignals = sigset_t()
+        sigfillset(&allSignals)
+        posix_spawnattr_setsigdefault(&attributes, &allSignals)
+        var flags = Int32(POSIX_SPAWN_SETSIGMASK) | Int32(POSIX_SPAWN_SETSIGDEF)
         // `joinProcessGroup` is the one test seam here: `ServerModel.FakeExecChannel`
         // puts every session of a `.sharedWith("tailscaled")` profile into one existing
         // group, which is the whole of `SQ-010` and the only way `kill -TERM -$$` versus
         // `kill -TERM 0` can be told apart by running them for real. Nothing in the
         // product passes it; `newProcessGroup` behaves exactly as before.
         if let joinProcessGroup {
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
+            flags |= Int32(POSIX_SPAWN_SETPGROUP)
             posix_spawnattr_setpgroup(&attributes, joinProcessGroup)
         } else if newProcessGroup {
-            posix_spawnattr_setflags(&attributes, Int16(POSIX_SPAWN_SETPGROUP))
+            flags |= Int32(POSIX_SPAWN_SETPGROUP)
             posix_spawnattr_setpgroup(&attributes, 0)
         }
+        posix_spawnattr_setflags(&attributes, Int16(flags))
 
         var cArgv: [UnsafeMutablePointer<CChar>?] = argv.map { strdup($0) }
         cArgv.append(nil)

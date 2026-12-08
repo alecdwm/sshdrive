@@ -32,6 +32,9 @@ skipped, 65 swift-testing tests in twelve suites, and 54 crate tests for the hel
 are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on `SSHDRIVE_TESTBED=1`.
 The testbed answers the build VM and nothing else, so they are inert here.
 
+Rows that need busybox skip by name on a box without it. `SSHDRIVE_TEST_BUSYBOX` names a busybox
+binary to use instead: Alpine's static build (the `busybox-static` apk) runs on any x86_64 Linux.
+
 ### On the build VM
 
 The same `swift test` must be green on the VM too. It is the same scenarios against a different

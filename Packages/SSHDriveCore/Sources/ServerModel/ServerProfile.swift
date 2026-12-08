@@ -130,13 +130,17 @@ public enum ScriptShell: String, Sendable, Equatable, CaseIterable {
     case busyboxAsh
     case zsh
 
-    /// The candidate executables, in the order to try them.
+    /// The candidate executables, in the order to try them. `SSHDRIVE_TEST_BUSYBOX` names a
+    /// busybox binary for a box that has none installed - Alpine's static build runs on any
+    /// x86_64 Linux - and is tried first.
     public var candidates: [String] {
         switch self {
         case .dash: return ["/usr/bin/dash", "/bin/dash", "/bin/sh"]
         case .bash: return ["/usr/bin/bash", "/bin/bash"]
         case .zsh: return ["/usr/bin/zsh", "/bin/zsh"]
-        case .busyboxAsh: return ["/usr/bin/busybox", "/bin/busybox"]
+        case .busyboxAsh:
+            let named = ProcessInfo.processInfo.environment["SSHDRIVE_TEST_BUSYBOX"]
+            return (named.map { [$0] } ?? []) + ["/usr/bin/busybox", "/bin/busybox"]
         }
     }
 

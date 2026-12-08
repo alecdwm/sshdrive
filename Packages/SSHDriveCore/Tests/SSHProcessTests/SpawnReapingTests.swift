@@ -39,6 +39,33 @@ final class SpawnReapingTests: XCTestCase {
         XCTAssertEqual(process.wait().signal, SIGTERM)
     }
 
+    /// A child starts with no signal blocked and none ignored, whatever the thread that
+    /// spawns it blocks and whatever this process ignores. Staged on SIGTERM, the signal
+    /// `terminate` sends first: a libdispatch worker blocks it, and the agent ignores it
+    /// to take it on a dispatch source (`MQ-085`). Either one passed on is a child TERM
+    /// never reaches. `sleep` is spawned directly because a shell may clear its own mask.
+    func testAChildStartsWithNothingBlockedOrIgnored() throws {
+        var term = sigset_t()
+        sigemptyset(&term)
+        sigaddset(&term, SIGTERM)
+        var previousMask = sigset_t()
+        pthread_sigmask(SIG_BLOCK, &term, &previousMask)
+        let previousAction = signal(SIGTERM, SIG_IGN)
+        let spawned = Result {
+            try Spawn.run(
+                executable: "/bin/sleep", argv: ["/bin/sleep", "30"],
+                environment: ProcessInfo.processInfo.environment, stdinFromDevNull: true)
+        }
+        signal(SIGTERM, previousAction)
+        pthread_sigmask(SIG_SETMASK, &previousMask, nil)
+        let process = try spawned.get()
+        defer { if process.poll() == nil { kill(process.pid, SIGKILL) } }
+
+        kill(process.pid, SIGTERM)
+        XCTAssertTrue(waitUntilGone(process.pid), "TERM ended the child by itself")
+        XCTAssertEqual(process.wait().signal, SIGTERM)
+    }
+
     func testASignalDeathReportsTheSignal() throws {
         let process = try spawn("exec sleep 30")
         kill(process.pid, SIGKILL)
