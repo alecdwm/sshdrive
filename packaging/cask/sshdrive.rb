@@ -9,7 +9,7 @@
 # an installable cask, and the tap's copy is the one Homebrew reads.
 
 cask "sshdrive" do
-  version "0.1.17"
+  version "0.1.18"
   sha256 "0000000000000000000000000000000000000000000000000000000000000000"
 
   url "https://github.com/alecdwm/sshdrive/releases/download/v#{version}/SSH-Drive-#{version}.dmg"
