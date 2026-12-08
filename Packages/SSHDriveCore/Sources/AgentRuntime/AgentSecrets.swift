@@ -153,6 +153,7 @@ enum AgentSecretsDebug {
             SSHProcess.sshBinaryPath,
             "-o", "BatchMode=no",
             "-o", "NumberOfPasswordPrompts=1",
+            "-o", "UseKeychain=no",
             "-o", "ConnectTimeout=15",
             "-o", "UpdateHostKeys=no",
             "-o", "StrictHostKeyChecking=\(arguments["hostKeyChecking"] ?? "yes")",

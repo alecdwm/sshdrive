@@ -9,8 +9,8 @@ import XPCProtocols
 import Logging
 import ProviderCore
 
-/// `add`, `list`, `show`, `remove`, `set`, `mount`, `unmount` and `status`: the user-facing
-/// half of the CLI, with the capability report (docs/design/cli.md).
+/// `add`, `list`, `show`, `remove`, `set`, `auth`, `mount`, `unmount` and `status`: the
+/// user-facing half of the CLI, with the capability report (docs/design/cli.md).
 ///
 /// Everything here runs in the agent, because the CLI is a pure XPC client and even `add`
 /// connects from the agent. The CLI's only jobs are to parse the flags and to
@@ -53,6 +53,7 @@ public enum LocationCommands {
         case "show": return try await show(arguments)
         case "remove": return try await remove(arguments)
         case "set": return try await set(arguments, relay: relay)
+        case "auth": return try await auth(arguments, relay: relay)
         case "mount": return try await mount(arguments)
         case "unmount": return try await unmount(arguments)
         case "status": return try await status(arguments)
@@ -713,8 +714,8 @@ public enum LocationCommands {
         ])
     }
 
-    /// The collect connection again, for `set host|user|port|identity`. Same flow, same
-    /// relay, same storage rules as `add`.
+    /// The collect connection again, for `set host|user|port|identity` and `auth`. Same
+    /// flow, same relay, same storage rules as `add`.
     private static func recollect(for location: Location, relay: (any TerminalRelaying)?) async throws
         -> (authenticated: Bool, agentDependent: Bool, failure: AddFlow.Failure?, storedKeys: [String])
     {
@@ -736,6 +737,103 @@ public enum LocationCommands {
             outcome.authenticated, outcome.agentDependent, outcome.failure,
             collector.committedKeys
         )
+    }
+
+    // MARK: auth
+
+    /// `sshdrive auth <name>` (docs/design/cli.md): the collect connection `add` makes, for
+    /// a location that already exists, so whatever its prompts ask for now is typed once
+    /// and stored. The same two passes and storage rules as `add`: a stored answer the
+    /// server refuses is masked and asked for again, which is how a changed password is
+    /// replaced after `passwordRefused`, and nothing is stored unless the connection
+    /// authenticates.
+    ///
+    /// The domain is not touched. The location records what was stored and whether it
+    /// needs the key agent, and reconnects at once. Another location stopped by a refusal
+    /// that the same items answer - two locations behind one key share its passphrase
+    /// item, and two on one account share its password item - reconnects as well, and
+    /// records an item it found missing (`ConnectionGate.retryAfterStoring`).
+    private static func auth(_ arguments: [String: String], relay: (any TerminalRelaying)?)
+        async throws -> Data
+    {
+        let manager = AgentCommandContext.manager
+        let location = try await resolve(arguments)
+        guard location.backend == .sftp else {
+            throw SSHDriveAgentError.notImplemented.asNSError(
+                "\(location.displayName) is not an ssh location; there is nothing to authenticate.")
+        }
+        CommandRelay(relay, arguments: arguments).narrate(
+            "Connecting once to check, with the command SSH Drive will use later.")
+        let outcome = try await recollect(for: location, relay: relay)
+        guard outcome.authenticated else {
+            throw SSHDriveAgentError.notAuthenticated.asNSError(
+                outcome.failure?.message(identityHint: nil)
+                    ?? "Could not authenticate; nothing was stored.")
+        }
+
+        var updated = location
+        updated.agentDependent = outcome.agentDependent
+        updated.secrets = Array(Set(location.secrets + outcome.storedKeys)).sorted()
+        let saved = updated
+        if saved != location {
+            try await manager.mutateConfiguration { file in
+                if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
+                    file.locations[index].agentDependent = saved.agentDependent
+                    file.locations[index].secrets = saved.secrets
+                }
+            }
+        }
+
+        let agentDependentChanged = saved.agentDependent != location.agentDependent
+        var reconnecting = false
+        if saved.mounted {
+            let gate = await manager.gate(locationID: saved.id)
+            if let gate, !agentDependentChanged {
+                let connected = await gate.isConnected
+                if !connected { await gate.clearStopAndConnect() }
+                reconnecting = !connected
+            } else {
+                // A runtime keeps the location it was built with, and the master carries
+                // `IdentityAgent=none` or not by `agentDependent`, so a change to it starts
+                // the runtime again from the saved location, as does a mounted location
+                // with no runtime yet; `start()` is its first connection.
+                await manager.dropRuntime(locationID: saved.id)
+                _ = try await manager.runtime(for: saved)
+                reconnecting = true
+            }
+            await manager.noteUserAtTerminal(locationID: saved.id)
+        }
+
+        var alsoReconnecting: [String] = []
+        let stored = Set(outcome.storedKeys)
+        if !stored.isEmpty {
+            for other in try await manager.configuration().locations where other.id != saved.id {
+                guard let gate = await manager.gate(locationID: other.id) else { continue }
+                let retry = await gate.retryAfterStoring(stored, recorded: Set(other.secrets))
+                guard retry.retried else { continue }
+                alsoReconnecting.append(other.displayName)
+                // So `remove` of either location never deletes an item the other uses.
+                let missing = Set(retry.missing)
+                guard !missing.isSubset(of: Set(other.secrets)) else { continue }
+                let id = other.id
+                try await manager.mutateConfiguration { file in
+                    if let index = file.locations.firstIndex(where: { $0.id == id }) {
+                        file.locations[index].secrets =
+                            Array(Set(file.locations[index].secrets).union(missing)).sorted()
+                    }
+                }
+            }
+        }
+
+        return try ControlCommands.json([
+            "name": saved.displayName,
+            "stored": outcome.storedKeys.sorted().compactMap { SecretKey(account: $0)?.report },
+            "secrets": saved.secrets.compactMap { SecretKey(account: $0)?.report },
+            "agentDependent": saved.agentDependent,
+            "agentDependentChanged": agentDependentChanged,
+            "reconnecting": reconnecting,
+            "alsoReconnecting": alsoReconnecting,
+        ])
     }
 
     // MARK: mount / unmount

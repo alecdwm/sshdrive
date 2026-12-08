@@ -52,6 +52,7 @@ sshdrive status nas               # errors, hidden names, change detection, what
 sshdrive pin nas /Projects        # keep a folder downloaded
 sshdrive evict nas --all          # drop the cache now
 sshdrive set nas cache-ttl 12h    # 15m | 1h | 12h | 1d | 1w | 1mo | never
+sshdrive auth nas                 # store the password or passphrase the server asks for
 sshdrive doctor                   # check the install and say what to fix
 ```
 

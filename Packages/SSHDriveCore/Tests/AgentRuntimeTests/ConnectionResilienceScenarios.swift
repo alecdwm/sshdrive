@@ -527,8 +527,8 @@ extension AgentScenarios {
         /// **R16**, a password - the password in the keychain went stale. Each attempt
         /// sends it, and `pam_faillock` counts every one, so it is tried once and never
         /// again on its own: not by the slow timer, and not by a lid opening's wake, path
-        /// change and unlock, nor by four hours of them. `debug breaker --connect` after the
-        /// password is fixed is the one attempt, and it connects.
+        /// change and unlock, nor by four hours of them. Once the password is fixed,
+        /// `sshdrive auth` or `debug breaker --connect` is the one attempt, and it connects.
         @Test func r16AStalePasswordIsTriedOnceAndNeverAgain() async throws {
             let harness = try Self.makeHarness()
             do {

@@ -86,7 +86,7 @@ public protocol AskpassTokenProviding: AnyObject, Sendable {
     /// built, which is how a `ProxyJump` hop's own argv is later told apart from it.
     func mintToken(locationID: String, argv: [String]) -> String
     /// The same, for a connection that is not a master: the collect connection of `sshdrive
-    /// add`, whose token is marked `collect` so a prompt with no stored
+    /// add`, `set` and `auth`, whose token is marked `collect` so a prompt with no stored
     /// answer is relayed to the CLI rather than skipped, and which may mask stored items so a
     /// stale password reaches the terminal (docs/design/secrets.md). Defaulted, so a test
     /// double only ever has to implement the three methods above.
@@ -104,6 +104,12 @@ public protocol AskpassTokenProviding: AnyObject, Sendable {
     /// failed password on the server's count (docs/design/offline.md). Readable after the
     /// token is retired. Defaulted to false for a test double.
     func servedPasswordPrompt(token: String) -> Bool
+    /// The stored-answer accounts (`passphrase:<path>`, `password:<user>@<host>:<port>`)
+    /// that this token's `ssh`, or a hop under it, asked for and found nothing under, each
+    /// answered empty. A refusal that follows is then a missing secret rather than a
+    /// refused one, and `status` says which (docs/design/secrets.md). Readable after the
+    /// token is retired. Defaulted to none for a test double.
+    func unstoredSecrets(token: String) -> [String]
 }
 
 extension AskpassTokenProviding {
@@ -114,4 +120,6 @@ extension AskpassTokenProviding {
     }
 
     public func servedPasswordPrompt(token: String) -> Bool { false }
+
+    public func unstoredSecrets(token: String) -> [String] { [] }
 }

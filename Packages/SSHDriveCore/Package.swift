@@ -143,7 +143,7 @@ let package = Package(
         .testTarget(name: "XPCProtocolsTests", dependencies: ["XPCProtocols", "Config"]),
         .testTarget(name: "ConfigTests", dependencies: ["Config"]),
         .testTarget(name: "IndexTests", dependencies: ["Index", "Config", "XPCProtocols"]),
-        .testTarget(name: "SecretsTests", dependencies: ["Secrets", "XPCProtocols"]),
+        .testTarget(name: "SecretsTests", dependencies: ["Secrets", "Logging", "XPCProtocols"]),
         .testTarget(name: "SSHProcessTests", dependencies: ["SSHProcess", "AgentCore", "SFTP", "Config", "XPCProtocols"]),
         // `ProviderCore` is for `L8` only: the two bitmasks `ItemDerivation` puts on a row
         // are `ProviderCapabilities` and `ProviderFileSystemFlags`, and the scenario reads

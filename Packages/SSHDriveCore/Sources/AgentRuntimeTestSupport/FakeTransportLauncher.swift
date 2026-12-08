@@ -307,11 +307,16 @@ public final class FakeTransportLauncher: TransportLauncher, @unchecked Sendable
 
     /// Every attempt fails this way until `succeed()`. `classification` is what the
     /// breaker reads: `.transient` retries, `.authenticationDeadline` stops and waits for
-    /// the deadline re-arm, `.authentication` waits for the user.
-    public func fail(classification: SSHExitClassification = .transient, stderr: String = "fake") {
+    /// the deadline re-arm, `.authentication` waits for the user. `unstoredSecrets` are
+    /// the accounts the master's askpass found nothing stored under, as a real master
+    /// carries them out of the broker.
+    public func fail(
+        classification: SSHExitClassification = .transient, stderr: String = "fake",
+        unstoredSecrets: [String] = []
+    ) {
         lock.lock()
         _failure = SSHProcessError.connectionFailed(
-            classification: classification, stderr: stderr)
+            classification: classification, stderr: stderr, unstoredSecrets: unstoredSecrets)
         lock.unlock()
     }
 

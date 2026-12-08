@@ -31,11 +31,11 @@ public enum SSHExitClassification: String, Sendable, Equatable {
     case authenticationFailed
     /// The server refused a password or a keyboard-interactive answer this connection
     /// sent. Reconnection stops and nothing retries it on its own - not the slow timer,
-    /// not wake, a path change or an unlock - until `sshdrive debug breaker <name>
-    /// --connect`, a `set` that changes the location, or `sshdrive agent restart`. Every
-    /// retry would send the same stale password again, and `pam_faillock` or `fail2ban`
-    /// counts each one towards locking the account or banning the Mac
-    /// (docs/design/offline.md).
+    /// not wake, a path change or an unlock - until `sshdrive auth <name>`, `sshdrive
+    /// debug breaker <name> --connect`, a `set` that changes the location, or `sshdrive
+    /// agent restart`. Every retry would send the same stale password again, and
+    /// `pam_faillock` or `fail2ban` counts each one towards locking the account or
+    /// banning the Mac (docs/design/offline.md).
     case passwordRefused
     /// `known_hosts` said no. The same slow retry; each one is a fresh `ssh` that checks
     /// `known_hosts` as always, so a changed key is never accepted (docs/design/secrets.md).

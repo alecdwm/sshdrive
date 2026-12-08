@@ -75,6 +75,7 @@ The fixed override set is listed in [SSH process management](ssh.md). Its groups
 |---|---|
 | Connection sharing and timeouts | The agent never shares a TCP connection with the user's terminal sessions |
 | `UpdateHostKeys` | An `ask` in the config would raise a question on an unattended connection |
+| `UseKeychain=no` | Apple's login keychain would answer a key's passphrase in place of the askpass: `add` would never see it to store it, and that read does not answer while the screen is locked ([secrets](secrets.md)) |
 | `RemoteCommand`, `RequestTTY`, `StdinNull`, `ForkAfterAuthentication`, `BatchMode`, `PermitLocalCommand`, `ForwardAgent` | They would detach the master or break a `ProxyJump` hop |
 | `IdentityAgent=none`, for a location that authenticated without a key agent at `add` | A 1Password or Secretive agent named in the config is never asked to sign for a mount with its own stored passphrase. A location that needed the agent at `add` keeps the config's value ([secrets](secrets.md), [SSH process management](ssh.md)) |
 

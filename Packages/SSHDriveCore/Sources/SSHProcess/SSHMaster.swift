@@ -213,8 +213,10 @@ public actor SSHMaster {
                 )
                 lastClassification = classification
                 process = nil
+                let unstored = unstoredSecrets()
                 retireToken()
-                throw SSHProcessError.connectionFailed(classification: classification, stderr: stderr)
+                throw SSHProcessError.connectionFailed(
+                    classification: classification, stderr: stderr, unstoredSecrets: unstored)
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -372,6 +374,13 @@ public actor SSHMaster {
     private func servedPasswordPrompt() -> Bool {
         guard !configuration.isCollectConnection, let token = askpassToken else { return false }
         return configuration.askpass?.servedPasswordPrompt(token: token) ?? false
+    }
+
+    /// The accounts this spawn's prompts found nothing stored under. The collect
+    /// connection is left out for the same reason: its prompts went to the terminal.
+    private func unstoredSecrets() -> [String] {
+        guard !configuration.isCollectConnection, let token = askpassToken else { return [] }
+        return configuration.askpass?.unstoredSecrets(token: token) ?? []
     }
 
     /// The environment for the master itself: the location's, plus the askpass variables

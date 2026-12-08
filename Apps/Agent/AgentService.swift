@@ -539,8 +539,8 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
     func control(
         command: String, arguments: [String: String], reply: @escaping (Data?, Error?) -> Void
     ) {
-        // The terminal, captured while the method is still on the connection: `add` and
-        // `set` relay the collect connection's prompts back along it.
+        // The terminal, captured while the method is still on the connection: `add`,
+        // `set` and `auth` relay the collect connection's prompts back along it.
         let relay = CLIRelay(connection: connection)
         let manager = self.manager
         Task {

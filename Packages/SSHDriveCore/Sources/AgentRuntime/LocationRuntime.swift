@@ -1543,11 +1543,19 @@ public actor LocationRuntime {
     ///
     /// `ssh`'s own stderr comes first when there is any: a changed host key, a refused
     /// password and a dead key agent are all reported there and nowhere else, and the
-    /// exit classifier has already read it.
+    /// exit classifier has already read it. A location with no connection has no master
+    /// to ask, so the gate's account of the last failed attempt comes next - which, for a
+    /// refusal that followed a prompt answered empty, names the secret that is not stored
+    /// and the `sshdrive auth` that stores it (`ConnectionGate.lastFailureSentence`).
     public func lastErrorText() async -> String? {
         if let master = await liveConnection()?.execMaster {
             let stderr = await master.lastStderr
             if !stderr.isEmpty { return stderr }
+        }
+        if let reconnecting = transport as? ReconnectingTransport,
+            let failure = await reconnecting.gate.lastFailureSentence()
+        {
+            return failure
         }
         return lastTransportError
     }

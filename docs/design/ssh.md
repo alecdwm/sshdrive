@@ -11,7 +11,7 @@ attach it to someone else's.
 ssh -N -o ControlMaster=yes -o ControlPath=$TMPDIR/sshdrive-<id8> -o ControlPersist=no \
     -o StrictHostKeyChecking=yes -o UpdateHostKeys=no -o ConnectTimeout=15 \
     -o ServerAliveInterval=15 -o ServerAliveCountMax=2 \
-    -o NumberOfPasswordPrompts=1 -o LogLevel=ERROR \
+    -o NumberOfPasswordPrompts=1 -o UseKeychain=no -o LogLevel=ERROR \
     -o RemoteCommand=none -o RequestTTY=no -o StdinNull=no -o ForkAfterAuthentication=no \
     -o BatchMode=no -o PermitLocalCommand=no -o ForwardAgent=no -o ForwardX11=no \
     -o ClearAllForwardings=yes \
@@ -70,6 +70,7 @@ block written for interactive use breaks both:
 | `ForkAfterAuthentication=no` | detaches the master exactly as `ControlPersist` would |
 | `BatchMode=no` | disables the prompts askpass answers |
 | `UpdateHostKeys=no` | `ask` raises a question nobody is there to answer ([secrets](secrets.md)) |
+| `UseKeychain=no` | `yes` answers a key's passphrase from the login keychain instead of the askpass, so `add` never sees it to store it, and that read does not answer while the screen is locked ([secrets](secrets.md#two-passes-key-files-first-then-the-key-agent)). The keyword is Apple's, and only Apple's `ssh` is run ([below](#the-binary-is-usrbinssh)) |
 | `PermitLocalCommand=no`, `ForwardAgent=no`, `ForwardX11=no`, `ClearAllForwardings=yes` | run or expose things the mount has no use for |
 
 Mux clients need none of this, because they read no config at all. The `ControlPath` is namespaced
@@ -146,8 +147,8 @@ stderr is kept for `sshdrive status` in every case.
 | What happened | Classified as | What follows |
 |---|---|---|
 | Connection error | `.serverUnreachable` | Reconnect with jittered backoff on the agent's own schedule, not when something next asks ([offline](offline.md) rule 5) |
-| Auth refusal after the askpass broker served this `ssh` a password or keyboard-interactive prompt (`passwordRefused`) | `.notAuthenticated` ([secrets](secrets.md)) | **Reconnection stops**, with no retry of any kind: every retry is one more failed login on the server's count. At once on a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline](offline.md) rule 6) |
-| Any other auth refusal, or a host-key banner | `.notAuthenticated` ([secrets](secrets.md)) | **The fast backoff stops.** Retried slowly - 5 minutes doubling to 30, and at most once early per interval on wake, the path coming back or a screen unlock - and at once on a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline](offline.md) rule 6) |
+| Auth refusal after the askpass broker served this `ssh` a password or keyboard-interactive prompt (`passwordRefused`) | `.notAuthenticated` ([secrets](secrets.md)) | **Reconnection stops**, with no retry of any kind: every retry is one more failed login on the server's count. At once on `sshdrive auth <name>`, a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline](offline.md) rule 6) |
+| Any other auth refusal, or a host-key banner | `.notAuthenticated` ([secrets](secrets.md)) | **The fast backoff stops.** Retried slowly - 5 minutes doubling to 30, and at most once early per interval on wake, the path coming back or a screen unlock - and at once on `sshdrive auth <name>`, a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline](offline.md) rule 6) |
 | 60 s authentication deadline, `agentDependent` location | as auth | Stops, with no timer; re-armed for one attempt on screen unlock and on the next File Provider request for its domain arriving while the user is at the keyboard ([secrets](secrets.md)) |
 | 60 s authentication deadline, first-pass location | transient | Retried through the breaker: no key agent can be holding it up |
 | Key-agent socket missing or refusing (pre-spawn probe), `agent refused operation`, or a bare `Permission denied (publickey)` from an `agentDependent` master whose socket is missing or refusing after the exit | transient | `ssh` not run (probe) or not retried at once; network backoff capped at 5 minutes |
@@ -313,8 +314,8 @@ never called (MQ-082, gotcha 68).
 Always spawned by absolute path, with `argv[0]` set to that same path (gotcha 1). The login shell's
 `PATH` is for what `ssh` runs (`ProxyCommand` tools, `Match exec` scripts), never for choosing
 `ssh`. A Homebrew OpenSSH earlier in `PATH` is a different program, with different config keywords
-and without Apple's `UseKeychain` patch; picking it would make "works in the terminal" and "works
-from the agent" two different questions.
+and without Apple's `UseKeychain` patch, so it refuses the agent's own `-o UseKeychain=no`. Picking
+it would make "works in the terminal" and "works from the agent" two different questions.
 
 The cost, a config keyword Apple's build rejects, is caught at `add` ([locations](locations.md)).
 `sshdrive show` prints the binary and its version.
