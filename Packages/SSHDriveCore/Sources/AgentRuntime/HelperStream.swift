@@ -22,8 +22,11 @@ actor HelperStream {
     /// How long the exec channel itself may take to open, which is the sentinel arriving
     /// and nothing more.
     static let openSeconds: TimeInterval = 20
+    /// The wrapper the helper runs under: a heartbeat line every 15 s, and the helper
+    /// killed after 60 s without one.
+    static let heartbeat = RemoteScript.HeartbeatSettings.standard
     /// The agent's ping, which the heartbeat wrapper needs at least once a minute.
-    static let heartbeatSeconds: Double = 15
+    static let heartbeatSeconds = Double(heartbeat.intervalSeconds)
     /// How long a running stream may go without a single byte before it is declared
     /// dead. The helper writes a heartbeat of its own every 15 s whether or not anything
     /// changed, so a minute of nothing is four missed heartbeats: a helper that has hung,
@@ -47,6 +50,15 @@ actor HelperStream {
             self.recursive = recursive
             self.excluded = excluded
         }
+    }
+
+    /// How a running stream ended, for the detector to decide what it costs.
+    struct Death: Equatable, Sendable {
+        /// What ended it, with what the channel said on its way out.
+        var reason: String
+        /// The Mac slept long enough between two of the agent's heartbeats for the wrapper
+        /// on the server to have killed the helper (`ChangeDetectionLadder.HeartbeatGaps`).
+        var followsSleep: Bool
     }
 
     let locationID: String
@@ -74,6 +86,9 @@ actor HelperStream {
     /// byte: a heartbeat already in the pipe when the line was sent arrives after it, and
     /// would end the allowance before the walk had begun.
     private var rootsSentAt: Double?
+    /// The agent's heartbeats on both clocks, from the moment the channel opened: what
+    /// tells a helper the wrapper killed while the Mac slept from one that failed.
+    private var gaps: ChangeDetectionLadder.HeartbeatGaps?
     private(set) var state: State = .idle
     private(set) var roots = Roots()
     private(set) var lastEventAt: Double?
@@ -85,15 +100,14 @@ actor HelperStream {
 
     /// Called with every batch the decoder produced, on the detector's actor.
     private let onEvents: @Sendable ([HelperEvent]) async -> Void
-    /// Called once when the stream dies, with the reason. The ladder decides what that
-    /// costs the location.
-    private let onDeath: @Sendable (String) async -> Void
+    /// Called once when the stream dies. The ladder decides what that costs the location.
+    private let onDeath: @Sendable (Death) async -> Void
 
     init(
         locationID: String, helperPath: String, canonicalRoot: String, directory: String,
         clock: any AgentClock = SystemAgentClock(),
         onEvents: @escaping @Sendable ([HelperEvent]) async -> Void,
-        onDeath: @escaping @Sendable (String) async -> Void
+        onDeath: @escaping @Sendable (Death) async -> Void
     ) {
         self.clock = clock
         self.locationID = locationID
@@ -138,7 +152,7 @@ actor HelperStream {
             """
         return RemoteScript(
             sentinel: sentinel, arguments: arguments, body: body,
-            heartbeat: .standard, stdinRelay: relay)
+            heartbeat: heartbeat, stdinRelay: relay)
     }
 
     // MARK: Lifecycle
@@ -174,6 +188,9 @@ actor HelperStream {
                 "the helper stream was stopped while it was starting", permanent: false)
         }
         channel = opened
+        // The wrapper starts counting when the channel opens, so the first gap is
+        // measured from here.
+        gaps = ChangeDetectionLadder.HeartbeatGaps(openedAt: reading(), heartbeat: Self.heartbeat)
         startBeating()
 
         var decoder = HelperEventDecoder()
@@ -196,6 +213,7 @@ actor HelperStream {
                 why = "the helper did not start on the server"
                 break
             }
+            gaps?.heard(atUptime: clock.uptime())
             for event in decoder.append(chunk) where event.kind == .ready { ready = event }
         }
         guard let ready, generation == self.generation else {
@@ -300,9 +318,17 @@ actor HelperStream {
         guard let channel else { return }
         do {
             try await channel.sendHeartbeat()
+            // Only a ping that was written counts: one that failed never reached the
+            // wrapper, and the gap it would have ended is still open.
+            gaps?.heartbeatSent(at: reading())
         } catch {
             await die("the helper's channel closed: \(error)")
         }
+    }
+
+    /// Both of the clock's readings, now.
+    private func reading() -> ChangeDetectionLadder.ClockReading {
+        ChangeDetectionLadder.ClockReading(wall: clock.now(), uptime: clock.uptime())
     }
 
     private func readLoop(channel: any RemoteExecChannel, decoder: HelperEventDecoder) async {
@@ -324,6 +350,7 @@ actor HelperStream {
                 return
             }
             lastReceivedAt = clock.uptime()
+            gaps?.heard(atUptime: lastReceivedAt)
             let events = decoder.append(chunk)
             guard !events.isEmpty else { continue }
             lastEventAt = clock.now()
@@ -347,6 +374,9 @@ actor HelperStream {
         // Marked failed before anything here waits, so the reader, the pinger and the
         // watchdog can each reach this and only the first one reports a death.
         state = .failed(reason)
+        // Read at the moment the death is noticed, before the wait for the channel's exit
+        // status below.
+        let followsSleep = gaps?.deathFollowsSleep(at: reading()) ?? false
         let dying = channel
         channel = nil
         // What the channel had to say on its way out. Without it a helper that dies on a
@@ -374,7 +404,7 @@ actor HelperStream {
         state = .failed(full)
         Log.agent.error(
             "\(self.locationID, privacy: .public): the helper stream died: \(full, privacy: .public)")
-        await onDeath(full)
+        await onDeath(Death(reason: full, followsSleep: followsSleep))
     }
 
     /// The exec channel's exit status and the tail of its stderr, once it has been reaped.

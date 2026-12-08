@@ -542,12 +542,19 @@ struct Status: ParsableCommand {
                     // A transient one, or a permanent one a new connection or its 30
                     // minutes have lifted, is history, not a state: say so, or a location
                     // that has already climbed back reads as one that is still down a tier.
-                    let suffix: String
+                    // The agent counts a failure repeated in a row on one entry, whose `at`
+                    // is the last time; an entry with no `count` is a single failure.
+                    var details: [String] = []
                     switch downgrade["permanence"] as? String {
-                    case "transient": suffix = " (temporary)"
-                    case "lifted": suffix = " (no longer in force)"
-                    default: suffix = ""
+                    case "transient": details.append("temporary")
+                    case "lifted": details.append("no longer in force")
+                    default: break
                     }
+                    if let count = downgrade["count"] as? Int, count > 1 {
+                        let last = CapabilityRendering.age(downgrade["at"] as? Double ?? 0)
+                        details.append("\(count) times, last \(last)")
+                    }
+                    let suffix = details.isEmpty ? "" : " (\(details.joined(separator: ", ")))"
                     print("         note: dropped from \(downgrade["from"] as? String ?? "") to "
                         + "\(downgrade["to"] as? String ?? "") - "
                         + "\(downgrade["reason"] as? String ?? "")" + suffix)

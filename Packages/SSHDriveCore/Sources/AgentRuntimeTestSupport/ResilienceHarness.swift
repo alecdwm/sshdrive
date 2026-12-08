@@ -363,6 +363,16 @@ public final class ResilienceHarness: @unchecked Sendable {
         host.serverClockOffset -= seconds
     }
 
+    /// The Mac sleeps for `seconds` as macOS sleeps, with no power message to say so - the
+    /// way it goes in and out of a dark wake (MQ-084). Wall time runs on, and the server's
+    /// clock with it, while uptime stops: every timer on it waits for the wake, the agent's
+    /// heartbeats and its silence watchdog included. The server's timers are on the same
+    /// driven clock and wait too, so what the server did meanwhile is the scenario's to
+    /// say. Unlike `passTimeAsleep`, nothing comes due.
+    public func sleepUnannounced(for seconds: Double) {
+        clock.jumpWallClock(by: seconds)
+    }
+
     // MARK: What a scenario reads
 
     public func currentRuntime() async throws -> LocationRuntime {

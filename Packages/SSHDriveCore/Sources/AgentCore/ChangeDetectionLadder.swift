@@ -1,5 +1,6 @@
 import Config
 import Foundation
+import SSHProcess
 
 /// Which change-detection tier a location runs at, and why it is not higher
 /// (docs/design/change-detection.md, reported by `sshdrive status`).
@@ -87,10 +88,16 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
     }
 
     /// One runtime failure that cost the location a tier, kept for `sshdrive status`.
+    ///
+    /// The same failure met again straight after it - the same tiers, the same reason, the
+    /// same kind - is counted on this entry instead of being added beside it, so a helper
+    /// that keeps dying for one reason is one line with a count rather than the whole
+    /// history.
     public struct Downgrade: Sendable, Equatable {
         public var from: Tier
         public var to: Tier
         public var reason: String
+        /// When it happened, or for a repeated failure when it last happened.
         public var at: Double
         /// Whether it cost the tier for the connection or only for a backoff. `status` says
         /// so, because a transient downgrade the location has already climbed out of
@@ -100,15 +107,28 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
         /// minutes ran out. Nil while it is in force, and always nil for a transient one,
         /// whose end is its hold.
         public var liftedAt: Double?
+        /// How many times in a row it happened, and when the first of them was: 1 and `at`
+        /// for a failure met once.
+        public var count: Int
+        public var firstAt: Double
 
         public init(from: Tier, to: Tier, reason: String, at: Double,
-                    permanence: Permanence = .permanent, liftedAt: Double? = nil) {
+                    permanence: Permanence = .permanent, liftedAt: Double? = nil,
+                    count: Int = 1, firstAt: Double? = nil) {
             self.from = from
             self.to = to
             self.reason = reason
             self.at = at
             self.permanence = permanence
             self.liftedAt = liftedAt
+            self.count = count
+            self.firstAt = firstAt ?? at
+        }
+
+        /// Whether `next` is this failure again, to be counted here.
+        func isRepeated(by next: Downgrade) -> Bool {
+            from == next.from && to == next.to && reason == next.reason
+                && permanence == next.permanence
         }
     }
 
@@ -141,9 +161,9 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
     /// The next connection decides again at once; this bounds the verdict on one that
     /// never drops.
     public static let permanentRecheckSeconds: Double = 30 * 60
-    /// How many downgrades the history keeps for `status`. A location that sits through
-    /// an outage of hours records one transient downgrade per retry, and `status` prints
-    /// every entry it is given.
+    /// How many entries the history keeps for `status`, which prints every entry it is
+    /// given. A failure repeated in a row is one entry with a count; failures whose
+    /// reasons differ, if only in a line of stderr, are an entry each.
     public static let historyLimit = 20
 
     public private(set) var tier: Tier
@@ -272,10 +292,19 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
             return false
         }
         let from = tier
-        downgrades.append(
-            Downgrade(from: from, to: lower, reason: reason, at: now, permanence: permanence))
-        if downgrades.count > Self.historyLimit {
-            downgrades.removeFirst(downgrades.count - Self.historyLimit)
+        let downgrade = Downgrade(
+            from: from, to: lower, reason: reason, at: now, permanence: permanence)
+        if let last = downgrades.indices.last, downgrades[last].isRepeated(by: downgrade) {
+            // The entry takes the new time and, for a permanent failure that an earlier
+            // connection had lifted, is in force again.
+            downgrades[last].count += 1
+            downgrades[last].at = now
+            downgrades[last].liftedAt = nil
+        } else {
+            downgrades.append(downgrade)
+            if downgrades.count > Self.historyLimit {
+                downgrades.removeFirst(downgrades.count - Self.historyLimit)
+            }
         }
         switch permanence {
         case .permanent:
@@ -431,5 +460,112 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
     public var description: String {
         guard let note else { return tier.rawValue }
         return "\(tier.rawValue) (\(note))"
+    }
+}
+
+// MARK: A death the Mac's sleep explains
+
+extension ChangeDetectionLadder {
+
+    /// Both of the agent's clocks, read at one moment.
+    public struct ClockReading: Sendable, Equatable {
+        /// Wall-clock seconds, which run on while the Mac sleeps.
+        public var wall: Double
+        /// Monotonic seconds, which stop while it sleeps.
+        public var uptime: Double
+
+        public init(wall: Double, uptime: Double) {
+            self.wall = wall
+            self.uptime = uptime
+        }
+
+        /// How much further wall time ran than uptime since `earlier`: the time the Mac
+        /// slept in between. A wall clock stepped forward reads as a sleep too, and one
+        /// stepped back as less than none.
+        public func secondsAsleep(since earlier: ClockReading) -> Double {
+            (wall - earlier.wall) - (uptime - earlier.uptime)
+        }
+    }
+
+    /// Whether the Mac slept long enough, between two of the agent's heartbeats, for the
+    /// heartbeat wrapper on the server to have killed the child it runs.
+    ///
+    /// The agent writes a heartbeat every `intervalSeconds` of uptime, and uptime stops
+    /// while the Mac sleeps, so the server waits one interval plus whatever part of it the
+    /// Mac slept. The wrapper gives up after `timeoutSeconds`, which makes a sleep of
+    /// `timeoutSeconds - intervalSeconds` - 45 s at the standard settings - the shortest
+    /// it may not survive.
+    public static func sleepMayOutlastWrapper(
+        secondsAsleep: Double, heartbeat: RemoteScript.HeartbeatSettings = .standard
+    ) -> Bool {
+        secondsAsleep >= Double(heartbeat.timeoutSeconds - heartbeat.intervalSeconds)
+    }
+
+    /// What one helper stream's heartbeats say about the Mac's sleep: whether a death of
+    /// the stream may be the wrapper giving up on a Mac that slept, which is not a failure
+    /// of the tier (docs/design/change-detection.md). The sleep is read off the clocks
+    /// because a dark wake, and the sleep that ends it, deliver no power message (MQ-084).
+    ///
+    /// Gaps are measured between the agent's own heartbeats, because those are what the
+    /// wrapper counts, and not from the last byte the helper sent. What the helper wrote
+    /// before the wrapper killed it waits in the server's socket while the Mac sleeps and
+    /// arrives on wake just ahead of the channel's end, so a stream always hears from its
+    /// helper a moment before it learns of the death.
+    ///
+    /// A gap the wrapper may not have survived is kept past the heartbeat that ends it,
+    /// because that heartbeat can go out on wake before the death arrives. It is dropped
+    /// once the helper shows it outlived the gap, by sending bytes that arrive after it at
+    /// two moments at least one heartbeat interval apart: a helper killed while the Mac
+    /// slept can deliver only what it wrote before, and that arrives at once.
+    public struct HeartbeatGaps: Sendable, Equatable {
+        public let heartbeat: RemoteScript.HeartbeatSettings
+        /// The last heartbeat the agent wrote, or the channel opening before the first.
+        public private(set) var lastHeartbeat: ClockReading
+        /// When the heartbeat that ended a gap the wrapper may not have survived was
+        /// written, on uptime.
+        public private(set) var gapEndedAt: Double?
+        /// When the stream first heard from the helper after that gap, on uptime.
+        private var heardAfterGapAt: Double?
+
+        public init(
+            openedAt: ClockReading, heartbeat: RemoteScript.HeartbeatSettings = .standard
+        ) {
+            self.heartbeat = heartbeat
+            self.lastHeartbeat = openedAt
+        }
+
+        /// The agent wrote a heartbeat.
+        public mutating func heartbeatSent(at reading: ClockReading) {
+            if ChangeDetectionLadder.sleepMayOutlastWrapper(
+                secondsAsleep: reading.secondsAsleep(since: lastHeartbeat), heartbeat: heartbeat)
+            {
+                gapEndedAt = reading.uptime
+                heardAfterGapAt = nil
+            }
+            lastHeartbeat = reading
+        }
+
+        /// Bytes arrived from the helper.
+        public mutating func heard(atUptime uptime: Double) {
+            guard gapEndedAt != nil else { return }
+            guard let first = heardAfterGapAt else {
+                heardAfterGapAt = uptime
+                return
+            }
+            if uptime - first >= Double(heartbeat.intervalSeconds) {
+                gapEndedAt = nil
+                heardAfterGapAt = nil
+            }
+        }
+
+        /// Whether a death of the stream at `reading` may be the Mac's sleep: the time since
+        /// the last heartbeat holds a sleep the wrapper may not have survived, or an earlier
+        /// gap does and the helper has not shown it outlived it.
+        public func deathFollowsSleep(at reading: ClockReading) -> Bool {
+            gapEndedAt != nil
+                || ChangeDetectionLadder.sleepMayOutlastWrapper(
+                    secondsAsleep: reading.secondsAsleep(since: lastHeartbeat),
+                    heartbeat: heartbeat)
+        }
     }
 }

@@ -23,6 +23,7 @@ on the first that starts successfully. For the helper that means its `ready` lin
 | A tier fails with a **permanent** reason | The location drops one tier for the rest of the connection, and for at most 30 minutes on a connection that stays up |
 | A tier fails with any other reason | The location drops one tier for a backoff of 2 s doubling to 60 s, then climbs back |
 | A sweep fails for any reason but no shell | That cycle falls back to a poll; the tier is unchanged and the next cycle sweeps again |
+| The helper's stream ends because the Mac slept through the wrapper's allowance | Not a failure: no hold and no note. The helper starts again at once, or with the reconnect if the connection went too, and a full sweep covers the gap ([When the Mac sleeps](#when-the-mac-sleeps)) |
 | A connection comes up | Every hold, permanent or transient, and the backoff are cleared outright; the new connection's probe and deployment decide again |
 
 Permanent means a typed fact about the server, and nothing else:
@@ -38,7 +39,8 @@ this time, a timeout, a stream that died, went silent or never said `ready`, an 
 any error nobody anticipated. In particular the death of the helper's stream: it dies with
 **every** connection (`SQ-077`), so reading it as a verdict about the server would leave a
 location at the sweep tier after any network blink. A failure met on a connection that is no
-longer the location's says nothing at all and is not recorded.
+longer the location's says nothing at all and is not recorded, and neither is a stream the Mac's
+sleep explains ([When the Mac sleeps](#when-the-mac-sleeps)).
 
 A permanent verdict is a verdict about one connection. The next connection decides again, and a
 connection that stays up for hours decides again every 30 minutes, because a server can be fixed
@@ -82,8 +84,14 @@ back.
 `sshdrive status` shows the tier, why a location is below the top, whether the downgrade is
 permanent or transient, for a transient one when the higher tier is tried next, and for a
 permanent one when the 30 minutes are up (`permanentRecheckInSeconds`). A permanent downgrade
-that has been lifted is listed as `lifted`, like a transient one already climbed out of. The
-history keeps the 20 most recent downgrades.
+that has been lifted is listed as `lifted`, like a transient one already climbed out of.
+
+The history keeps 20 entries. A downgrade that repeats the one before it - the same tiers, the
+same reason, the same verdict - is counted on that entry rather than added: `count` says how many
+times it happened, `at` when it last did and `firstAt` when it first did. A helper that fails the
+same way on every climb back for an hour is one entry, not twenty that push out everything older.
+A permanent entry that a connection had lifted is in force again when it repeats, and a repeat
+doubles the transient backoff exactly as a new entry would.
 
 ### What every tier produces
 
@@ -316,6 +324,40 @@ pid; where it did not, our pid leads no group and the kill is a harmless `ESRCH`
 signalled by pid on both passes, so the helper does not survive on either kind of server, and the
 reader is signalled by pid too, so the channel closes on either.
 
+### When the Mac sleeps
+
+Nothing runs on the Mac while it sleeps, so a sleep is a gap in the heartbeats as long as the
+sleep. At the will-sleep message the agent drops every master ([ssh](ssh.md#dead-connections)),
+and the wrapper ends with its stdin. A dark wake delivers no power message, and neither does the
+sleep that follows it (`MQ-084`): a connection brought up in a dark wake is still held when the Mac
+sleeps again, and a sleep of a minute or more ends the helper on it. The wrapper kills the helper
+and exits 0, which closes the channel. The connection itself can outlive that: with
+`ClientAliveInterval` unset the server drops it only when TCP gives up.
+
+A helper killed that way is not a failure of the tier. A stream that dies is put down to the
+sleep when, between two heartbeats the agent wrote, or between the last of them and the moment the
+death is noticed, wall time ran at least **45 s** further than uptime, which stops while the Mac
+sleeps. 45 s is the wrapper's 60 s allowance less one 15 s heartbeat interval: the shortest sleep
+that can have used up the allowance. The allowance and the interval come from
+`RemoteScript.HeartbeatSettings`, which the wrapper is written from and the agent's heartbeats are
+timed by (`ChangeDetectionLadder.sleepMayOutlastWrapper`).
+
+The gap is measured between the agent's own heartbeats because they are what the wrapper counts.
+The helper's bytes are no measure of it: what the helper wrote before it was killed waits in the
+server's and the network's buffers and arrives in a burst on wake, just ahead of the end of the
+stream. A heartbeat written after the wake can go out before that end arrives too, so a gap that
+qualified is remembered until the stream proves it is alive: bytes read after the gap at two
+moments at least one heartbeat interval apart. A live helper writes its own heartbeat every 15 s
+and passes within 30 s; a dead one never does (`ChangeDetectionLadder.HeartbeatGaps`).
+
+A death the sleep explains costs no downgrade, no hold and no `status` note. The agent logs that
+the helper stopped while the Mac slept, and a full sweep covers what the stream missed. With the
+connection still up a cycle runs at once: it starts the helper again on that connection, then
+sweeps. With the connection gone as well - the channel exits 255 with its master - the reconnect
+starts the helper, as it does for every stream that ends with its connection
+([Reconnect](#reconnect)). Any other death of the stream with the connection up is a transient
+failure of the tier, held for the ladder's backoff.
+
 ## Tier 2: remote helper
 
 `sshdrive-helper` is a single static Rust binary built from this repo, embedded in
@@ -381,7 +423,8 @@ Over the existing connection:
     - **The silence watchdog.** The helper writes a heartbeat every 15 s whether or not anything
       changed, so a running stream that has delivered nothing at all for **60 s** on the agent's
       monotonic clock is dead: a helper that hung, or a channel that stalled under a connection
-      whose other channels still work. It is torn down and counted as a transient failure.
+      whose other channels still work. It is torn down and counted as a transient failure,
+      unless the Mac's sleep explains it ([When the Mac sleeps](#when-the-mac-sleeps)).
     - **A new root set is a walk.** The helper applies a root set by walking every root again,
       synchronously. It writes a heartbeat at least every 15 s while it walks, but a helper built
       before it did says nothing until the walk ends, so for **120 s** after a root set is sent -

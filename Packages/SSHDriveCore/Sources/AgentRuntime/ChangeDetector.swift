@@ -548,7 +548,7 @@ public actor ChangeDetector {
             locationID: locationID, helperPath: deployment.path, canonicalRoot: root,
             directory: deployment.directory, clock: environment.clock,
             onEvents: { [weak self] events in await self?.handleHelperEvents(events) },
-            onDeath: { [weak self] reason in await self?.helperDied(reason, serial: serial) })
+            onDeath: { [weak self] death in await self?.helperDied(death, serial: serial) })
         startingStream = stream
         do {
             guard let master = connection.execMaster else {
@@ -733,11 +733,17 @@ public actor ChangeDetector {
     }
 
     /// The stream ended. A connection that simply went is not a tier failure - the breaker
-    /// brings it back and the reconnect starts a new stream - but a helper that died with
-    /// the connection up is a transient one, held for the ladder's backoff.
-    private func helperDied(_ reason: String, serial: Int) async {
+    /// brings it back and the reconnect starts a new stream - and neither is a helper the
+    /// Mac's sleep explains. A helper that died with the connection up and no sleep to
+    /// explain it is a transient one, held for the ladder's backoff.
+    private func helperDied(_ death: HelperStream.Death, serial: Int) async {
         guard serial == helperSerial, helper != nil else { return }
         helper = nil
+        if death.followsSleep {
+            await helperStoppedWhileAsleep()
+            return
+        }
+        let reason = death.reason
         helperNote = reason
         let connected = await runtime.isConnected()
         guard connected else {
@@ -771,6 +777,34 @@ public actor ChangeDetector {
                 "\(self.locationID, privacy: .public): dropping to \(self.ladder.tier.rawValue, privacy: .public) for \(Int(self.ladder.retryBackoffSeconds), privacy: .public) s (\(reason, privacy: .public))"
             )
         }
+    }
+
+    /// A stream the Mac's sleep explains: it slept through enough of the agent's
+    /// heartbeats for the wrapper on the server to give up on the helper
+    /// (`ChangeDetectionLadder.HeartbeatGaps`). Dark wakes and maintenance sleeps deliver
+    /// no power message, so a connection brought up in one is still held when the Mac
+    /// sleeps again, and the helper on it is killed on the server meanwhile. That says
+    /// nothing about the server or the tier, so it costs no downgrade, no hold and no
+    /// note. What the stream missed while it was down is still owed: the full sweep.
+    private func helperStoppedWhileAsleep() async {
+        requestFullSweep(reason: "the helper stopped while the Mac slept")
+        guard await runtime.isConnected() else {
+            // The connection went too, and `connectionCameUp` starts the next stream. A
+            // gate still holding the dead master learns of it from the next call through
+            // the transport, which is the cycle asked for here, as for any stream that
+            // ended with its connection.
+            if await runtime.liveConnection() != nil { requestCycleNow() }
+            Log.agent.notice(
+                "\(self.locationID, privacy: .public): the helper stopped while the Mac slept; it restarts on the reconnect"
+            )
+            return
+        }
+        // At once, on the connection that is up: the cycle starts a new stream and then
+        // runs the sweep.
+        requestCycleNow()
+        Log.agent.notice(
+            "\(self.locationID, privacy: .public): the helper stopped while the Mac slept; restarting it"
+        )
     }
 
     /// The permanent list, applied to whatever the deployment, the stream or the sweep
@@ -934,13 +968,20 @@ public actor ChangeDetector {
             // A permanent downgrade that a connection or its 30 minutes have lifted is
             // history, like a transient one, and says so: `lifted` rather than
             // `permanent`, so nothing reads it as a verdict still in force.
+            //
+            // A failure repeated in a row is one entry: `count` times, the last at `at`
+            // and the first at `firstAt`. The keys are only added to, and `at` keeps its
+            // meaning, so a CLI from before the count still reads the entry, as one
+            // failure at its last time.
             out["downgrades"] = ladder.downgrades.map {
                 var entry: [String: Any] = [
                     "from": $0.from.rawValue, "to": $0.to.rawValue, "reason": $0.reason,
                     "at": $0.at,
                     "permanence": $0.liftedAt == nil ? $0.permanence.rawValue : "lifted",
+                    "count": $0.count,
                 ]
                 if let lifted = $0.liftedAt { entry["liftedAt"] = lifted }
+                if $0.count > 1 { entry["firstAt"] = $0.firstAt }
                 return entry
             }
         }

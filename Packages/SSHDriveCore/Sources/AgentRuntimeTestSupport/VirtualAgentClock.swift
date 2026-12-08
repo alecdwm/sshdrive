@@ -115,7 +115,8 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     }
 
     /// Moves the wall clock alone, as an NTP correction or a time-zone-agnostic jump after
-    /// a wake does. The monotonic clock and every parked sleeper are untouched.
+    /// a wake does - and as a sleep does, since macOS's uptime stops while the Mac sleeps.
+    /// The monotonic clock and every parked sleeper are untouched.
     public func jumpWallClock(by seconds: Double) {
         lock.lock(); wall += seconds; _activity += 1; lock.unlock()
     }
