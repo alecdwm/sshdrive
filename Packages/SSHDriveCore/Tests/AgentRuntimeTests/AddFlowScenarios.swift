@@ -868,7 +868,7 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q10 .. Q14: `sshdrive auth`
+// MARK: - Q10 .. Q15: `sshdrive auth`
 
 extension AgentScenarios.AddFlowScenarios {
 
@@ -1417,6 +1417,105 @@ extension AgentScenarios.AddFlowScenarios {
             "Q14: its own `auth` asks for the refused password")
         await bed.harness.settle { await gate.isConnected }
         #expect(await gate.isConnected, "Q14: and reconnects it")
+    }
+
+    /// **Q15** (`SQ-049`) - `auth` accepts a new host key once a changed one is removed,
+    /// and `status` prints the commands.
+    ///
+    /// The agent's masters run `StrictHostKeyChecking=yes`, so a changed key and one
+    /// `known_hosts` does not hold both stop the location, and the slow retry only checks
+    /// the same file again. `auth`'s collect connection runs under `ask`. A changed key
+    /// raises no question there either, so `auth` fails, stores nothing and leaves the
+    /// location stopped, naming the entry to remove under the name `ssh` gave it. Once the
+    /// entry is gone the key is unknown: `auth` relays the fingerprint question, and a yes
+    /// reconnects the location at once (docs/design/secrets.md).
+    @Test func q15AuthAcceptsANewHostKeyOnceTheChangedOneIsRemoved() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "nas")
+        let location = try #require(try await bed.locations.first)
+        let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+
+        // The server's key changes, and the location's own master meets it.
+        try bed.stub.setHostKey(.changed)
+        let changed = try await Self.refusedMaster(bed, location)
+        #expect(changed.classification == .hostKeyFailed)
+        bed.harness.launcher.fail(
+            classification: .hostKeyFailed, stderr: Self.stderr(of: changed))
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle {
+            await gate.stateSentence().hasPrefix("stopped: hostKeyFailed")
+        }
+        var row = try await Self.statusRow(bed, "nas")
+        #expect(
+            row["hostKeyAdvice"] as? [String]
+                == ["ssh-keygen -R '[nas]:2201'", "sshdrive auth nas"],
+            "Q15: the entry as `known_hosts` holds it, quoted for the shell, then `auth`")
+        #expect(
+            row["hostKeyProblem"] as? String
+                == "the server's host key changed. If the server really has a new key, run:")
+
+        // `auth` before the entry is removed: no question, nothing stored, still stopped.
+        let attempts = bed.harness.launcher.attempts
+        let early = ScriptedTerminal()
+        var message = ""
+        do {
+            _ = try await bed.harness.control("auth", ["name": "nas"], relay: early)
+            Issue.record("Q15: `auth` cannot accept a changed key")
+        } catch {
+            message = error.localizedDescription
+        }
+        #expect(message.contains("run `ssh-keygen -R '[nas]:2201'`"), "Q15: \(message)")
+        #expect(early.prompts.isEmpty, "SQ-049: a changed key raises no question")
+        #expect(bed.harness.launcher.attempts == attempts, "Q15: the location stays stopped")
+
+        // `ssh-keygen -R`: `known_hosts` holds no key for the server now, and the slow
+        // retry is refused for that too.
+        try bed.stub.setHostKey(.unknown)
+        let unknown = try await Self.refusedMaster(bed, location)
+        #expect(unknown.classification == .hostKeyFailed)
+        bed.harness.launcher.fail(
+            classification: .hostKeyFailed, stderr: Self.stderr(of: unknown))
+        await bed.harness.clock.advanceAndSettle(6 * 60 + 1)
+        await bed.harness.settle {
+            guard bed.harness.launcher.attempts > attempts else { return false }
+            let sentence = await gate.lastFailureSentence() ?? ""
+            return sentence.contains("Host key verification failed")
+                && !sentence.contains("CHANGED")
+        }
+        row = try await Self.statusRow(bed, "nas")
+        #expect(
+            row["hostKeyAdvice"] as? [String] == ["sshdrive auth nas"],
+            "Q15: nothing is left to remove")
+
+        // `auth` relays the question, and a yes reconnects the location at once. The
+        // password comes from the keychain, as it did for the master.
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([.init(match: "continue connecting", answer: "yes")])
+        let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
+        #expect(terminal.prompts.map(\.kind) == ["hostkey"], "Q15: the question alone")
+        #expect(terminal.unscripted.isEmpty)
+        #expect(report["reconnecting"] as? Bool == true)
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q15: connected at once")
+        row = try await Self.statusRow(bed, "nas")
+        #expect(row["hostKeyAdvice"] == nil)
+        #expect(row["lastError"] as? String == "none")
+    }
+
+    /// The stderr a failed master carried out.
+    static func stderr(of error: SSHProcessError) -> String {
+        if case let .connectionFailed(_, stderr, _, _) = error { return stderr }
+        return ""
+    }
+
+    /// `status`'s row for one location.
+    static func statusRow(_ bed: Bed, _ name: String) async throws -> [String: Any] {
+        let rows = try await bed.harness.control("status", ["name": name])
+        return (rows["locations"] as? [[String: Any]])?.first ?? [:]
     }
 
     /// The location's own master, run once against the stub with the agent's broker, as

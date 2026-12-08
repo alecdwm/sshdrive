@@ -179,8 +179,9 @@ number.
       `sshdrive debug breaker <name> --connect`.
 
     Every retry is a fresh `ssh` that checks `known_hosts` as it always does, so a changed host
-    key is never accepted, only asked about again. `status` says the location is stopped, why,
-    and when the next attempt is.
+    key is never accepted, only checked again; a new key is the user's to accept, with
+    `sshdrive auth <name>` ([secrets](secrets.md#host-keys)). `status` says the location is
+    stopped, why, and when the next attempt is.
 
     A stop caused by the authentication deadline ([secrets](secrets.md)) gets none of this. An
     unattended attempt there can make a security key blink or a phone prompt fire with nobody to

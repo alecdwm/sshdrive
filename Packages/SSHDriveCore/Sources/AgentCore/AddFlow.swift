@@ -29,7 +29,8 @@ import SSHProcess
 ///    A location that passes only here is `agentDependent`.
 ///
 /// And the three things that stop it dead, before any of that matters: a key that asked
-/// for a touch, a host key the user declined, and a prompt that needs a human every time.
+/// for a touch, a host key the user declined or `ssh` refused, and a prompt that needs a
+/// human every time.
 public enum AddFlow {
 
     /// One collect connection the agent is being asked to make.
@@ -109,6 +110,11 @@ public enum AddFlow {
         /// The user answered the fingerprint question with anything but yes
         /// (docs/design/secrets.md).
         case hostKeyDeclined
+        /// The server's key differs from the one `known_hosts` holds, which `ssh` refuses
+        /// without a question (`SQ-049`). Carries the name `known_hosts` holds it under,
+        /// read from `ssh`'s own sentence (`HostKeyAdvice.changedKeyName`), when that was
+        /// there.
+        case hostKeyChanged(knownHostsName: String?)
         case authenticationFailed(String)
         case transport(String)
 
@@ -127,8 +133,15 @@ public enum AddFlow {
                 if let identityHint { text += "\n\(identityHint)" }
                 return text
             case .hostKeyDeclined:
-                return "The server's host key was not accepted, so nothing was added. "
+                return "The server's host key was not accepted, so nothing was stored. "
                     + "Nothing was written to ~/.ssh/known_hosts."
+            case let .hostKeyChanged(name):
+                let remove = name.map { "`ssh-keygen -R \(UnstoredSecretAdvice.argument($0))`" }
+                    ?? "`ssh-keygen -R` with the server's name"
+                return "The server's host key does not match the one in ~/.ssh/known_hosts, "
+                    + "and ssh refuses a changed key without asking, so nothing was stored. "
+                    + "If the server really has a new key, run \(remove), then this command "
+                    + "again to check the new key's fingerprint and accept it."
             case .authenticationFailed(let stderr):
                 return "Could not authenticate."
                     + (stderr.isEmpty ? "" : "\nssh said: \(stderr)")
@@ -277,7 +290,7 @@ public enum AddFlow {
                 prompt: "a key asked for a user-presence touch",
                 keys: result.touchRequiredKeys)
         }
-        if result.hostKeyDeclined { return .hostKeyDeclined }
+        if result.hostKeyDeclined { return hostKeyFailure(result) }
         if let reason = result.refusalReason, reason.contains("needs a human") {
             return .needsAHumanEveryTime(
                 prompt: result.unansweredPrompts.first ?? reason, keys: [])
@@ -285,9 +298,16 @@ public enum AddFlow {
         return nil
     }
 
+    /// A changed key is told from a declined question by `ssh`'s banner, since it raises
+    /// no question at all (`SQ-049`).
+    static func hostKeyFailure(_ result: AttemptResult) -> Failure {
+        guard HostKeyAdvice.isChangedKey(result.stderr) else { return .hostKeyDeclined }
+        return .hostKeyChanged(knownHostsName: HostKeyAdvice.changedKeyName(in: result.stderr))
+    }
+
     static func failure(from result: AttemptResult) -> Failure {
         switch result.classification {
-        case .hostKeyFailed: return .hostKeyDeclined
+        case .hostKeyFailed: return hostKeyFailure(result)
         case .authenticationFailed: return .authenticationFailed(result.stderr)
         default: return .transport(
             result.stderr.isEmpty
