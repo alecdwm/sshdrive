@@ -111,9 +111,12 @@ public enum LoginShellSnapshotReader {
                 // stdin from /dev/null stops an rc file that reads input or execs tmux
                 // from hanging until the timeout.
                 stdinFromDevNull: true,
-                // Its own group, so the kill below reaches the background children an rc
-                // file left behind without reaching the agent.
-                newProcessGroup: true
+                // A session of its own. That is a group of its own, so the kill below
+                // reaches the background children an rc file left behind without
+                // reaching the agent, and no controlling terminal, as under launchd: an
+                // interactive shell in a group of its own on a terminal stops on SIGTTOU
+                // when it reaches for the terminal.
+                newSession: true
             )
         } catch {
             snapshot.diagnostic = "could not run \(shellPath): \(error)"

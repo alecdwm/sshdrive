@@ -411,6 +411,7 @@ from the NUL-separated records between the two sentinels.
 | Closing sentinel | EOF is not a reliable end: an rc file that leaves a background child holding stdout (a version-manager update check, a `(… &)` fetch) keeps the pipe open. The agent stops at the closing sentinel and kills the shell's process group; only a snapshot with no closing sentinel by the timeout has failed |
 | Absolute paths, `;`, quoted arguments with no variables | The only syntax every shell parses the same way |
 | stdin from `/dev/null` | An rc file that reads input or `exec`s tmux would otherwise hang until the timeout |
+| A session of its own (`POSIX_SPAWN_SETSID`) | A group of its own for the kill, and no controlling terminal, as under launchd. An interactive shell in a group of its own on a terminal calls `tcsetpgrp` to take it, and the `SIGTTOU` that raises stops the shell until the timeout: an agent, or a `swift test`, started from a terminal would otherwise never get a snapshot |
 
 csh and tcsh accept `-l` only as the sole flag, so for them the snapshot runs the same commands
 under `<shell> -ic`: interactive but not login, which reads `.cshrc`/`.tcshrc` and misses a `PATH`
