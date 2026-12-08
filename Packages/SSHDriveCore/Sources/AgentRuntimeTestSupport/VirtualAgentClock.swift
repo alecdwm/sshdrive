@@ -36,9 +36,7 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     }
     private var waiters: [Waiter] = []
     private var nextID = 0
-    /// Every sleep on uptime asked for, in order, for a test that wants to assert the
-    /// schedule rather than live through it.
-    public private(set) var requestedSleeps: [Double] = []
+    private var _requestedSleeps: [Double] = []
     private var auto: Bool
     private var _activity = 0
 
@@ -74,7 +72,7 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
         lock.lock()
-        requestedSleeps.append(seconds)
+        _requestedSleeps.append(seconds)
         _activity += 1
         let deadline = monotonic + seconds
         let automatic = auto
@@ -192,11 +190,27 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
         return _activity
     }
 
+    /// Every sleep on uptime asked for, in order, for a test that wants to assert the
+    /// schedule rather than live through it.
+    public var requestedSleeps: [Double] {
+        lock.lock(); defer { lock.unlock() }
+        return _requestedSleeps
+    }
+
     /// How many sleepers are parked. A scenario asserts on this when what it is checking
     /// is that something *is* waiting rather than that it finished.
     public var sleeperCount: Int {
         lock.lock(); defer { lock.unlock() }
         return waiters.count
+    }
+
+    /// How many sleepers on uptime are parked until exactly `deadline`, for a scenario
+    /// that has to know one particular timer is armed before it moves the clock past it.
+    /// A cancelled sleep leaves the waiters, so a timer whose work finished first is not
+    /// counted.
+    public func sleeperCount(until deadline: Double) -> Int {
+        lock.lock(); defer { lock.unlock() }
+        return waiters.filter { !$0.countsSleep && $0.deadline == deadline }.count
     }
 
     /// The earliest parked sleeper's deadline, on the monotonic clock (`uptime()`), or nil
