@@ -307,8 +307,12 @@ extension AgentScenarios.ResilienceScenarios {
             triggers.note(harness)
             try await harness.run(for: seconds)
             host.failHostKey(false)
+            // Home again with the user at the Mac: a path change behind the locked screen
+            // leaves the early attempt to an unlock this step does not make.
+            harness.base.presence.setPresent()
             try await harness.setNetworkPath(false)
             try await harness.setNetworkPath(true)
+            harness.base.presence.set(idleSeconds: 3600, screenLocked: true)
             triggers.note(harness)
         case let .rootHidden(seconds, sever):
             host.hideRoot()

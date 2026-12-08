@@ -366,7 +366,8 @@ The rules around it:
   dead or locked agent from a key the server refused, since all of them end in exactly that line
   ([SSH process management](ssh.md)). Then it is retried on the key-agent backoff. With the socket
   answering it is a refused key, on the slow retry of [offline behaviour](offline.md) rule 6, and
-  the screen unlock - which is usually when a locked agent is unlocked too - is its early attempt.
+  the screen unlock - which is usually when a locked agent is unlocked too - is its early attempt:
+  a wake or a path change behind the locked screen leaves that attempt to the unlock.
 
 Measured against a forced deadline stop (2026-09-04): the unlock trigger re-arms exactly one
 attempt, a request with input idle at 45 s re-arms nothing, a request with input idle at 2 s re-arms

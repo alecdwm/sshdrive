@@ -25,7 +25,8 @@ public enum SSHExitClassification: String, Sendable, Equatable {
     /// The server refused every key, and no password or keyboard-interactive answer was
     /// sent (that is `passwordRefused`). The fast backoff stops and a slow retry takes its
     /// place: 5 minutes, doubling to 30, plus at most one early attempt per interval on
-    /// wake, a network path change or a screen unlock. A home directory that is not
+    /// wake, a network path change or a screen unlock. A wake or a path change behind a
+    /// locked screen leaves that attempt to the unlock. A home directory that is not
     /// mounted yet refuses every key in it, and the mount must come up once it is
     /// (docs/design/offline.md).
     case authenticationFailed
