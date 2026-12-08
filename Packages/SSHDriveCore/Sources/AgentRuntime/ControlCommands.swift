@@ -540,7 +540,7 @@ public enum ControlCommands {
                 await gate.fileProviderRequestArrived()
                 return try json(["rearm": "request", "breaker": await gate.report()])
             }
-            // `sshdrive debug rearm --unlock` drives the same path a real unlock does,
+            // `sshdrive debug rearm <name>` drives the same path a real unlock does,
             // because a headless VM cannot lock or unlock a screen.
             await manager.screenUnlocked()
             let gate = await AgentCommandContext.manager.gate(locationID: location.id)
