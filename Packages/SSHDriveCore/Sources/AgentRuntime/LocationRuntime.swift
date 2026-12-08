@@ -1458,6 +1458,8 @@ public actor LocationRuntime {
         public var probe: (probe: ServerProbe.Result, extensions: SFTPServerExtensions)?
         public var freeSpace = ServerFreeSpace.unknownSentence
         public var channelBudget: ChannelBudget = .unrestricted
+        /// The paths the last cycle found awaiting an upload (`pendingPaths`).
+        public var pendingPaths: Set<Data> = []
 
         public init() {}
     }
@@ -1479,6 +1481,7 @@ public actor LocationRuntime {
         facts.hiddenReasons = hiddenReasons
         facts.lastWatchCycle = lastWatchCycle
         facts.keptEvictedOutside = keptEvictedOutside
+        facts.pendingPaths = pendingPaths
         return facts
     }
 

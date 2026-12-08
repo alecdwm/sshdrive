@@ -606,8 +606,12 @@ The directory is re-listed after **5 minutes** and again after **30**:
 A directory rename rewrites `held.dir` as well as `held.path` ([item index](item-index.md)), or
 the re-checks re-list a name that no longer exists and the holds never resolve.
 
-`sshdrive status` shows "14 deletions held in Photos, re-check at 14:32";
-`sshdrive accept-deletions <name> [path]` applies them now.
+`sshdrive status` shows "14 deletion(s) held in Photos, re-check at 14:32";
+`sshdrive accept-deletions <name> [path]` applies them now. The time is the earliest re-check
+booked for that directory's rows. A booked re-check runs in the first cycle at or after its time,
+so once the time has passed the line says `re-check at the next cycle`: no cycle has run since,
+or the re-list could not read the directory. Deletions held for a pending upload (below) are a
+line of their own, `waiting for an upload to finish`, with no time.
 
 ### Opening a held item
 
@@ -644,6 +648,11 @@ holds no deletion. A download has no edit to strand, and a hold for it would nev
 directory deleted on the server leaves its eager download pending, the extension's listing of
 the path fails for as long as the row is there, and the row is there because the deletion is
 held. An item that leaves either flag unanswered holds.
+
+Every re-check holds a pending item's deletion again. After the second its row keeps the time
+that re-check was booked for, which is now past, so every cycle re-lists the directory, and the
+first one after the upload is done applies the deletion or finds the item back. The pending set
+is the one the last cycle read from the system.
 
 The download can still keep the deleted directory in the mount after the deletion is applied.
 The system removes a directory deleted through the working set only once the listing pending

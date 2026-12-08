@@ -690,6 +690,7 @@ fault they apply.
 | N9 | `status` reads the index through its own reader |
 | N10 | A stuck location costs its own row, not the report |
 | N11 | A rebuild in progress, and an index that is not there yet |
+| N12 | `status` says what releases a held deletion |
 
 ### P - packaging and lifecycle
 

@@ -220,4 +220,50 @@ final class MassDeletionGuardTests: XCTestCase {
         let expanded = MassDeletionGuard.withAncestors([full])
         XCTAssertTrue(expanded.contains(directory))
     }
+
+    // MARK: What `status` says
+
+    /// One line per directory and per what releases its deletions: a re-check at the
+    /// earliest time booked there, the next cycle once any of those times has passed, and
+    /// the deletions an upload is holding on a line of their own, with no time, because
+    /// every re-check holds them again.
+    func testStatusLinesSayWhatReleasesEachGroup() {
+        func entry(_ held: String, in directory: String, at time: Double)
+            -> MassDeletionGuard.HeldEntry
+        {
+            MassDeletionGuard.HeldEntry(
+                path: path(held), directory: path(directory), recheckAt: time)
+        }
+        let lines = MassDeletionGuard.statusLines(
+            [
+                entry("Photos/a.jpg", in: "Photos", at: 1_600),
+                entry("Photos/b.jpg", in: "Photos", at: 1_300),
+                entry("Photos/raw", in: "Photos", at: 1_300),
+                entry("Music/x.mp3", in: "Music", at: 1_300),
+                entry("Music/y.mp3", in: "Music", at: 900),
+                entry("Work", in: "", at: 2_800),
+            ],
+            pending: [path("Photos/raw/edit.dng"), path("Work/note.txt")],
+            now: 1_000)
+        XCTAssertEqual(
+            lines,
+            [
+                MassDeletionGuard.StatusLine(directory: Data(), count: 1, next: .upload),
+                MassDeletionGuard.StatusLine(directory: path("Music"), count: 2, next: .nextCycle),
+                MassDeletionGuard.StatusLine(
+                    directory: path("Photos"), count: 2, next: .recheck(at: 1_300)),
+                MassDeletionGuard.StatusLine(directory: path("Photos"), count: 1, next: .upload),
+            ])
+
+        // A re-check booked for this very second is run by the next cycle.
+        XCTAssertEqual(
+            MassDeletionGuard.nextStep(recheckAt: 1_000, awaitingUpload: false, now: 1_000),
+            .nextCycle)
+        XCTAssertEqual(
+            MassDeletionGuard.nextStep(recheckAt: 1_001, awaitingUpload: false, now: 1_000),
+            .recheck(at: 1_001))
+        XCTAssertEqual(
+            MassDeletionGuard.nextStep(recheckAt: 1_001, awaitingUpload: true, now: 1_000),
+            .upload)
+    }
 }

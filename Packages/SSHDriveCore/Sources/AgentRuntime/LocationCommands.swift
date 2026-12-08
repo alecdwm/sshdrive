@@ -1067,9 +1067,11 @@ public enum LocationCommands {
 
         // Everything the index can answer, from the read-only reader.
         let index = await runtime.statusIndex.report(
-            hiddenReasons: facts.hiddenReasons, materialized: materialized)
+            hiddenReasons: facts.hiddenReasons, materialized: materialized,
+            pending: facts.pendingPaths, now: manager.environment.clock.now())
         row.fields["notShown"] = index.notShown
         row.fields["heldDeletions"] = index.held
+        row.fields["heldLines"] = index.heldLines
         if let unavailable = index.unavailable {
             // An index rebuild, or a location that has never started. The row says so
             // rather than printing zeroes that read as facts about the server.
