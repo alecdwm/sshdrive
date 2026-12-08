@@ -365,11 +365,16 @@ and exits 0, which closes the channel. The connection itself can outlive that: w
 
 A helper killed that way is not a failure of the tier. A stream that dies is put down to the
 sleep when, between two heartbeats the agent wrote, or between the last of them and the moment the
-death is noticed, wall time ran at least **45 s** further than uptime, which stops while the Mac
-sleeps. 45 s is the wrapper's 60 s allowance less one 15 s heartbeat interval: the shortest sleep
-that can have used up the allowance. The allowance and the interval come from
-`RemoteScript.HeartbeatSettings`, which the wrapper is written from and the agent's heartbeats are
-timed by (`ChangeDetectionLadder.sleepMayOutlastWrapper`).
+death is noticed, the clock that counts sleep ran at least **45 s** further than uptime, which
+stops while the Mac sleeps. The pair is `CLOCK_MONOTONIC_RAW` and `CLOCK_UPTIME_RAW` on macOS, and
+`CLOCK_BOOTTIME` and `CLOCK_MONOTONIC` on Linux: each pair is one clock read with and without the
+time asleep, so the two move together while the Mac is awake and their difference grows only while
+it sleeps (`ChangeDetectionLadder.ClockReading`). The wall clock is no measure of a sleep. NTP and
+the user step it at will, and a step forward of a minute would read as a minute asleep. 45 s is
+the wrapper's 60 s allowance less one 15 s heartbeat interval: the shortest sleep that can have
+used up the allowance. The allowance and the interval come from `RemoteScript.HeartbeatSettings`,
+which the wrapper is written from and the agent's heartbeats are timed by
+(`ChangeDetectionLadder.sleepMayOutlastWrapper`).
 
 The gap is measured between the agent's own heartbeats because they are what the wrapper counts.
 The helper's bytes are no measure of it: what the helper wrote before it was killed waits in the

@@ -157,9 +157,12 @@ an installed agent and of every suite running alongside.
 
 Details that matter when writing a scenario:
 
-- `AgentClock` answers `now()` (wall clock, what the schedules are in), `uptime()` (monotonic,
-  what the breaker's backoff is in) and `sleep(seconds:)`, so a scenario drives both readings
-  together.
+- `AgentClock` answers `now()` (wall clock, what the schedules are in), `uptime()` (monotonic and
+  stopped while the Mac sleeps, what the breaker's backoff is in), `continuousTime()` (monotonic
+  and counting the time asleep, which less `uptime()` is how long the Mac has slept) and
+  `sleep(seconds:)` on uptime, so a scenario drives the readings together. `VirtualAgentClock`
+  moves all three while the Mac is awake, the wall clock and `continuousTime()` for a sleep, and
+  the wall clock alone for a step of it.
 - `AgentEndpoint.terminate(status:)` does not return `Never`: the real one calls `exit`, the
   harness records the status, and `P4` asserts that SIGTERM exits 0.
 - The seams are one value, `AgentEnvironment`, and `DomainManager` is constructed with it rather

@@ -4,10 +4,13 @@ import Foundation
 /// A driven clock for the agent's seams: there is no real sleeping anywhere in the suite
 /// (docs/design/testing.md).
 ///
-/// `now()` is wall clock, `uptime()` is monotonic, and both move only when a test calls
-/// `advance`. A `sleep` parks until the clock has passed its deadline, so the eviction
-/// loop's doubling backoff, the breaker's reconnect backoff and the ladder's climb-back
-/// hold are all exercised at their real numbers and none of them costs a second.
+/// `now()` is wall clock, `uptime()` monotonic time awake and `continuousTime()` monotonic
+/// time awake or asleep, and they move only when a test says so: `advance` is time awake
+/// and moves all three, `advanceAsleep` is a sleep and moves the wall clock and
+/// `continuousTime()`, and `jumpWallClock` is a step of the wall clock and moves it alone.
+/// A `sleep` parks until uptime has passed its deadline, so the eviction loop's doubling
+/// backoff, the breaker's reconnect backoff and the ladder's climb-back hold are all
+/// exercised at their real numbers and none of them costs a second.
 ///
 /// A sleep whose task is cancelled returns at once and leaves nothing parked, as
 /// `SystemAgentClock`'s `try? await Task.sleep` does: `ChangeDetector.nudge()` and
@@ -21,6 +24,7 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     private let lock = NSLock()
     private var wall: Double
     private var monotonic: Double
+    private var continuous: Double
     private var waiters: [(id: Int, deadline: Double, continuation: CheckedContinuation<Void, Never>)] = []
     private var nextID = 0
     /// Every sleep asked for, in order, for a test that wants to assert the schedule
@@ -34,6 +38,7 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     ) {
         self.wall = wall
         self.monotonic = uptime
+        self.continuous = uptime
         self.auto = autoAdvance
     }
 
@@ -45,6 +50,11 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     public func uptime() -> Double {
         lock.lock(); defer { lock.unlock() }
         return monotonic
+    }
+
+    public func continuousTime() -> Double {
+        lock.lock(); defer { lock.unlock() }
+        return continuous
     }
 
     public var autoAdvance: Bool {
@@ -92,14 +102,15 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
         }
     }
 
-    /// Moves both clocks and releases whatever the schedulers owe. Returns after yielding
-    /// so the tasks it woke have had a turn.
+    /// Time awake: moves every clock and releases whatever the schedulers owe. Returns
+    /// after yielding so the tasks it woke have had a turn.
     public func advance(_ seconds: Double) { advanceNow(seconds) }
 
     private func advanceNow(_ seconds: Double) {
         lock.lock()
         wall += seconds
         monotonic += seconds
+        continuous += seconds
         let due = waiters.filter { $0.deadline <= monotonic }
         waiters.removeAll { $0.deadline <= monotonic }
         _activity += due.count
@@ -114,9 +125,19 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
         for _ in 0 ..< settleTurns { await Task.yield() }
     }
 
-    /// Moves the wall clock alone, as an NTP correction or a time-zone-agnostic jump after
-    /// a wake does - and as a sleep does, since macOS's uptime stops while the Mac sleeps.
-    /// The monotonic clock and every parked sleeper are untouched.
+    /// A sleep of `seconds`: the wall clock and `continuousTime()` run on while uptime
+    /// stops, as macOS's do. Every sleeper is on uptime and stays parked, to go off when
+    /// time awake has passed its deadline.
+    public func advanceAsleep(_ seconds: Double) {
+        lock.lock()
+        wall += seconds
+        continuous += seconds
+        _activity += 1
+        lock.unlock()
+    }
+
+    /// Moves the wall clock alone, as NTP stepping it or the user setting the date does.
+    /// Both monotonic clocks and every parked sleeper are untouched.
     public func jumpWallClock(by seconds: Double) {
         lock.lock(); wall += seconds; _activity += 1; lock.unlock()
     }
