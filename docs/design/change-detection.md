@@ -156,6 +156,14 @@ requests before one cycle are answered by one full sweep, which names them all i
 that arrives while a cycle is listing is answered by the next cycle, because that listing may have
 run before whatever the request is about.
 
+A fresh anchor does not wait for the next cycle. The agent asks the detector for the full sweep
+and, in the same moment, lists every root over SFTP the way tier 0 does, parents before their
+children: the **catch-up sweep**. A directory it cannot list (permission denied, a failure
+status) is logged and passed over, and the rest are still listed. A listing that finds the server
+unreachable ends it, since the connection has gone and every listing after it would fail the same
+way; the full sweep, which a reconnect asks for again, lists what it did not reach. The changes it
+made before it ended are signalled to the system like any others.
+
 Resuming the helper's stream is part of the reconnect, not of the next cycle. The stream runs on
 an exec channel of the connection that just went, so it is re-opened by the path that re-opens
 the SFTP channels, right after them, since both sit on the master that path rebuilt. The order is

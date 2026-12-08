@@ -1212,8 +1212,9 @@ extension AgentScenarios {
     }
 }
 
-/// The fake server, with every `lstat` and `readdir` recorded by path: what `G16` reads
-/// to tell which paths the agent asked about. Everything is forwarded unchanged.
+/// The fake server, with every `lstat` and `readdir` recorded by path: what `G16` and
+/// `H18` read to tell which paths the agent asked about. Everything is forwarded
+/// unchanged except the listings a scenario refuses (`refuseListing`).
 actor PathRecordingTransport: SFTPTransport {
     private let inner: FakeTransport
     /// Every path `lstat`ed or `readdir`ed, in the order asked, as index paths ("" is
@@ -1221,8 +1222,26 @@ actor PathRecordingTransport: SFTPTransport {
     private(set) var paths: [String] = []
     /// The `readdir`s alone.
     private(set) var listed: [String] = []
+    /// The listings answered with an error instead, by index path.
+    private var refusals: [String: SFTPError] = [:]
+    /// Set by a refusal that is `.connectionLost`. Every `lstat` and `readdir` after it
+    /// fails `.noConnection`, as a transport whose connection has gone fails them until
+    /// the reconnect.
+    private var connectionGone = false
 
     init(_ inner: FakeTransport) { self.inner = inner }
+
+    /// Answer the listing of `path` with `error` from now on; nil lists it again.
+    func refuseListing(of path: String, with error: SFTPError?) { refusals[path] = error }
+
+    /// The connection is back: requests reach the server again.
+    func reconnect() { connectionGone = false }
+
+    /// Drops every path recorded so far.
+    func forget() {
+        paths.removeAll()
+        listed.removeAll()
+    }
 
     var extensions: SFTPServerExtensions {
         get async { await inner.extensions }
@@ -1232,12 +1251,18 @@ actor PathRecordingTransport: SFTPTransport {
 
     func lstat(_ path: RelativePath) async throws -> SFTPFileAttributes {
         paths.append(path.description)
+        if connectionGone { throw SFTPError.noConnection }
         return try await inner.lstat(path)
     }
 
     func readdir(_ path: RelativePath) async throws -> [SFTPDirectoryEntry] {
         paths.append(path.description)
         listed.append(path.description)
+        if connectionGone { throw SFTPError.noConnection }
+        if let refusal = refusals[path.description] {
+            if refusal == .connectionLost { connectionGone = true }
+            throw refusal
+        }
         return try await inner.readdir(path)
     }
 

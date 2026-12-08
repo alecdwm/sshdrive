@@ -1738,7 +1738,17 @@ public actor LocationRuntime {
     /// reconnect: one full sweep of the root set at once, every difference becoming an
     /// anchor after the fresh one. Every root is read as the directory it is and a root
     /// the server no longer has through its nearest surviving ancestor, the same way a
-    /// tier 0 cycle reads them (`listingDirectory`, `reconcileNearest`).
+    /// tier 0 cycle reads them (`listingDirectory`, `reconcileNearest`), and in the same
+    /// order: parents before their children.
+    ///
+    /// A listing that fails `.serverUnreachable` ends the walk. A lost connection, no
+    /// connection and a missed request deadline all map to it (`mapped`), and every
+    /// listing after it would meet the same. What the walk did not reach is the full
+    /// sweep's, which the expiry asks the detector for before the walk starts and a
+    /// reconnect asks for again. Any other failure - permission denied, a failure status,
+    /// an index error - is the one directory's: it is logged and the walk goes on. The
+    /// count includes the changes made before the walk ended, so the caller signals the
+    /// working set for them.
     public func runCatchUpSweep() async throws -> Int {
         guard catchUpSweepEnabled else {
             Log.agent.notice("catch-up sweep is disabled by a debug hook; skipping")
@@ -1749,10 +1759,26 @@ public actor LocationRuntime {
         for root in try currentRootSet().tier0Cycle(fullSweep: true) {
             if let directory = listingDirectory(for: root) { directories.insert(directory) }
         }
+        let ordered = directories.sorted {
+            $0.count == $1.count ? $0.lexicographicallyPrecedes($1) : $0.count < $1.count
+        }
         var read: Set<Data> = []
-        for pathBytes in directories.sorted(by: { $0.count < $1.count }) {
-            let result = try await reconcileNearest(pathBytes, read: &read)
-            changes += result.changed.count + result.deleted.count
+        for (position, pathBytes) in ordered.enumerated() {
+            let name = pathBytes.isEmpty
+                ? "the location root" : String(decoding: pathBytes, as: UTF8.self)
+            do {
+                let result = try await reconcileNearest(pathBytes, read: &read)
+                changes += result.changed.count + result.deleted.count
+            } catch let error as NSError where error.sshDriveAgentError == .serverUnreachable {
+                Log.agent.notice(
+                    "\(self.location.id, privacy: .public): catch-up sweep stopped at \(name, privacy: .public) with \(ordered.count - position - 1) of \(ordered.count) directories left to the full sweep: \(error, privacy: .public)"
+                )
+                break
+            } catch {
+                Log.agent.notice(
+                    "\(self.location.id, privacy: .public): catch-up sweep could not list \(name, privacy: .public); going on: \(error, privacy: .public)"
+                )
+            }
         }
         return changes
     }
