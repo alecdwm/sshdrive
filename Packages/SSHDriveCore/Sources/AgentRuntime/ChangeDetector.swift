@@ -914,7 +914,8 @@ public actor ChangeDetector {
             timeout: full ? 900 : 300, clock: environment.clock,
             locationID: locationID, full: full)
 
-        var application = await runtime.applySweepHits(outcome.hits)
+        var application = await runtime.applySweepHits(
+            outcome.hits, goneRoots: outcome.goneRoots)
         // The server time is stored once the sweep's results have been applied to the
         // index, never before. A truncated sweep stores nothing, so the next window still
         // covers what this one missed.

@@ -513,8 +513,8 @@ extension AgentScenarios {
         /// directory nothing else watches. The helper watches the directory each one sits
         /// in, one level deep, so the file's edit and both deletions on the server arrive
         /// as events, with no sweep, and each deletion takes its pin and its roots with it.
-        /// The pinned directory's own deletion is seen only there: on the directory's own
-        /// watch `IN_DELETE_SELF` reports nothing.
+        /// The pinned directory's own deletion is reported there, as a `delete`: its own
+        /// watch writes `root_gone` only where nothing watches its parent (J17).
         @Test func h12TheHelperWatchesPinnedItemsThroughTheirParents() async throws {
             let harness = try ResilienceHarness()
             do {
@@ -601,6 +601,11 @@ extension AgentScenarios {
             if tier == .helper {
                 #expect(
                     harness.host.sweepCount == sweeps, "H12: with no sweep",
+                    sourceLocation: sourceLocation)
+                #expect(
+                    harness.host.helperEvents.contains("delete \(directory)")
+                        && !harness.host.helperEvents.contains { $0.hasPrefix("root_gone") },
+                    "H12: the parent's watch reported the pinned directory: \(harness.host.helperEvents)",
                     sourceLocation: sourceLocation)
             }
             #expect(
@@ -709,6 +714,168 @@ extension AgentScenarios {
                 Issue.record(error)
             }
             await harness.tearDown()
+        }
+
+        // MARK: H16 / J17 - a root that has gone where nothing watches its parent
+
+        /// **H16** - two `viewed` roots in a directory that is not a root, deleted on the
+        /// server, at tier 1. `find` reports a root that is not there on stderr alone, and
+        /// the deletion moves nothing inside the root, so the sweep's `gone` record is the
+        /// only report there is. The agent lists the nearest directory the server still
+        /// has, and the deletion goes through the mass-deletion guard there: the root with
+        /// a pending change of its own is held until nothing is pending, the other goes at
+        /// once, and each takes its roots with it.
+        @Test func h16TheSweepReportsARootThatHasGone() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await Self.openRootsWithUnwatchedParents(harness)
+                try await harness.run(for: 70)
+                let sweeps = harness.host.sweepCount
+                harness.host.delete("work/projects/app")
+                harness.host.delete("work/projects/lib")
+                let gone = try await harness.run(
+                    until: { await harness.indexRow("work/projects/app") == nil }, within: 700)
+                #expect(gone, "H16: the sweep reported the root gone and its parent's listing took it")
+                #expect(harness.host.sweepCount > sweeps, "H16: by a sweep")
+                #expect(
+                    await harness.detectorStatus()["tier"] as? String == "sweep",
+                    "H16: at tier 1")
+                try await Self.expectHeldThenReleased(harness, runtime, "H16")
+                await Self.expectConverged(harness, "H16")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **J17** - the same at tier 2, and a third root renamed. A root's own watch sees
+        /// `IN_DELETE_SELF` or `IN_MOVE_SELF` and nothing else - not where a renamed root
+        /// went - and nothing watches the directory it sat in, so the helper says
+        /// `root_gone`, never `delete`, which would apply at once past the guard. The
+        /// agent lists the nearest directory the server still has: the deletions go
+        /// through the guard as at tier 1, the renamed root is found there under its new
+        /// name, and none of it waits for a sweep.
+        @Test func j17TheHelperReportsARootThatHasGone() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                let host = harness.host
+                let runtime = try await Self.openRootsWithUnwatchedParents(harness)
+                let sent = try await harness.run(
+                    until: { Self.lastRootsLine(host).contains(#""work\/projects\/old""#) },
+                    within: 130)
+                #expect(sent, "J17: the next cycle sent the helper the three roots")
+                let sweeps = host.sweepCount
+                host.delete("work/projects/app")
+                host.delete("work/projects/lib")
+                let gone = try await harness.run(
+                    until: { await harness.indexRow("work/projects/app") == nil }, within: 10)
+                #expect(gone, "J17: the helper reported the root gone and its parent's listing took it")
+                #expect(
+                    host.helperEvents.contains("root_gone work/projects/app")
+                        && host.helperEvents.contains("root_gone work/projects/lib"),
+                    "J17: \(host.helperEvents)")
+                #expect(
+                    !host.helperEvents.contains { $0.hasPrefix("delete work/projects") },
+                    "J17: never a delete: \(host.helperEvents)")
+
+                host.rename("work/projects/old", to: "work/projects/new")
+                let renamed = try await harness.run(
+                    until: {
+                        let new = await harness.indexRow("work/projects/new")
+                        let old = await harness.indexRow("work/projects/old")
+                        return new != nil && old == nil
+                    },
+                    within: 10)
+                #expect(renamed, "J17: the renamed root is found under its new name")
+                #expect(
+                    !Set(try await runtime.currentRootSet().entries.map(\.path))
+                        .contains(Data("work/projects/old".utf8)),
+                    "J17: and the old name is no longer a root")
+                #expect(host.sweepCount == sweeps, "J17: with no sweep")
+                #expect(
+                    await harness.detectorStatus()["tier"] as? String == "helper",
+                    "J17: at tier 2 throughout")
+                try await Self.expectHeldThenReleased(harness, runtime, "J17")
+                await Self.expectConverged(harness, "J17")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// Opens `work/projects/app`, `work/projects/lib` and `work/projects/old` in Finder,
+        /// which makes each a `viewed` root, while `work` and `work/projects`, listed only
+        /// on the way to them as a cycle lists, are none. `work/projects/lib` is then given
+        /// a pending change of its own, which the next cycle reads.
+        private static func openRootsWithUnwatchedParents(
+            _ harness: ResilienceHarness, sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws -> LocationRuntime {
+            let host = harness.host
+            for path in ["work", "work/projects", "work/projects/app", "work/projects/lib",
+                         "work/projects/old", "work/notes"] {
+                host.makeDirectory(path)
+            }
+            host.writeFile("work/projects/app/main.c", text: "int main(void) { return 0; }\n")
+            host.writeFile("work/projects/lib/util.c", text: "int util(void);\n")
+            host.writeFile("work/projects/old/plan.txt", text: "the plan\n")
+            host.writeFile("work/notes/todo.txt", text: "first\n")
+            let runtime = try await harness.currentRuntime()
+            let manager = harness.manager
+            let location = harness.location
+            let opened = ["work/projects/app", "work/projects/lib", "work/projects/old"]
+            try await harness.perform("opening three folders in Finder") {
+                for path in ["", "work", "work/projects"] {
+                    _ = await runtime.listOne(Data(path.utf8))
+                }
+                for path in opened {
+                    let (identifier, _) = try await runtime.identifier(forPath: path)
+                    manager.noteFileProviderRequest(
+                        domainIdentifier: location.id, method: "enumerateItems")
+                    _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+                }
+            }
+            let shallow = Set(try await runtime.currentRootSet().sweepRoots().shallow)
+            #expect(
+                shallow.isSuperset(of: opened.map { Data($0.utf8) }),
+                "each folder opened is a shallow root", sourceLocation: sourceLocation)
+            #expect(
+                shallow.isDisjoint(with: [Data("work".utf8), Data("work/projects".utf8)]),
+                "the directories above them are not roots", sourceLocation: sourceLocation)
+            let lib = try await runtime.identifier(forPath: "work/projects/lib").identifier
+            harness.replica.setPending([lib], locationID: location.id)
+            return runtime
+        }
+
+        /// `work/projects/lib`, deleted on the server with a change of its own pending, is
+        /// held by the guard. Once nothing is pending it is a hold like any other, applied
+        /// by the first listing after the 30-minute re-check, and neither deleted root is
+        /// left in the root set.
+        private static func expectHeldThenReleased(
+            _ harness: ResilienceHarness, _ runtime: LocationRuntime, _ what: String,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws {
+            let lib = "work/projects/lib"
+            #expect(
+                await harness.indexRow(lib) != nil,
+                "\(what): the root with a pending change is not deleted",
+                sourceLocation: sourceLocation)
+            let held = try await runtime.heldReport().compactMap { $0["path"] as? String }
+            #expect(
+                held.contains(lib), "\(what): the guard holds it: \(held)",
+                sourceLocation: sourceLocation)
+            harness.replica.setPending([], locationID: harness.location.id)
+            let released = try await harness.run(
+                until: { await harness.indexRow(lib) == nil }, within: 3000)
+            #expect(
+                released, "\(what): applied after the re-check once nothing was pending",
+                sourceLocation: sourceLocation)
+            let left = Set(try await runtime.currentRootSet().entries.map(\.path))
+            #expect(
+                left.isDisjoint(with: ["work/projects/app", lib].map { Data($0.utf8) }),
+                "\(what): the roots went with their rows: \(left)",
+                sourceLocation: sourceLocation)
         }
 
         /// The last `roots` line a helper on `host` read, or "" before the first.

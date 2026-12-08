@@ -6,7 +6,8 @@ import Foundation
 /// `{"op":"create|modify|delete|rename|overflow","path":…,"from":…,"size":…,
 /// "mtime_ns":…,"inode":…}` plus a heartbeat every 15 s, and two lines the stream needs on
 /// top of those: `ready`, which is what the ladder settles the tier on, and `error`, so a
-/// helper that cannot watch says why.
+/// helper that cannot watch says why. `{"op":"root_gone","path":…}` names a root that was
+/// deleted or renamed where nothing watched the directory it sat in.
 ///
 /// A path arrives as `path` when its bytes are UTF-8 and as `path_b64` when they are not,
 /// because a JSON string is UTF-8 by definition and a server filename need not be
@@ -25,6 +26,10 @@ public struct HelperEvent: Equatable, Sendable {
         case error
         case sweepStart = "sweep_start"
         case sweepEnd = "sweep_end"
+        /// A root's own watch saw it deleted or renamed, and no watch on the directory it
+        /// sat in did. Never a `delete`, which applies at once: the agent lists the
+        /// nearest directory the server still has, through the mass-deletion guard.
+        case rootGone = "root_gone"
     }
 
     public var kind: Kind

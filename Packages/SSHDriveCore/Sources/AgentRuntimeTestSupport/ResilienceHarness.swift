@@ -592,6 +592,9 @@ public final class ResilienceHarness: @unchecked Sendable {
             let bytes = Data(path.utf8)
             let parent = bytes.lastIndex(of: 0x2F).map { Data(bytes[bytes.startIndex ..< $0]) } ?? Data()
             if roots.shallow.contains(parent) { return true }
+            // A root's own deletion is seen wherever its parent is: through the parent's
+            // watch, or through the root's own watch or the sweep's `gone` record.
+            if roots.shallow.contains(bytes) || roots.recursive.contains(bytes) { return true }
             return roots.recursive.contains { root in
                 let under = root.isEmpty || bytes == root || RootSet.isStrictlyUnder(bytes, root: root)
                 let pruned = set.exclusions.contains { exclusion in

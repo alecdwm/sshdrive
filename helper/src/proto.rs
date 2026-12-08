@@ -7,7 +7,8 @@
 //! stream's own state: a `ready` line, because the ladder settles on the first tier that
 //! starts successfully and the agent needs one byte that says the binary is running
 //! rather than that `sh` printed something; and an `error` line, so a helper that cannot
-//! watch says why instead of dying silently.
+//! watch says why instead of dying silently. A `root_gone` line says a root's own watch
+//! saw the root deleted or renamed where no watch on its parent did.
 
 use crate::json::{write_path_field, write_string};
 use std::fmt::Write as _;
@@ -72,6 +73,14 @@ pub enum Event {
     Overflow {
         reason: String,
     },
+    /// A root was deleted or renamed, seen by the root's own watch, and no watch on the
+    /// directory it sat in saw it go. Never a `delete`: the agent applies a delete at once,
+    /// and it lists the nearest directory the server still has instead, so the deletion
+    /// goes through the mass-deletion guard and a renamed root is found under its new
+    /// name.
+    RootGone {
+        path: Vec<u8>,
+    },
     Heartbeat {
         t: i64,
     },
@@ -118,6 +127,10 @@ impl Event {
             Event::Overflow { reason } => {
                 out.push_str("\"op\":\"overflow\",\"reason\":");
                 write_string(&mut out, reason);
+            }
+            Event::RootGone { path } => {
+                out.push_str("\"op\":\"root_gone\",");
+                write_path_field(&mut out, "path", path);
             }
             Event::Heartbeat { t } => {
                 let _ = write!(&mut out, "\"op\":\"heartbeat\",\"t\":{}", t);
@@ -182,6 +195,7 @@ pub struct Coalescer {
     order: Vec<Vec<u8>>,
     entries: std::collections::HashMap<Vec<u8>, (Op, Meta)>,
     renames: Vec<(Vec<u8>, Vec<u8>, Meta)>,
+    gone: Vec<Vec<u8>>,
     overflow: Option<String>,
 }
 
@@ -191,11 +205,17 @@ impl Coalescer {
     }
 
     pub fn is_empty(&self) -> bool {
-        self.entries.is_empty() && self.renames.is_empty() && self.overflow.is_none()
+        self.entries.is_empty()
+            && self.renames.is_empty()
+            && self.gone.is_empty()
+            && self.overflow.is_none()
     }
 
     pub fn len(&self) -> usize {
-        self.entries.len() + self.renames.len() + usize::from(self.overflow.is_some())
+        self.entries.len()
+            + self.renames.len()
+            + self.gone.len()
+            + usize::from(self.overflow.is_some())
     }
 
     pub fn push(&mut self, op: Op, path: Vec<u8>, meta: Meta) {
@@ -221,6 +241,12 @@ impl Coalescer {
         self.renames.push((from, to, meta));
     }
 
+    pub fn push_root_gone(&mut self, path: Vec<u8>) {
+        if !self.gone.contains(&path) {
+            self.gone.push(path);
+        }
+    }
+
     pub fn push_overflow(&mut self, reason: impl Into<String>) {
         // One overflow per batch: the agent's answer is a full sweep either way, and
         // twenty identical lines would only make the log harder to read.
@@ -237,7 +263,8 @@ impl Coalescer {
 
     /// Everything held, in the order it will be written: the overflow first, because it
     /// makes the agent sweep and the sweep subsumes the rest; then renames, whose
-    /// endpoints the per-path lines must not contradict; then the paths in arrival order.
+    /// endpoints the per-path lines must not contradict; then the paths in arrival order;
+    /// then the roots that went, after the deletes of what was inside them.
     pub fn drain(&mut self) -> Vec<Event> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(reason) = self.overflow.take() {
@@ -250,6 +277,9 @@ impl Coalescer {
             if let Some((op, meta)) = self.entries.remove(&path) {
                 out.push(Event::Change { op, path, meta });
             }
+        }
+        for path in self.gone.drain(..) {
+            out.push(Event::RootGone { path });
         }
         out
     }
@@ -291,6 +321,7 @@ mod tests {
             Event::Change { op: Op::Delete, path: b"we\nird".to_vec(), meta: Meta::default() },
             Event::Rename { from: b"a".to_vec(), path: b"b".to_vec(), meta: meta() },
             Event::Overflow { reason: "queue overflow".into() },
+            Event::RootGone { path: b"work/\nnotes".to_vec() },
             Event::Heartbeat { t: 1 },
             Event::Error { message: "no watches left".into() },
         ];
@@ -306,6 +337,31 @@ mod tests {
     fn a_delete_carries_no_metadata_at_all() {
         let line = Event::Change { op: Op::Delete, path: b"gone".to_vec(), meta: Meta::default() }.line();
         assert_eq!(line, "{\"op\":\"delete\",\"path\":\"gone\"}\n");
+    }
+
+    /// J17: the root itself, in the same spelling as every other path, and nothing else.
+    #[test]
+    fn a_root_gone_line_carries_the_root_and_nothing_else() {
+        let line = Event::RootGone { path: b"work/projects/app".to_vec() }.line();
+        assert_eq!(line, "{\"op\":\"root_gone\",\"path\":\"work/projects/app\"}\n");
+        let raw = Event::RootGone { path: vec![0x61, 0xff] }.line();
+        assert_eq!(raw, "{\"op\":\"root_gone\",\"path_b64\":\"Yf8=\"}\n");
+    }
+
+    #[test]
+    fn a_root_that_went_is_written_once_and_after_the_paths() {
+        let mut c = Coalescer::new();
+        c.push_root_gone(b"work/app".to_vec());
+        c.push(Op::Delete, b"work/app/main.c".to_vec(), Meta::default());
+        c.push_root_gone(b"work/app".to_vec());
+        let events = c.drain();
+        assert_eq!(
+            events,
+            vec![
+                Event::Change { op: Op::Delete, path: b"work/app/main.c".to_vec(), meta: Meta::default() },
+                Event::RootGone { path: b"work/app".to_vec() },
+            ]
+        );
     }
 
     #[test]

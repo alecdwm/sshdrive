@@ -464,9 +464,15 @@ extension LocationRuntime {
     /// A GNU sweep carries type, size, ns-mtime, inode, mode and owner with every hit, so
     /// a file that already has a row needs no follow-up `stat` at all; elsewhere the file
     /// is `lstat`ed, one round trip each.
-    public func applySweepHits(_ hits: [SweepHit], now: Double = Date().timeIntervalSince1970) async
-        -> ChangeApplication
-    {
+    ///
+    /// `goneRoots` are the roots the script found were no longer directories, which
+    /// `find` prints nothing for. Each is listed like a directory hit: its own listing
+    /// fails, and `reconcileNearest` lists the nearest directory the server still has,
+    /// so the deletion goes through the mass-deletion guard and a renamed root is found
+    /// there under its new name.
+    public func applySweepHits(
+        _ hits: [SweepHit], goneRoots: [Data] = [], now: Double = Date().timeIntervalSince1970
+    ) async -> ChangeApplication {
         var application = ChangeApplication()
         var dirty: Set<Data> = []
         var files: [(path: RelativePath, hit: SweepHit)] = []
@@ -488,6 +494,11 @@ extension LocationRuntime {
                 // A path with no row is new; its parent's listing is what mints it.
                 dirty.insert((path.parent ?? .root).bytes)
             }
+        }
+        for root in goneRoots {
+            guard let path = try? RelativePath.fromIndexBytes(LocationRuntime.stripLeadingDot(root))
+            else { continue }
+            dirty.insert(path.bytes)
         }
 
         // A file whose row we already have and whose evidence the sweep carried needs no
@@ -535,6 +546,10 @@ extension LocationRuntime {
     /// - a **rename** keeps the identifier. Every other tier sees a delete and a create and
     ///   mints a new item, losing the pin, the tags and the cached content with it.
     /// - a hit carries ns-mtime and inode on every platform, not only where `find` is GNU.
+    ///
+    /// A `root_gone` is not a delete. The root's own watch saw it go, which cannot tell a
+    /// deletion from a rename, so the root is listed like a sweep's gone root and the
+    /// deletion goes through the guard.
     public func applyHelperEvents(_ events: [HelperEvent], now: Double = Date().timeIntervalSince1970)
         async -> ChangeApplication
     {
@@ -553,6 +568,10 @@ extension LocationRuntime {
                 // miss changes. The detector reads this back.
                 application.errors.append(
                     "helper overflow: \(event.message ?? "the event queue overflowed")")
+            case .rootGone:
+                guard let raw = event.path, let path = try? RelativePath.fromIndexBytes(raw)
+                else { continue }
+                dirty.insert(path.bytes)
             case .rename:
                 guard let from = event.from, let to = event.path,
                     let source = try? RelativePath.fromIndexBytes(from),

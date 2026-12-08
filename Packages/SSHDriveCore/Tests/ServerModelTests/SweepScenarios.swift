@@ -265,6 +265,56 @@ final class SweepScenarios: XCTestCase {
             "pruned from the pin's walk, and two levels below the shallow root")
     }
 
+    // MARK: - H16: a root that is no longer a directory
+
+    /// **H16**, the sweep's half: `find` reports a root that is not there on stderr alone,
+    /// and a root deleted or renamed moves nothing inside it, so each batch prints a
+    /// `gone` record ahead of its `find` for every root that is no longer a directory.
+    /// Real shell, real `find`, real tree, in both output shapes: a deleted root, a
+    /// renamed one, one replaced by a file and one by a link to a directory are each
+    /// reported, in the spelling they were swept under, from a shallow batch and a
+    /// recursive one, and the roots that are still there are swept as before.
+    func testH16_aRootThatIsNoLongerADirectoryIsReportedGone() async throws {
+        for profile in [ServerProfile.debian, busyboxServer] {
+            let server = try sshd(profile)
+            let root = try makeTree([
+                "work/notes/a.txt", "work/app/main.c", "work/renamed/x.txt",
+                "work/was-dir/y.txt", "work/was-link/z.txt", "pins/gone/p.txt",
+                "pins/kept/k.txt", "gone",
+            ])
+            let files = FileManager.default
+            func at(_ path: String) -> URL { root.appendingPathComponent(path) }
+            try files.removeItem(at: at("work/app"))
+            try files.moveItem(at: at("work/renamed"), to: at("work/elsewhere"))
+            try files.removeItem(at: at("work/was-dir"))
+            _ = files.createFile(atPath: at("work/was-dir").path, contents: Data("a file".utf8))
+            try files.removeItem(at: at("work/was-link"))
+            try files.createSymbolicLink(
+                atPath: at("work/was-link").path, withDestinationPath: "notes")
+            try files.removeItem(at: at("pins/gone"))
+
+            let shallow = [
+                ".", "./work/notes", "./work/app", "./work/renamed", "./work/was-dir",
+                "./work/was-link",
+            ]
+            let recursive = ["./pins/gone", "./pins/kept"]
+            let outcome = try await sweep(
+                server, root: root,
+                plan: plan(profile, shallow: shallow, recursive: recursive, windowMinutes: nil))
+            XCTAssertFalse(outcome.truncated, "\(profile.name): the sweep ended on its sentinel")
+            XCTAssertEqual(
+                Set(outcome.goneRoots.map { String(decoding: $0, as: UTF8.self) }),
+                ["./work/app", "./work/renamed", "./work/was-dir", "./work/was-link", "./pins/gone"],
+                "\(profile.name): every root that is not a directory, and nothing else")
+            let found = paths(outcome)
+            for path in ["./work/notes/a.txt", "./pins/kept/k.txt", "./gone", "./work"] {
+                XCTAssertTrue(
+                    found.contains(path), "\(profile.name): \(path) was swept as before: \(found)")
+            }
+            XCTAssertFalse(found.contains("./work/was-link/a.txt"), "\(profile.name): no link followed")
+        }
+    }
+
     // MARK: - H4 / H5 / H7: the harness those three share
 
     /// A real directory with real files in it. Nothing about these sweeps is in memory:

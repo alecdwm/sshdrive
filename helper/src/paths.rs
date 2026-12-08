@@ -65,6 +65,12 @@ impl RootSet {
         self.shallow.len() + self.recursive.len()
     }
 
+    /// True when `path` is one of the roots, shallow or recursive, rather than a directory
+    /// a recursive walk reached.
+    pub fn is_root(&self, path: &[u8]) -> bool {
+        self.shallow.iter().chain(&self.recursive).any(|root| root == path)
+    }
+
     /// True when an exclusion strictly inside `root` is at or above `path`, so the
     /// recursive walk of `root` stops before it reaches `path`.
     ///
@@ -145,6 +151,18 @@ pub fn relative(root: &Path, absolute: &Path) -> Option<Vec<u8>> {
     } else {
         None
     }
+}
+
+/// The directory a relative path sits in, or `None` for the location root, which sits in
+/// nothing the helper watches.
+pub fn parent(relative: &[u8]) -> Option<&[u8]> {
+    if relative.is_empty() {
+        return None;
+    }
+    Some(match relative.iter().rposition(|&b| b == b'/') {
+        Some(slash) => &relative[..slash],
+        None => &[],
+    })
 }
 
 /// A relative path with one component appended.
@@ -237,6 +255,13 @@ mod tests {
         assert!(!is_well_formed(b"a/../b"));
         assert!(!is_well_formed(b"./a"));
         assert!(!is_well_formed(b"a//b"));
+    }
+
+    #[test]
+    fn the_parent_of_a_top_level_name_is_the_location_root() {
+        assert_eq!(parent(b"a/b/c"), Some(&b"a/b"[..]));
+        assert_eq!(parent(b"a"), Some(&b""[..]));
+        assert_eq!(parent(b""), None);
     }
 
     #[test]

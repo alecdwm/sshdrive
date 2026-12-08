@@ -140,8 +140,8 @@ extension FakeRemoteHost {
 
     /// What `RemoteSweep.script` would print on this server: the server's clock, the hits
     /// of every batch with the plan's window and output format applied to the tree's
-    /// change times, the prunes applied to the recursive batches, and the closing
-    /// sentinel.
+    /// change times, the prunes applied to the recursive batches, a batch's `gone`
+    /// records ahead of its hits where the script prints them, and the closing sentinel.
     func runSweep(_ script: RemoteScript) -> (Data, Int32, String) {
         let arguments = script.arguments
         guard let canonical = arguments.first else { return (Data(), 1, "") }
@@ -155,6 +155,7 @@ extension FakeRemoteHost {
             return line.hasSuffix("recursive")
         }
         let printf = body.contains("-printf")
+        let reportsGoneRoots = body.contains("printf 'gone'")
         var window: (ctime: Bool, minutes: Int)?
         for (flag, ctime) in [("-cmin -", true), ("-mmin -", false)] {
             guard let range = body.range(of: flag) else { continue }
@@ -178,9 +179,18 @@ extension FakeRemoteHost {
             rest.removeFirst()
             let roots = Array(rest.prefix(count))
             rest.removeFirst(min(count, rest.count))
+            func absolute(_ spelled: String) -> String {
+                spelled == "." ? canonical : canonical + "/" + spelled.dropFirst(2)
+            }
+            // `[ -h "$__sd_r" ] || [ ! -d "$__sd_r" ]`, before the batch's `find`.
+            if reportsGoneRoots {
+                for spelled in roots where sftp.node(absolute(spelled))?.type != .directory {
+                    out.append(Self.record("gone"))
+                    out.append(Self.record(spelled))
+                }
+            }
             for spelled in roots {
-                let absolute = spelled == "."
-                    ? canonical : canonical + "/" + spelled.dropFirst(2)
+                let absolute = absolute(spelled)
                 guard sftp.node(absolute) != nil else {
                     stderr += "find: '\(spelled)': No such file or directory\n"
                     continue
@@ -597,8 +607,9 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
                 else { continue }
                 emit(event(change.kind.rawValue, path: to, node: node))
             case .delete:
-                guard let to, watched(to) else { continue }
-                emit(event("delete", path: to, node: nil))
+                guard let to else { continue }
+                if watched(to) { emit(event("delete", path: to, node: nil)) }
+                rootsGone(at: to, renamed: false)
             case .rename:
                 let from = change.from.flatMap(relative)
                 let fromWatched = from.map(watched) ?? false
@@ -613,8 +624,31 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
                 } else if toWatched, let to {
                     emit(event("create", path: to, node: node))
                 }
+                if let from { rootsGone(at: from, renamed: true) }
             }
         }
+    }
+
+    /// `root_gone` for each root whose own watch sees it go (`IN_DELETE_SELF`,
+    /// `IN_MOVE_SELF`) where nothing watches the directory it sat in
+    /// (`helper/src/watch_inotify.rs`): every root at or under a deleted path, and a
+    /// renamed root itself, since a directory below the renamed one did not move. Those
+    /// watches are gone from then on, as the real helper's are, until a new root set.
+    private func rootsGone(at path: Data, renamed: Bool) {
+        let gone = lock.withLock { () -> [Data] in
+            var seen = Set<Data>()
+            return (shallow + recursive).filter { root in
+                !unwatchable.contains(root) && seen.insert(root).inserted
+                    && (renamed ? root == path : Self.isAtOrUnder(root, path))
+            }
+        }
+        for root in gone.sorted(by: { $0.count > $1.count })
+        where !root.isEmpty && !hasWatch(Self.parent(of: root)) {
+            var object: [String: Any] = ["op": "root_gone"]
+            Self.put(root, as: "path", into: &object)
+            emit(object)
+        }
+        lock.withLock { unwatchable.formUnion(gone) }
     }
 
     /// Relative to the location root, or nil for a path outside it (and the root itself).
@@ -625,26 +659,29 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         return Data(path.dropFirst(prefix.count))
     }
 
-    /// Whether an inotify watch on the root set sees this path: a direct child of a
-    /// shallow root, or anything strictly under a recursive one whose directory that
-    /// root's walk reaches. An exclusion prunes the walk of the recursive root it sits in
-    /// and nothing else (`RootSet::prunes` in `helper/src/paths.rs`): a shallow root inside
-    /// one still sees its children, and the excluded directory's own entry is still seen
-    /// from the directory it sits in. A recursive root's own creation, deletion or rename
-    /// is seen only by a watch on the directory it sits in: on its own watch
-    /// `IN_DELETE_SELF` and `IN_MOVE_SELF` only remove the watch
-    /// (`helper/src/watch_inotify.rs`). A root that was not a directory when the set was
-    /// given sees nothing.
+    /// Whether an inotify watch on the root set sees this path: the directory it sits in
+    /// has a watch. A root's own creation, deletion or rename is therefore seen only where
+    /// the directory it sits in is watched; elsewhere its own watch reports it as
+    /// `root_gone` (`rootsGone(at:renamed:)`).
     private func watched(_ path: Data) -> Bool {
+        hasWatch(Self.parent(of: path))
+    }
+
+    /// Whether the helper holds a watch on this directory: a shallow root, or a
+    /// directory a recursive root's walk reaches. An exclusion prunes the walk of the
+    /// recursive root it sits in and nothing else (`RootSet::prunes` in
+    /// `helper/src/paths.rs`): a shallow root inside one still sees its children, and the
+    /// excluded directory's own entry is still seen from the directory it sits in. A root
+    /// that was not a directory when the set was given, or that has gone since, has none.
+    private func hasWatch(_ directory: Data) -> Bool {
         let (shallow, recursive, excluded, unwatchable) = lock.withLock {
             (self.shallow, self.recursive, self.excluded, self.unwatchable)
         }
-        let parent = Self.parent(of: path)
-        if shallow.contains(parent) && !unwatchable.contains(parent) { return true }
+        if shallow.contains(directory) && !unwatchable.contains(directory) { return true }
         return recursive.contains { root in
-            !unwatchable.contains(root) && Self.isStrictlyUnder(path, root)
+            !unwatchable.contains(root) && Self.isAtOrUnder(directory, root)
                 && !excluded.contains {
-                    Self.isStrictlyUnder($0, root) && Self.isAtOrUnder(parent, $0)
+                    Self.isStrictlyUnder($0, root) && Self.isAtOrUnder(directory, $0)
                 }
         }
     }

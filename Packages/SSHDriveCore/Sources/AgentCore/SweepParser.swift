@@ -56,52 +56,65 @@ public enum SweepParser {
     /// `%p\0%y\0%s\0%T@\0%i\0%m\0%U\0%G\0` is eight fields per hit.
     private static let printfFieldCount = 8
 
+    /// The tag of a `gone` record, `gone\0<root>\0`, which the script prints before a
+    /// batch's `find` for each of its roots that is no longer a directory, the root spelled
+    /// as `find` was given it. Every path `find` prints begins with the root it was given,
+    /// `.` or `./name`, so a field that is exactly this tag is never a path.
+    public static let goneTag = Data("gone".utf8)
+
     /// Parses one sweep's output.
     ///
     /// The first NUL-delimited record is the server's `date +%s`, which the agent stores only
     /// once the results have been applied to the index (docs/design/change-detection.md).
-    /// Everything after it is either bare paths or eight-field records.
+    /// Everything after it is either bare paths or eight-field records, with a batch's
+    /// `gone` records ahead of its hits.
     ///
     /// A trailing partial record - the stream was cut, the channel died, the wrapper's
     /// heartbeat ran out mid-walk - is dropped rather than guessed. Half a record would
     /// otherwise become a hit with a truncated path, and a truncated path is a different
     /// file.
-    public static func parse(_ output: Data, usesPrintf: Bool) -> (serverTime: Int64?, hits: [SweepHit]) {
+    public static func parse(_ output: Data, usesPrintf: Bool)
+        -> (serverTime: Int64?, hits: [SweepHit], goneRoots: [Data])
+    {
         let records = nulDelimitedRecords(output)
-        guard let first = records.first else { return (nil, []) }
+        guard let first = records.first else { return (nil, [], []) }
         let serverTime = Int64(text(first))
-        let body = records.dropFirst()
-
-        guard usesPrintf else {
-            // A bare -print0 stream. An empty record cannot be a path, so it is dropped;
-            // that is the only thing a stray NUL can produce.
-            return (serverTime, body.filter { !$0.isEmpty }.map { SweepHit(path: $0) })
-        }
+        let fields = Array(records.dropFirst())
 
         var hits: [SweepHit] = []
-        var fields = Array(body)
-        // Whole records only: the last few fields of an interrupted hit are not a hit.
-        let complete = (fields.count / printfFieldCount) * printfFieldCount
-        fields.removeLast(fields.count - complete)
-        hits.reserveCapacity(complete / printfFieldCount)
+        var goneRoots: [Data] = []
         var index = 0
-        while index < complete {
-            let (seconds, nanoseconds) = timestamp(fields[index + 3])
-            hits.append(
-                SweepHit(
-                    path: fields[index],
-                    type: text(fields[index + 1]),
-                    size: Int64(text(fields[index + 2])),
-                    mtime: seconds,
-                    mtimeNanoseconds: nanoseconds,
-                    inode: Int64(text(fields[index + 4])),
-                    // `%m` is octal digits and nothing else; radix 8 is not a nicety.
-                    mode: Int64(text(fields[index + 5]), radix: 8),
-                    uid: Int64(text(fields[index + 6])),
-                    gid: Int64(text(fields[index + 7]))))
-            index += printfFieldCount
+        while index < fields.count {
+            if fields[index] == goneTag {
+                // A tag the stream was cut after is a partial record like any other.
+                guard index + 1 < fields.count else { break }
+                goneRoots.append(fields[index + 1])
+                index += 2
+            } else if !usesPrintf {
+                // A bare -print0 path. An empty record cannot be a path, so it is dropped;
+                // that is the only thing a stray NUL can produce.
+                if !fields[index].isEmpty { hits.append(SweepHit(path: fields[index])) }
+                index += 1
+            } else {
+                // Whole records only: the last few fields of an interrupted hit are not a hit.
+                guard index + printfFieldCount <= fields.count else { break }
+                let (seconds, nanoseconds) = timestamp(fields[index + 3])
+                hits.append(
+                    SweepHit(
+                        path: fields[index],
+                        type: text(fields[index + 1]),
+                        size: Int64(text(fields[index + 2])),
+                        mtime: seconds,
+                        mtimeNanoseconds: nanoseconds,
+                        inode: Int64(text(fields[index + 4])),
+                        // `%m` is octal digits and nothing else; radix 8 is not a nicety.
+                        mode: Int64(text(fields[index + 5]), radix: 8),
+                        uid: Int64(text(fields[index + 6])),
+                        gid: Int64(text(fields[index + 7]))))
+                index += printfFieldCount
+            }
         }
-        return (serverTime, hits)
+        return (serverTime, hits, goneRoots)
     }
 
     /// Splits on NUL, keeping only records that were actually terminated. Anything after

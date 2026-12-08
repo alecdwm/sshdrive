@@ -53,6 +53,16 @@ final class HelperEventTests: XCTestCase {
         XCTAssertEqual(events[5].message, "the kernel event queue overflowed")
     }
 
+    /// J17: the lines `helper/src/proto.rs` writes for a root whose own watch saw it go,
+    /// in both spellings of a path.
+    func testARootGoneLineNamesTheRoot() {
+        let events = decode(
+            #"{"op":"root_gone","path":"work/projects/app"}"# + "\n"
+                + #"{"op":"root_gone","path_b64":"Yf8="}"# + "\n")
+        XCTAssertEqual(events.map(\.kind), [.rootGone, .rootGone])
+        XCTAssertEqual(events.map(\.path), [Data("work/projects/app".utf8), Data([0x61, 0xff])])
+    }
+
     /// A JSON string is UTF-8 by definition and a server filename need not be
     /// (docs/design/names-and-attributes.md), so a name that is not text travels base64
     /// under its own key and comes back as the same bytes the index stores.

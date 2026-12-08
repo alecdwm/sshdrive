@@ -212,8 +212,14 @@ impl Watcher {
             let relative = watch.relative.clone();
             let recursive = watch.recursive;
             if events[index].fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0 {
+                // The watched directory itself went. The snapshot of the directory it sat
+                // in reports that, where that directory is watched; a root's need not be,
+                // so a root seen going only here says so itself.
                 self.watches.remove(&fd);
                 unsafe { libc::close(fd) };
+                if self.roots.is_root(&relative) && !self.parent_is_watched(&relative) {
+                    out.push_root_gone(relative);
+                }
                 continue;
             }
             let fresh = self.snapshot(&relative);
@@ -308,6 +314,11 @@ impl Watcher {
         fsmeta::lstat(&paths::absolute(&self.root, relative))
             .map(|s| s.meta)
             .unwrap_or_default()
+    }
+
+    fn parent_is_watched(&self, relative: &[u8]) -> bool {
+        paths::parent(relative)
+            .is_some_and(|parent| self.watches.values().any(|watch| watch.relative == parent))
     }
 }
 
