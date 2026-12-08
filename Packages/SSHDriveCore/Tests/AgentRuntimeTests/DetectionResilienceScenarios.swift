@@ -111,12 +111,14 @@ extension AgentScenarios {
             }
         }
 
-        /// Whether a cycle's reason is one of the two requests for a full sweep a sleep the
-        /// clocks saw makes: the helper's death asks for one, the wake path the look at the
-        /// clocks runs asks for another, and either can be the one the sweep answers.
+        /// Whether a cycle's reasons include one of the two requests for a full sweep a
+        /// sleep the clocks saw makes: the helper's death asks for one, the wake path the
+        /// look at the clocks runs asks for another, and the sweep may answer either or
+        /// both. A full sweep names every reason, separated by "; ".
         private static func isSleepSweepReason(_ reason: String?) -> Bool {
-            reason == "the helper stopped while the Mac slept"
-                || reason?.hasSuffix(", seen on the clocks") == true
+            (reason ?? "").components(separatedBy: "; ").contains {
+                $0 == "the helper stopped while the Mac slept" || $0.hasSuffix(", seen on the clocks")
+            }
         }
 
         /// **R27** - the Mac sleeps ten minutes with no power message - in and out of a dark wake -

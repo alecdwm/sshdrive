@@ -151,7 +151,10 @@ caught, then resumes:
 - At tier 0 it is a `readdir` of every root, with the [rotation](root-set.md) suspended for that
   one cycle.
 
-The same full sweep serves a fresh working-set anchor ([item index](item-index.md)).
+The same full sweep serves a fresh working-set anchor ([item index](item-index.md)). Several
+requests before one cycle are answered by one full sweep, which names them all in `status`. One
+that arrives while a cycle is listing is answered by the next cycle, because that listing may have
+run before whatever the request is about.
 
 Resuming the helper's stream is part of the reconnect, not of the next cycle. The stream runs on
 an exec channel of the connection that just went, so it is re-opened by the path that re-opens

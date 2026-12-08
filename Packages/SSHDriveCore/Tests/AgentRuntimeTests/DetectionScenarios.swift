@@ -849,6 +849,75 @@ extension AgentScenarios {
             _ = await manager.shutdownAll()
         }
 
+        /// **H17** - a full sweep names every reason asked for since the last one.
+        ///
+        /// A reconnect, a returning network path, a wake, a fresh anchor and the helper
+        /// each ask for a full sweep, and several often ask before one cycle runs: a wake
+        /// brings a network change and a reconnect with it. The cycle that answers them
+        /// names them all on `status`'s last-cycle line, in the order they asked and each
+        /// once, and forgets them once it has taken them. One asked for while a cycle is
+        /// listing is left for the next cycle, because that listing may have run before
+        /// whatever the request is about.
+        @Test func h17AFullSweepNamesEveryReasonAskedFor() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            try await Self.seed(fake, directory: "Docs", files: 3)
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment, now: harness.clock.now())
+
+            /// The last cycle's reasons as `status` has them, or nil for an ordinary
+            /// cycle.
+            func reasons() async -> [String]? {
+                let last = await detector.status()["lastCycle"] as? [String: Any] ?? [:]
+                guard last["full"] as? Bool == true else {
+                    #expect(last["reason"] as? String == "cycle")
+                    return nil
+                }
+                return (last["reason"] as? String ?? "").components(separatedBy: "; ")
+            }
+
+            await detector.runCycle()
+            #expect(await reasons() == ["first cycle"])
+            await detector.runCycle()
+            #expect(await reasons() == nil, "H17: taken by the cycle that answered them")
+
+            await detector.requestFullSweep(reason: "network up")
+            await detector.requestFullSweep(reason: "reconnect")
+            await detector.requestFullSweep(reason: "network up")
+            await detector.runCycle()
+            #expect(await reasons() == ["network up", "reconnect"], "H17: in order, each once")
+            await detector.runCycle()
+            #expect(await reasons() == nil)
+
+            // A reconnect while the cycle is listing.
+            await fake.setOnReaddir { _ in
+                await detector.requestFullSweep(reason: "reconnect")
+            }
+            await detector.runCycle()
+            await fake.setOnReaddir(nil)
+            #expect(await reasons() == nil, "H17: that cycle was not asked before it listed")
+            await detector.runCycle()
+            #expect(await reasons() == ["reconnect"], "H17: the next one answers it")
+
+            // A sweep asked for by hand is one more reason, and the insurance pass is the
+            // reason only when nothing else asked.
+            await detector.requestFullSweep(reason: "working-set anchor expired")
+            await detector.runCycle(forceFull: true)
+            #expect(
+                await reasons()
+                    == ["working-set anchor expired", ChangeDetector.forcedSweepReason])
+            harness.clock.advance(PollSchedule.insuranceInterval)
+            await detector.runCycle()
+            #expect(await reasons() == ["30-minute insurance sweep"])
+        }
+
         // MARK: Fixtures
 
         /// Every `viewed` row in the index, by path, with the time it was enumerated at.

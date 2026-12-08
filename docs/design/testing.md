@@ -611,6 +611,7 @@ fault they apply.
 | H14 | The whole sweep in the channel's opening read |
 | H15 | A `viewed` root survives an agent restart |
 | H16 | The sweep reports a root that has gone |
+| H17 | A full sweep names every reason asked for since the last |
 
 ### J - remote execution and the helper
 
