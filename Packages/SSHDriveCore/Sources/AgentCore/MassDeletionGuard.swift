@@ -181,6 +181,103 @@ public struct MassDeletionGuard: Sendable {
         return now >= firstMissing + secondRecheck
     }
 
+    // MARK: What `status` says
+
+    /// What happens next to a held deletion. `sshdrive status` prints this, not the time
+    /// stored in the `held` row: that time is when the re-check was booked for, and a row
+    /// can outlive it.
+    public enum NextStep: Equatable, Sendable {
+        /// The directory is re-listed at this time.
+        case recheck(at: Double)
+        /// The booked time has passed and the next cycle re-lists the directory. A booked
+        /// re-check runs in the first cycle at or after its time, and a row whose
+        /// re-checks are done stays due until a listing applies the deletion or finds the
+        /// item back.
+        case nextCycle
+        /// The item, or something beneath it, has an edit the system has not uploaded.
+        /// Every re-check holds it again while the upload waits, so no time can be given.
+        case upload
+    }
+
+    /// One held row, as much of it as `statusLines` reads.
+    public struct HeldEntry: Sendable {
+        public var path: Data
+        public var directory: Data
+        public var recheckAt: Double
+
+        public init(path: Data, directory: Data, recheckAt: Double) {
+            self.path = path
+            self.directory = directory
+            self.recheckAt = recheckAt
+        }
+    }
+
+    /// One line of the held-deletions block: the deletions held in one directory that
+    /// one thing releases.
+    public struct StatusLine: Equatable, Sendable {
+        public var directory: Data
+        public var count: Int
+        public var next: NextStep
+
+        public init(directory: Data, count: Int, next: NextStep) {
+            self.directory = directory
+            self.count = count
+            self.next = next
+        }
+    }
+
+    /// The next step for one held path. `awaitingUpload` is whether the path is in the
+    /// set the guard holds a deletion for: the paths awaiting an upload and their
+    /// ancestors (`withAncestors`).
+    public static func nextStep(recheckAt: Double, awaitingUpload: Bool, now: Double) -> NextStep {
+        if awaitingUpload { return .upload }
+        return recheckAt > now ? .recheck(at: recheckAt) : .nextCycle
+    }
+
+    /// The held-deletions block of `status`, one line per directory and per next step:
+    /// the deletions an upload releases are a line of their own, and the rest of the
+    /// directory goes at its earliest re-check, the next cycle if any of them is
+    /// overdue. Ordered by directory, then re-checks before uploads.
+    public static func statusLines(
+        _ held: [HeldEntry], pending: Set<Data>, now: Double
+    ) -> [StatusLine] {
+        let pending = withAncestors(pending)
+        var clock: [Data: (count: Int, next: NextStep)] = [:]
+        var upload: [Data: Int] = [:]
+        for entry in held {
+            let step = nextStep(
+                recheckAt: entry.recheckAt, awaitingUpload: pending.contains(entry.path),
+                now: now)
+            guard step != .upload else {
+                upload[entry.directory, default: 0] += 1
+                continue
+            }
+            let earlier = clock[entry.directory].map { earliest($0.next, step) } ?? step
+            clock[entry.directory] = ((clock[entry.directory]?.count ?? 0) + 1, earlier)
+        }
+        var lines: [StatusLine] = []
+        for directory in Set(clock.keys).union(upload.keys).sorted(by: {
+            $0.lexicographicallyPrecedes($1)
+        }) {
+            if let group = clock[directory] {
+                lines.append(StatusLine(directory: directory, count: group.count, next: group.next))
+            }
+            if let count = upload[directory] {
+                lines.append(StatusLine(directory: directory, count: count, next: .upload))
+            }
+        }
+        return lines
+    }
+
+    /// The sooner of two re-checks, neither of them `.upload`. A booked re-check runs in
+    /// the first cycle at or after its time, so none comes before the next cycle.
+    private static func earliest(_ first: NextStep, _ second: NextStep) -> NextStep {
+        if case .recheck(let a) = first, case .recheck(let b) = second {
+            return .recheck(at: min(a, b))
+        }
+        return .nextCycle
+    }
+
     /// The `sshdrive status` line: "14 deletions held in Photos".
     private static func reasonLine(held: Int, directory: Data, isLocationRoot: Bool) -> String? {
         guard held > 0 else { return nil }

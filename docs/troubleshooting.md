@@ -416,7 +416,8 @@ Also:
 That is the mass-deletion guard ([remote change detection](design/change-detection.md)). A
 change that removes at least half a directory and at least 20 items, or empties a non-empty
 root, is held rather than applied, and checked again at 5 and 30 minutes. Deletions of files
-with an unsaved local edit are always held.
+with an unsaved local edit are always held, until the edit has uploaded: `status` says
+`waiting for an upload to finish` for those.
 
 ```sh
 sshdrive status nas               # how many are held, and why

@@ -383,6 +383,11 @@ form. The first line is name, destination, mounted, state word and cache TTL. Be
 12. the capability report
 
 A line with nothing to say is left out, except held deletions, which reads `0 held deletions`.
+Held deletions are one line per directory and per what releases them, as the agent groups them:
+`14 deletion(s) held in Photos, re-check at 14:32`, `re-check at the next cycle` once the time
+booked for the re-check has passed, and `waiting for an upload to finish` for the deletions held
+because an edit under them has not been uploaded
+([change detection](change-detection.md#mass-deletion-guard)).
 The transfer, identity-probe, cache and pin lines need the location's runtime and are absent
 until it has started. Pending uploads and conflicts are not part of the report.
 

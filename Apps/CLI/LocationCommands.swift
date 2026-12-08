@@ -615,19 +615,21 @@ struct Status: ParsableCommand {
                     + "\(row["name"] as? String ?? "") shows the tree)")
             }
             // "0 held deletions" on the Sync line, and "14 deletions held in Photos,
-            // re-check at 14:32" when there are any (docs/design/change-detection.md).
+            // re-check at 14:32" when there are any (docs/design/change-detection.md). The
+            // agent groups them and says what releases each group: a re-check, at a time or
+            // at the next cycle, or an upload.
             let held = row["heldDeletions"] as? [[String: Any]] ?? []
             if held.isEmpty {
                 print("       0 held deletions")
             } else {
-                let byDirectory = Dictionary(grouping: held) {
-                    ($0["directory"] as? String ?? "")
-                }
-                for (directory, entries) in byDirectory.sorted(by: { $0.key < $1.key }) {
-                    let next = entries.compactMap { $0["recheckAt"] as? Double }.min() ?? 0
-                    print("       \(entries.count) deletion(s) held in "
-                        + "\(directory.isEmpty ? "the location root" : directory)"
-                        + ", re-check at \(CapabilityRendering.clock(next))")
+                for line in row["heldLines"] as? [[String: Any]] ?? [] {
+                    let directory = line["directory"] as? String ?? ""
+                    let next = line["awaitingUpload"] as? Bool == true
+                        ? ", waiting for an upload to finish"
+                        : ", re-check at "
+                            + CapabilityRendering.clock(line["recheckAt"] as? Double ?? 0)
+                    print("       \(line["count"] as? Int ?? 0) deletion(s) held in "
+                        + "\(directory.isEmpty ? "the location root" : directory)" + next)
                 }
                 print("       apply them now with: sshdrive accept-deletions "
                     + "\(row["name"] as? String ?? "")")
@@ -696,7 +698,8 @@ enum CapabilityRendering {
     }
 
     /// A wall-clock time, which is how a guard re-check is printed:
-    /// "14 deletions held in Photos, re-check at 14:32".
+    /// "14 deletions held in Photos, re-check at 14:32". The agent sends 0 for a re-check
+    /// whose time has passed, which the next cycle runs.
     static func clock(_ timestamp: Double) -> String {
         guard timestamp > 0 else { return "the next cycle" }
         let formatter = DateFormatter()

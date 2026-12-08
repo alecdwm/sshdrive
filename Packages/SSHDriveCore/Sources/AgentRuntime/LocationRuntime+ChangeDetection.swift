@@ -203,17 +203,13 @@ extension LocationRuntime {
         return applied
     }
 
-    /// The `status` line: "14 deletions held in Photos, re-check at 14:32".
+    /// Every held deletion, from the writer's own connection, for `debug held` and
+    /// `accept-deletions`; `status` reads the same entries through its reader
+    /// (`StatusIndexReader.heldEntry`).
     public func heldReport() throws -> [[String: Any]] {
-        try index.heldRows().map { row in
-            [
-                "path": String(decoding: row.path, as: UTF8.self),
-                "directory": String(decoding: row.dir, as: UTF8.self),
-                "firstMissing": row.firstMissing,
-                "recheckAt": row.recheckAt,
-                "checks": row.checks,
-                "reason": row.reason,
-            ]
+        let awaiting = MassDeletionGuard.withAncestors(pendingPaths)
+        return try index.heldRows().map { row in
+            StatusIndexReader.heldEntry(row: row, awaitingUpload: awaiting.contains(row.path))
         }
     }
 

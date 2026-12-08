@@ -678,7 +678,8 @@ extension AgentScenarios {
             // read opens it.
             let missing = harness.container.appendingPathComponent("nowhere/index.sqlite")
             let reader = StatusIndexReader(locationID: "unstarted", path: missing.path)
-            let empty = await reader.report(hiddenReasons: [:], materialized: [])
+            let empty = await reader.report(
+                hiddenReasons: [:], materialized: [], pending: [], now: harness.clock.now())
             #expect(empty.unavailable == "this location has no index yet")
             #expect(empty.pins.isEmpty)
             #expect(empty.cacheCandidates.isEmpty)
@@ -686,8 +687,140 @@ extension AgentScenarios {
             try FileManager.default.createDirectory(
                 at: missing.deletingLastPathComponent(), withIntermediateDirectories: true)
             _ = try IndexWriter(path: missing.path)
-            let born = await reader.report(hiddenReasons: [:], materialized: [])
+            let born = await reader.report(
+                hiddenReasons: [:], materialized: [], pending: [], now: harness.clock.now())
             #expect(born.unavailable == nil, "N11: the same reader opens it once it exists")
+
+            await harness.manager.dropRuntime(locationID: location.id)
+        }
+
+        /// **N12** - `status` says what releases a held deletion.
+        ///
+        /// The `held` row stores the time its next re-check was booked for, and a row can
+        /// outlive that time (docs/design/change-detection.md). A deletion held because an
+        /// edit under it waits to upload is held again by every re-check: after the second
+        /// its row keeps the time that re-check was booked for, so a line built from the
+        /// row promises a re-check at a time already past, and nothing happens then. A
+        /// bulk hold whose time has come is re-checked by the next cycle, which on an idle
+        /// location is up to ten minutes later. So the agent says what happens next: a
+        /// re-check at the booked time, a re-check at the next cycle, or an upload.
+        @Test func n12StatusSaysWhatReleasesAHeldDeletion() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let runtime = try await harness.manager.runtime(for: location)
+            try await harness.manager.addDomain(for: location)
+            // The cycles are driven by hand, at the times the scenario chooses.
+            let detector = try #require(await harness.manager.detector(locationID: location.id))
+            await detector.stop()
+            let fake = try #require(await runtime.transport as? FakeTransport)
+
+            for directory in ["Photos", "Work"] {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            for index in 0 ..< 40 {
+                try await fake.apply(
+                    .createFile(
+                        path: try RelativePath(string: "Photos/p\(index).jpg"),
+                        contents: Data("p\(index)".utf8), mode: 0o644))
+            }
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Work/note.txt"), contents: Data("n".utf8),
+                    mode: 0o644))
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in ["Photos", "Work"] {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+
+            // 30 of the 40 photos go, which the guard holds in bulk, and so does `Work`,
+            // with an edit to the note the system has not uploaded: held as its ancestor.
+            for index in 0 ..< 30 {
+                try await fake.apply(
+                    .delete(
+                        path: try RelativePath(string: "Photos/p\(index).jpg"), recursive: false))
+            }
+            try await fake.apply(.delete(path: try RelativePath(string: "Work"), recursive: true))
+            let (note, _) = try await runtime.identifier(forPath: "Work/note.txt")
+            harness.replica.setPendingItems(
+                [PendingItem(identifier: note, isUploading: true, isDownloading: false)],
+                locationID: location.id)
+
+            let first = harness.clock.now()
+            var application = await detector.runCycle(forceFull: true, now: first)
+            #expect(application.held == 31, "N12: 30 in bulk and the directory with the edit")
+
+            /// The held-deletion lines of one `status`, and its held rows by path.
+            func status() async throws -> (lines: [[String: Any]], rows: [String: [String: Any]]) {
+                let report = try await harness.control("status", ["name": "nas"])
+                let row = try #require((report["locations"] as? [[String: Any]])?.first)
+                let entries = row["heldDeletions"] as? [[String: Any]] ?? []
+                var rows: [String: [String: Any]] = [:]
+                for entry in entries { rows[entry["path"] as? String ?? ""] = entry }
+                return (row["heldLines"] as? [[String: Any]] ?? [], rows)
+            }
+
+            // Booked: the bulk hold's first re-check, five minutes out. The edit's hold
+            // carries no time at all.
+            var (lines, rows) = try await status()
+            #expect(lines.count == 2, "N12: \(lines)")
+            #expect(lines.first?["directory"] as? String == "", "N12: Work sits in the root")
+            #expect(lines.first?["count"] as? Int == 1)
+            #expect(lines.first?["awaitingUpload"] as? Bool == true)
+            #expect(lines.first?["recheckAt"] == nil, "N12: an upload is not a time")
+            #expect(lines.last?["directory"] as? String == "Photos")
+            #expect(lines.last?["count"] as? Int == 30)
+            #expect(
+                lines.last?["recheckAt"] as? Double == first + MassDeletionGuard.firstRecheck,
+                "N12: the booked re-check, while it is ahead")
+            #expect(rows["Work"]?["awaitingUpload"] as? Bool == true)
+            #expect(rows["Photos/p0.jpg"]?["awaitingUpload"] as? Bool == false)
+
+            // Overdue: the time has come and no cycle has run since. The next cycle runs
+            // the re-check, which is what the line says rather than a time gone by.
+            harness.clock.advance(MassDeletionGuard.firstRecheck + 100)
+            (lines, _) = try await status()
+            #expect(
+                lines.last?["recheckAt"] as? Double == 0,
+                "N12: 0 is the next cycle: \(lines)")
+
+            // The late re-check, and the second, on time. The 30 photos are gone for
+            // good; the edit's hold outlives both re-checks.
+            application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.listedDirectories > 0, "N12: the overdue re-check ran")
+            harness.clock.advance(
+                MassDeletionGuard.secondRecheck - MassDeletionGuard.firstRecheck - 100)
+            #expect(harness.clock.now() == first + MassDeletionGuard.secondRecheck)
+            application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.deleted == 30, "N12: the bulk hold ran its course")
+
+            harness.clock.advance(60)
+            (lines, rows) = try await status()
+            let work = try #require(rows["Work"])
+            #expect(rows.count == 1, "N12: only the edit's hold is left: \(rows.keys)")
+            #expect(((work["checks"] as? Int64) ?? 0) >= 2, "N12: both re-checks have run")
+            #expect(
+                (work["recheckAt"] as? Double ?? 0) < harness.clock.now(),
+                "N12: the row keeps a time already past")
+            #expect(lines.count == 1, "N12: \(lines)")
+            #expect(lines.first?["awaitingUpload"] as? Bool == true)
+            #expect(lines.first?["recheckAt"] == nil, "N12: and status does not print it")
+
+            // Every cycle re-lists it and holds it again while the edit waits.
+            application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.held >= 1, "N12: held again")
+            #expect(try await status().lines.first?["awaitingUpload"] as? Bool == true)
+
+            // The system lets go of the edit: the first cycle after that applies the
+            // deletion, its re-checks long done.
+            harness.replica.setPendingItems([], locationID: location.id)
+            harness.clock.advance(60)
+            application = await detector.runCycle(now: harness.clock.now())
+            #expect(application.deleted >= 1, "N12: applied once nothing waits to upload")
+            (lines, rows) = try await status()
+            #expect(lines.isEmpty && rows.isEmpty, "N12: nothing is held")
 
             await harness.manager.dropRuntime(locationID: location.id)
         }

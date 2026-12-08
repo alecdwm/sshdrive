@@ -41,6 +41,8 @@ public actor StatusIndexReader {
         /// The held deletions, and how many of them.
         public var held: [[String: Any]] = []
         public var heldCount = 0
+        /// The lines `status` prints for them (`heldLines`).
+        public var heldLines: [[String: Any]] = []
         /// The watch bookkeeping, as `LocationRuntime.watchReport` reported it
         /// from the writer: the stored tier, the sweep's server clock, the last full
         /// sweep, and the root set's size and rotation period.
@@ -109,8 +111,12 @@ public actor StatusIndexReader {
     ///   - materialized: the identifiers the system says it holds content for, or nil for
     ///     an unmounted location, which has no replica to walk. Nil skips the cache and pin
     ///     download counts rather than reporting them as zero.
+    ///   - pending: the paths the last cycle found awaiting an upload, which the guard
+    ///     holds a deletion for whatever its re-checks find.
+    ///   - now: what the held deletions' next steps are measured against.
     public func report(
-        hiddenReasons: [Data: String], materialized: [String]?
+        hiddenReasons: [Data: String], materialized: [String]?, pending: Set<Data>,
+        now: Double
     ) -> Report {
         var report = Report()
         guard !closedForRestore else {
@@ -137,8 +143,12 @@ public actor StatusIndexReader {
                 StatusIndexReader.notShownEntry(row: $0, hiddenReasons: hiddenReasons)
             }
             let held = try index.heldRows()
-            report.held = held.map(StatusIndexReader.heldEntry(row:))
+            let awaiting = MassDeletionGuard.withAncestors(pending)
+            report.held = held.map {
+                StatusIndexReader.heldEntry(row: $0, awaitingUpload: awaiting.contains($0.path))
+            }
             report.heldCount = held.count
+            report.heldLines = StatusIndexReader.heldLines(held, pending: pending, now: now)
             report.watch = try StatusIndexReader.watchFields(index)
             if let materialized {
                 report.cacheCandidates = try materialized.compactMap {
@@ -181,9 +191,11 @@ public actor StatusIndexReader {
         }
     }
 
-    /// One held-deletion line for `status`: "14 deletions held in Photos, re-check at
-    /// 14:32".
-    public static func heldEntry(row: IndexWriter.HeldRow) -> [String: Any] {
+    /// One held deletion, as `status --json` and `debug held` give it: the `held` row,
+    /// whose `recheckAt` is the time the re-check was booked for, and whether an upload
+    /// is what holds it. Static and shared so the writer's `heldReport()` and this reader
+    /// cannot describe the same row differently.
+    public static func heldEntry(row: IndexWriter.HeldRow, awaitingUpload: Bool) -> [String: Any] {
         [
             "path": String(decoding: row.path, as: UTF8.self),
             "directory": String(decoding: row.dir, as: UTF8.self),
@@ -191,7 +203,32 @@ public actor StatusIndexReader {
             "recheckAt": row.recheckAt,
             "checks": row.checks,
             "reason": row.reason,
+            "awaitingUpload": awaitingUpload,
         ]
+    }
+
+    /// The held-deletions block of `status`, one entry per line
+    /// (`MassDeletionGuard.statusLines`): "14 deletion(s) held in Photos, re-check at
+    /// 14:32". An entry carries `recheckAt`, which is 0 when the next cycle re-checks
+    /// the directory, or `awaitingUpload` when an upload is what releases them.
+    public static func heldLines(
+        _ rows: [IndexWriter.HeldRow], pending: Set<Data>, now: Double
+    ) -> [[String: Any]] {
+        let entries = rows.map {
+            MassDeletionGuard.HeldEntry(path: $0.path, directory: $0.dir, recheckAt: $0.recheckAt)
+        }
+        return MassDeletionGuard.statusLines(entries, pending: pending, now: now).map { line in
+            var out: [String: Any] = [
+                "directory": String(decoding: line.directory, as: UTF8.self),
+                "count": line.count,
+            ]
+            switch line.next {
+            case .recheck(let at): out["recheckAt"] = at
+            case .nextCycle: out["recheckAt"] = 0.0
+            case .upload: out["awaitingUpload"] = true
+            }
+            return out
+        }
     }
 
     /// One TTL candidate. The rule itself is `EvictionPlan`'s; this is only the row.
