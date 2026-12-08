@@ -40,6 +40,8 @@ actor HelperStream {
         case failed(String)
     }
 
+    /// The root set as the helper takes it, every path in the index's spelling: relative to
+    /// the location root, the location root itself empty, never the sweep's `./name`.
     struct Roots: Equatable, Sendable {
         var shallow: [Data]
         var recursive: [Data]

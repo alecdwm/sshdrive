@@ -455,7 +455,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 158 ids in the fifteen families A to Q, and 143 of them are named in `Tests/`. The
+There are 159 ids in the fifteen families A to Q, and 144 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -620,6 +620,7 @@ fault they apply.
 | J13 | The exec channel dies 255 with no stderr |
 | J14 | The login-shell snapshot, per shell |
 | J15 | The wrapper ends with its child |
+| J16 | An exclusion reaches the helper |
 
 ### K - transport and `ssh`
 

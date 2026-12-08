@@ -46,14 +46,17 @@ fn glob(pattern: &[u8], name: &[u8]) -> bool {
     p == pattern.len()
 }
 
-/// The scope the helper watches, as the agent sends it (docs/design/root-set.md).
+/// The scope the helper watches, as the agent sends it (docs/design/root-set.md). Every
+/// path is relative to the location root in the index's spelling, the location root
+/// itself the empty path, exactly like the paths the events carry.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct RootSet {
-    /// Watched one level deep: the `materialized` and `viewed` reasons.
+    /// Watched one level deep: the `materialized`, `viewed` and `holdsPin` reasons.
     pub shallow: Vec<Vec<u8>>,
     /// Watched recursively: pin roots.
     pub recursive: Vec<Vec<u8>>,
-    /// Subtrees pruned out of a recursive root: excluded markers under a pin.
+    /// Subtrees pruned out of the recursive root each one sits in: excluded markers under
+    /// a pin.
     pub excluded: Vec<Vec<u8>>,
 }
 
@@ -62,9 +65,22 @@ impl RootSet {
         self.shallow.len() + self.recursive.len()
     }
 
-    /// True when `path` (relative, bytes) is inside an excluded subtree.
-    pub fn is_excluded(&self, path: &[u8]) -> bool {
-        self.excluded.iter().any(|e| is_at_or_under(path, e))
+    /// True when an exclusion strictly inside `root` is at or above `path`, so the
+    /// recursive walk of `root` stops before it reaches `path`.
+    ///
+    /// An exclusion prunes the walk of the recursive root it sits in and nothing else,
+    /// which is the rule the tier 1 sweep follows by giving its prunes to the recursive
+    /// `find` alone. A root at or under an exclusion is a root of its own - a directory
+    /// opened inside the excluded subtree, the directory a file re-pinned there sits in,
+    /// a directory re-pinned there - and its own watch is never pruned.
+    pub fn prunes(&self, root: &[u8], path: &[u8]) -> bool {
+        self.excluded.iter().any(|e| is_strictly_under(e, root) && is_at_or_under(path, e))
+    }
+
+    /// True when the recursive watch of some recursive root reaches `path`: `path` is at
+    /// or under that root and no exclusion inside the root is at or above it.
+    pub fn is_walked(&self, path: &[u8]) -> bool {
+        self.recursive.iter().any(|root| is_at_or_under(path, root) && !self.prunes(root, path))
     }
 }
 
@@ -77,6 +93,12 @@ pub fn is_at_or_under(path: &[u8], prefix: &[u8]) -> bool {
         return true;
     }
     path.len() > prefix.len() && path.starts_with(prefix) && path[prefix.len()] == b'/'
+}
+
+/// `is_at_or_under` without the equal case. Everything but the location root itself is
+/// strictly under the location root.
+pub fn is_strictly_under(path: &[u8], prefix: &[u8]) -> bool {
+    path != prefix && is_at_or_under(path, prefix)
 }
 
 /// Joins a relative path to the absolute root. An empty relative path is the root itself.
@@ -219,9 +241,45 @@ mod tests {
 
     #[test]
     fn exclusions_prune_whole_subtrees() {
-        let set = RootSet { excluded: vec![b"pin/big".to_vec()], ..Default::default() };
-        assert!(set.is_excluded(b"pin/big"));
-        assert!(set.is_excluded(b"pin/big/deep/file"));
-        assert!(!set.is_excluded(b"pin/bigger"));
+        let set = RootSet {
+            recursive: vec![b"pin".to_vec()],
+            excluded: vec![b"pin/big".to_vec()],
+            ..Default::default()
+        };
+        assert!(set.prunes(b"pin", b"pin/big"));
+        assert!(set.prunes(b"pin", b"pin/big/deep/file"));
+        assert!(!set.prunes(b"pin", b"pin/bigger"));
+        assert!(set.is_walked(b"pin"));
+        assert!(set.is_walked(b"pin/bigger"));
+        assert!(!set.is_walked(b"pin/big"));
+        assert!(!set.is_walked(b"pin/big/deep"));
+    }
+
+    /// The exclusion belongs to the walk of the pin it sits in. A directory re-pinned
+    /// inside it is walked by its own recursive root, and a pin on the location root sees
+    /// every exclusion as inside it.
+    #[test]
+    fn an_exclusion_prunes_only_the_recursive_root_it_sits_in() {
+        let set = RootSet {
+            recursive: vec![b"Projects".to_vec(), b"Projects/archive/2026".to_vec()],
+            excluded: vec![b"Projects/archive".to_vec()],
+            ..Default::default()
+        };
+        assert!(set.prunes(b"Projects", b"Projects/archive/2026"));
+        assert!(!set.prunes(b"Projects/archive/2026", b"Projects/archive/2026/q1"));
+        assert!(set.is_walked(b"Projects/archive/2026/q1"));
+        assert!(!set.is_walked(b"Projects/archive/2025"));
+        // A walk that starts at the exclusion, as a shallow root there does, is not
+        // pruned by it.
+        assert!(!set.prunes(b"Projects/archive", b"Projects/archive/2025"));
+
+        let everything = RootSet {
+            recursive: vec![Vec::new()],
+            excluded: vec![b"big".to_vec()],
+            ..Default::default()
+        };
+        assert!(!everything.is_walked(b"big/x"));
+        assert!(everything.is_walked(b"bigger/x"));
+        assert!(everything.is_walked(b""));
     }
 }

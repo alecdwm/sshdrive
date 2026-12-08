@@ -678,13 +678,15 @@ public actor ChangeDetector {
         }
     }
 
+    /// The root set in the helper's spelling, which is the index's: every path relative to
+    /// the location root, the location root itself empty, the exclusions from the same
+    /// `RootSet` as the roots (docs/design/change-detection.md, the NDJSON protocol).
+    /// `excludedSweepPaths()` is spelled `./name` for `find` and is tier 1's alone.
     private func currentHelperRoots() async -> HelperStream.Roots {
         guard let set = try? await runtime.currentRootSet() else { return HelperStream.Roots() }
         let split = set.sweepRoots()
-        let excluded = (try? await runtime.excludedSweepPaths()) ?? []
         return HelperStream.Roots(
-            shallow: split.shallow, recursive: split.recursive,
-            excluded: excluded.map { Data($0.utf8) })
+            shallow: split.shallow, recursive: split.recursive, excluded: set.exclusions)
     }
 
     private func pushRootsToHelper() async {

@@ -585,11 +585,21 @@ public final class ResilienceHarness: @unchecked Sendable {
             let set = try? await runtime.currentRootSet()
         else { return ["C4: no runtime"] }
         let roots = set.sweepRoots()
+        // What the helper watches: an exclusion prunes the walk of the recursive root it
+        // sits in, so a path whose directory is at or under one is seen only through a
+        // root of its own (`RootSet::prunes` in `helper/src/paths.rs`).
         func isWatched(_ path: String) -> Bool {
             let bytes = Data(path.utf8)
             let parent = bytes.lastIndex(of: 0x2F).map { Data(bytes[bytes.startIndex ..< $0]) } ?? Data()
             if roots.shallow.contains(parent) { return true }
-            return roots.recursive.contains { $0.isEmpty || bytes == $0 || RootSet.isStrictlyUnder(bytes, root: $0) }
+            return roots.recursive.contains { root in
+                let under = root.isEmpty || bytes == root || RootSet.isStrictlyUnder(bytes, root: root)
+                let pruned = set.exclusions.contains { exclusion in
+                    RootSet.isStrictlyUnder(exclusion, root: root)
+                        && (parent == exclusion || RootSet.isStrictlyUnder(parent, root: exclusion))
+                }
+                return under && !pruned
+            }
         }
         var paths: [String] = []
         for entry in host.journal.dropFirst(journalStart) {

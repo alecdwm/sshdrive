@@ -23,7 +23,7 @@ sshdrive-helper sweep --root <dir> [--since <epoch seconds>] [--shallow P]…
 |---|---|
 | Linux | inotify, read directly, not `inotifywait` (`docs/design/change-detection.md`), which is not installed on a NAS and does not expose the rename cookie |
 | FreeBSD, macOS | kqueue on **directories** plus its own `sweep` every 60 s. kqueue reports a content change only through a descriptor held open on each watched *file*, and a hundred thousand of those does not fit; `status` says `helper (kqueue + 60s sweep)` rather than claiming push latency |
-| Scope | the root set (`docs/design/root-set.md`), sent on stdin and applied live: `--shallow` roots are watched one level deep, `--recursive` roots all the way down, `--exclude` prunes a subtree |
+| Scope | the root set (`docs/design/root-set.md`), sent on stdin and applied live: `--shallow` roots are watched one level deep, `--recursive` roots all the way down, `--exclude` prunes a subtree out of the recursive root it sits in. A root at or under an exclusion is still watched as a root |
 | Ignored | `.sshdrive-upload-*`, `.*.swp`, `*~`, `.#*`, `4913`. **`.git` is deliberately not on the list**: a repository browsed through the mount must show a current `.git` |
 | Containment | symlinks are never followed (`IN_DONT_FOLLOW`, `O_NOFOLLOW`), so a directory swapped for a link to `/etc` yields the link and nothing under it (`docs/design/security.md`) |
 | Coalescing | a burst on one path leaves the server as one line; a batch over 5,000 events becomes a single `overflow`, which the agent answers with a sweep |
@@ -58,6 +58,10 @@ On **stdin** the agent sends `.` as a ping every 15 s and, when the root set cha
 ```json
 {"op":"roots","shallow":["a","b/c"],"recursive":["pin"],"excluded":["pin/big"]}
 ```
+
+Its paths are spelled the way the events spell theirs: relative to `--root`, the root
+itself `""`, never the `./name` a sweep root is spelled for `find`. A path that is not UTF-8
+travels as `{"b64":…}`.
 
 Sixty seconds without a line, or EOF, and the helper exits. That is a second, independent
 kill switch beside the heartbeat wrapper.
@@ -115,12 +119,14 @@ code even over ssh) and rewrites the manifest over all of them
 
 ## Tests
 
-`cargo test` in this directory. 54 tests, no network and no server: the protocol's framing
+`cargo test` in this directory. 63 tests, no network and no server: the protocol's framing
 and escaping, the coalescer's merge table, the sweep against a real temporary tree
 (depth, the ctime window, exclusions, the ignore list, a symlinked directory, a fifo), the
 inotify watcher against a real temporary tree (create/modify/rename/delete, a `chmod`, a new
 subdirectory under a recursive root, a burst coalescing to one line, a move out of the
-watched set), the stdin control framing, and SHA-256 against the published vectors.
+watched set, a root inside an excluded subtree), the root set exactly as the agent sends it
+on stdin and on the argv, the stdin control framing, and SHA-256 against the published
+vectors.
 
 The kqueue build is compiled for FreeBSD and macOS but is **not** exercised anywhere: the
 testbed is Linux containers and the build VM cannot host a BSD. Its tests are the Linux ones
