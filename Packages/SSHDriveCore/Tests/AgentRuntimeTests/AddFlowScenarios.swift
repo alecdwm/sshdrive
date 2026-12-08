@@ -951,6 +951,10 @@ extension AgentScenarios.AddFlowScenarios {
             terminal.prompts.map(\.prompt)
                 == [OpenSSHPrompts.password(user: "alec", host: "nas")],
             "Q10: the prompt reached the terminal")
+        #expect(
+            terminal.prompts.first?.detail.hasPrefix(
+                "It will be stored in your keychain as the password for alec@nas.") == true,
+            "the banner names the item the answer becomes")
         #expect(terminal.unscripted.isEmpty)
         #expect(try bed.store.secret(forKey: account) == "spike-password", "Q10: and is stored")
         #expect(try await bed.locations.first?.secrets == [account])

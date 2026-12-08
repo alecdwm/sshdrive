@@ -210,12 +210,12 @@ final class CollectConnection: AddFlow.AttemptRunning, @unchecked Sendable {
         switch request.prompt {
         case .passphrase:
             kind = "passphrase"
-            detail = request.key.map { "It will be stored in your keychain as \($0.report)." } ?? ""
+            detail = request.key.map { "It will be stored in your keychain as \($0.subject)." } ?? ""
             detail += "\nPress Enter to skip this key and let ssh try the next one."
         case .password, .keyboardInteractivePassword:
             kind = "password"
             lock.lock(); sawPasswordPrompt = true; lock.unlock()
-            detail = request.key.map { "It will be stored in your keychain as \($0.report)." } ?? ""
+            detail = request.key.map { "It will be stored in your keychain as \($0.subject)." } ?? ""
             // A user whose only key lives in 1Password and whose server also accepts
             // passwords would otherwise type a password and end up with a location that
             // quietly authenticates by password.
