@@ -144,6 +144,9 @@ final class ProxyCommandQuotingTests: XCTestCase {
 
     func testHandWrittenSSHProxyCommandIsDetected() {
         XCTAssertTrue(ProxyChainBuilder.isHandWrittenSSHProxyCommand("ssh -W %h:%p bastion"))
+        XCTAssertTrue(ProxyChainBuilder.isHandWrittenSSHProxyCommand("exec ssh -W %h:%p bastion"))
+        XCTAssertTrue(ProxyChainBuilder.isHandWrittenSSHProxyCommand("exec /usr/bin/ssh -W %h:%p b"))
+        XCTAssertFalse(ProxyChainBuilder.isHandWrittenSSHProxyCommand("exec nc %h %p"))
         XCTAssertTrue(ProxyChainBuilder.isHandWrittenSSHProxyCommand("/opt/homebrew/bin/ssh -W %h:%p b"))
         XCTAssertFalse(ProxyChainBuilder.isHandWrittenSSHProxyCommand("cloudflared access ssh --hostname x"))
         XCTAssertFalse(ProxyChainBuilder.isHandWrittenSSHProxyCommand("none"))

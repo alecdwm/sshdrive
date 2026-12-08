@@ -168,7 +168,10 @@ public enum ProxyChainBuilder {
         guard let resolved else { return false }
         let trimmed = resolved.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, trimmed.lowercased() != "none" else { return false }
-        guard let first = trimmed.split(separator: " ").first.map(String.init) else { return false }
+        var words = trimmed.split(separator: " ").map(String.init)
+        // `exec ssh …` runs the same `ssh` in place of the shell the command is started in.
+        if words.first == "exec" { words.removeFirst() }
+        guard let first = words.first else { return false }
         return first == "ssh" || first.hasSuffix("/ssh")
     }
 }
