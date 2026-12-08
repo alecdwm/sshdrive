@@ -66,6 +66,30 @@ final class SpawnReapingTests: XCTestCase {
         XCTAssertEqual(process.wait().signal, SIGTERM)
     }
 
+    /// `newSession` leads a session and a group of its own, so a group kill reaches what
+    /// the child leaves behind, and has no controlling terminal, as nothing the agent
+    /// starts under launchd has. The login-shell snapshot runs in one: an interactive
+    /// shell in a group of its own on a terminal stops on `SIGTTOU`. The terminal half
+    /// holds trivially where the test itself has no terminal.
+    func testANewSessionLeadsItsGroupWithNoControllingTerminal() throws {
+        let process = try Spawn.run(
+            executable: "/bin/sleep", argv: ["/bin/sleep", "30"],
+            environment: ProcessInfo.processInfo.environment, stdinFromDevNull: true,
+            newSession: true)
+        defer {
+            kill(-process.pid, SIGKILL)
+            _ = process.wait()
+        }
+        XCTAssertEqual(getsid(process.pid), process.pid, "it leads a session of its own")
+        XCTAssertEqual(getpgid(process.pid), process.pid, "and a group of its own")
+
+        let shell = try Spawn.run(
+            executable: "/bin/sh", argv: ["/bin/sh", "-c", "exec 2>/dev/null; exec 3</dev/tty"],
+            environment: ProcessInfo.processInfo.environment, stdinFromDevNull: true,
+            newSession: true)
+        XCTAssertNotEqual(shell.wait().status, 0, "/dev/tty opens only on a controlling terminal")
+    }
+
     func testASignalDeathReportsTheSignal() throws {
         let process = try spawn("exec sleep 30")
         kill(process.pid, SIGKILL)

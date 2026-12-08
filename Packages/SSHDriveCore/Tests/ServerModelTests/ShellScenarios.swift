@@ -352,7 +352,8 @@ final class ShellScenarios: XCTestCase {
                 + "would mean it had waited for an EOF that never comes")
 
         // The bite-proof: the reader as it would be if EOF were trusted. Same shell, same
-        // argv, same rc file - and it is still waiting when the deadline fires.
+        // argv, same rc file, same session of its own - and it is still waiting when the
+        // deadline fires.
         let sentinel = Sentinel()
         var environment = account.environment
         environment["TERM"] = "dumb"
@@ -361,7 +362,7 @@ final class ShellScenarios: XCTestCase {
             argv: [account.shellPath, "-ilc",
                    LoginShellSnapshotReader.snapshotCommand(sentinel: sentinel)],
             environment: environment,
-            wantsStdout: true, stdinFromDevNull: true, newProcessGroup: true)
+            wantsStdout: true, stdinFromDevNull: true, newSession: true)
         defer {
             kill(-spawned.pid, SIGKILL)
             _ = Spawn.wait(pid: spawned.pid)

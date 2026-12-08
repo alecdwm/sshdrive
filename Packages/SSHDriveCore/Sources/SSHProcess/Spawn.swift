@@ -108,7 +108,8 @@ public enum Spawn {
         wantsStderr: Bool = false,
         stdinFromDevNull: Bool = false,
         newProcessGroup: Bool = false,
-        joinProcessGroup: pid_t? = nil
+        joinProcessGroup: pid_t? = nil,
+        newSession: Bool = false
     ) throws -> SpawnedProcess {
         var inPipe: [Int32] = [-1, -1]
         var outPipe: [Int32] = [-1, -1]
@@ -187,6 +188,11 @@ public enum Spawn {
         if let joinProcessGroup {
             flags |= Int32(POSIX_SPAWN_SETPGROUP)
             posix_spawnattr_setpgroup(&attributes, joinProcessGroup)
+        } else if newSession {
+            // A session of its own is a group of its own, with no controlling terminal.
+            // The group flag is never added to it: a session leader cannot change its
+            // group, and the spawn would fail.
+            flags |= spawnSetSID
         } else if newProcessGroup {
             flags |= Int32(POSIX_SPAWN_SETPGROUP)
             posix_spawnattr_setpgroup(&attributes, 0)
@@ -352,6 +358,14 @@ public enum Spawn {
         return (code, o, e)
     }
 }
+
+#if canImport(Darwin)
+    private let spawnSetSID = Int32(POSIX_SPAWN_SETSID)
+#else
+    /// glibc's `POSIX_SPAWN_SETSID`, which its `spawn.h` defines only under `_GNU_SOURCE`
+    /// and Swift's Glibc module therefore does not see.
+    private let spawnSetSID: Int32 = 0x80
+#endif
 
 #if !canImport(Darwin)
     /// `SIGPIPE` ignored once, in place of Darwin's per-descriptor `F_SETNOSIGPIPE`.
