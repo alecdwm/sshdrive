@@ -65,6 +65,33 @@ extension AgentScenarios {
             #expect(await clock.advanceToNextDeadline() == false)
         }
 
+        /// A sleep moves the wall clock and the clock that counts sleep, and leaves uptime and
+        /// every sleeper on it where they were; a step of the wall clock moves it alone.
+        @Test func aSleepAndAWallClockStepMoveDifferentClocks() async throws {
+            let clock = VirtualAgentClock()
+            let wall = clock.now()
+            let uptime = clock.uptime()
+            let continuous = clock.continuousTime()
+            let sleeper = Task { await clock.sleep(seconds: 30) }
+            try await Self.waitFor { clock.sleeperCount == 1 }
+
+            clock.advanceAsleep(600)
+            #expect(clock.now() == wall + 600)
+            #expect(clock.continuousTime() == continuous + 600)
+            #expect(clock.uptime() == uptime, "uptime stops while the Mac sleeps")
+            #expect(clock.sleeperCount == 1, "and so does every timer on it")
+
+            clock.jumpWallClock(by: 600)
+            #expect(clock.now() == wall + 1200)
+            #expect(clock.continuousTime() == continuous + 600, "a step is not a sleep")
+            #expect(clock.uptime() == uptime)
+
+            clock.advance(30)
+            await sleeper.value
+            #expect(clock.continuousTime() == continuous + 630)
+            #expect(clock.uptime() == uptime + 30)
+        }
+
         // MARK: The detector's loop
 
         /// The loop's sleep is on the agent's clock: advancing it past the idle interval

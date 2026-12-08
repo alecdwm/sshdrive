@@ -88,7 +88,7 @@ actor HelperStream {
     /// byte: a heartbeat already in the pipe when the line was sent arrives after it, and
     /// would end the allowance before the walk had begun.
     private var rootsSentAt: Double?
-    /// The agent's heartbeats on both clocks, from the moment the channel opened: what
+    /// The agent's heartbeats on both monotonic clocks since the channel opened: what
     /// tells a helper the wrapper killed while the Mac slept from one that failed.
     private var gaps: ChangeDetectionLadder.HeartbeatGaps?
     private(set) var state: State = .idle
@@ -328,9 +328,10 @@ actor HelperStream {
         }
     }
 
-    /// Both of the clock's readings, now.
+    /// Both of the clock's monotonic readings, now.
     private func reading() -> ChangeDetectionLadder.ClockReading {
-        ChangeDetectionLadder.ClockReading(wall: clock.now(), uptime: clock.uptime())
+        ChangeDetectionLadder.ClockReading(
+            continuous: clock.continuousTime(), uptime: clock.uptime())
     }
 
     private func readLoop(channel: any RemoteExecChannel, decoder: HelperEventDecoder) async {

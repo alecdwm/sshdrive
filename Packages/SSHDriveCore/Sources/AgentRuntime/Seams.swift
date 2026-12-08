@@ -409,22 +409,28 @@ public protocol AgentEndpoint: Sendable {
 
 /// Time, injected, as `AgentCore`'s clock-taking types already take it. `now()` is seconds
 /// since the reference the caller chose - the agent uses `timeIntervalSince1970` for
-/// schedules and `systemUptime` for the breaker, and both are answered here so a scenario
+/// schedules and uptime for the breaker, and every reading is answered here so a scenario
 /// can drive them together.
 ///
 /// `now()` and `sleep(seconds:)` are `SSHProcess.TimeSource`'s, which is what lets the
 /// same clock reach the deadline loops in `AgentCore`, `SSHProcess` and `SFTP` that
 /// cannot see this module. A sleep returns early when its task is cancelled.
 public protocol AgentClock: TimeSource {
-    /// Monotonic seconds, which is what the breaker's backoff is measured in.
+    /// Monotonic seconds that stop while the Mac sleeps, which is what the breaker's
+    /// backoff is measured in.
     func uptime() -> Double
+    /// Monotonic seconds that run on while the Mac sleeps. Less `uptime()`, they are how
+    /// long it has slept, which no step of the wall clock can move.
+    func continuousTime() -> Double
 }
 
-/// The system clock, and the only implementation that ships.
+/// The system clock, and the only implementation that ships. Its two monotonic readings
+/// are one clock read two ways (`BootClocks`).
 public struct SystemAgentClock: AgentClock {
     public init() {}
     public func now() -> Double { Date().timeIntervalSince1970 }
-    public func uptime() -> Double { ProcessInfo.processInfo.systemUptime }
+    public func uptime() -> Double { BootClocks.uptime() }
+    public func continuousTime() -> Double { BootClocks.continuous() }
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))

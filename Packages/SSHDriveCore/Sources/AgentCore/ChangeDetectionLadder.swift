@@ -467,23 +467,24 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
 
 extension ChangeDetectionLadder {
 
-    /// Both of the agent's clocks, read at one moment.
+    /// Both of the agent's monotonic clocks, read at one moment.
     public struct ClockReading: Sendable, Equatable {
-        /// Wall-clock seconds, which run on while the Mac sleeps.
-        public var wall: Double
-        /// Monotonic seconds, which stop while it sleeps.
+        /// Seconds that run on while the Mac sleeps (`AgentClock.continuousTime()`).
+        public var continuous: Double
+        /// Seconds that stop while it sleeps (`AgentClock.uptime()`).
         public var uptime: Double
 
-        public init(wall: Double, uptime: Double) {
-            self.wall = wall
+        public init(continuous: Double, uptime: Double) {
+            self.continuous = continuous
             self.uptime = uptime
         }
 
-        /// How much further wall time ran than uptime since `earlier`: the time the Mac
-        /// slept in between. A wall clock stepped forward reads as a sleep too, and one
-        /// stepped back as less than none.
+        /// How much further the clock that counts sleep ran than uptime since `earlier`:
+        /// the time the Mac slept in between. The two are one clock read with and without
+        /// the time asleep, so nothing else moves the difference. The wall clock is not
+        /// read, because NTP and the user step it: a step forward would read as a sleep.
         public func secondsAsleep(since earlier: ClockReading) -> Double {
-            (wall - earlier.wall) - (uptime - earlier.uptime)
+            (continuous - earlier.continuous) - (uptime - earlier.uptime)
         }
     }
 

@@ -116,10 +116,10 @@ extension AgentScenarios {
 
         /// **R27** - the Mac sleeps ten minutes with no power message - in and out of a dark wake -
         /// over a connection that survives it, and the wrapper on the server gives up on the helper
-        /// meanwhile, so its channel exits 0: wall time moves 10 minutes and uptime a few seconds.
-        /// None of that is the tier failing: no downgrade, no hold and no note. The helper is
-        /// restarted at once on the same connection, well before the schedule's next cycle, and a
-        /// full sweep finds what changed on the server while nothing was watching.
+        /// meanwhile, so its channel exits 0: the clock that counts sleep moves 10 minutes, uptime
+        /// a few seconds. None of that is the tier failing: no downgrade, no hold and no note. The
+        /// helper is restarted at once on the same connection, well before the schedule's next
+        /// cycle, and a full sweep finds what changed on the server while nothing was watching.
         @Test func aHelperKilledWhileTheMacSleptIsRestartedWithNoDowngrade() async throws {
             let harness = try ResilienceHarness()
             do {
@@ -238,6 +238,50 @@ extension AgentScenarios {
 
                 try await harness.run(for: 180)
                 await Self.expectConverged(harness, "a connection that died while the Mac slept")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: R28 - a step of the wall clock is not a sleep
+
+        /// **R28** - the Mac's wall clock steps ten minutes forward while the Mac is awake,
+        /// as NTP correcting a drifted clock or the user setting the date does, and then the
+        /// wrapper on the server gives up on the helper for a reason of its own. The clocks
+        /// that measure a sleep do not move with the wall clock, so nothing explains the
+        /// death: it is `R27`'s control again, a transient failure of the tier with its hold
+        /// and its note, and the location climbs back from it.
+        @Test func aWallClockStepIsNotASleep() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                harness.jumpMacWallClock(by: 600)
+                // A heartbeat goes out across the step before the death, so the step sits
+                // between two of the agent's heartbeats as well as before the death.
+                try await harness.run(for: 15)
+                harness.host.expireHelperWrappers()
+                // Read inside the ladder's 2 s hold, in steps short enough not to pass it.
+                harness.maxStep = 0.25
+                let recorded = try await harness.run(
+                    until: { !(await Self.downgrades(harness)).isEmpty }, within: 1.5)
+                #expect(recorded, "the death was recorded as the tier's")
+
+                let status = await harness.detectorStatus()
+                let downgrades = await Self.downgrades(harness)
+                #expect(downgrades.count == 1, "\(downgrades)")
+                #expect(downgrades.first?["permanence"] as? String == "transient")
+                let reason = downgrades.first?["reason"] as? String ?? ""
+                #expect(reason.contains("the channel exited 0"), "\(reason)")
+                #expect(status["tier"] as? String == "sweep", "held below the helper")
+                #expect(status["retryingHigherTierInSeconds"] != nil, "for the ladder's backoff")
+                #expect(!Self.loggedSleepNotice(harness, ""), "nothing was put down to a sleep")
+
+                ResilienceScenarios.changeTheServer(harness)
+                harness.maxStep = 5
+                try await harness.run(for: 180)
+                await Self.expectConverged(harness, "a helper that exited after a wall-clock step")
             } catch {
                 Issue.record(error)
             }

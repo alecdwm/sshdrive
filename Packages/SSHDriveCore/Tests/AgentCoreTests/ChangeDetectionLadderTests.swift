@@ -621,121 +621,119 @@ final class ChangeDetectionLadderTests: XCTestCase {
             ChangeDetectionLadder.sleepMayOutlastWrapper(secondsAsleep: 15, heartbeat: short))
     }
 
-    /// Time asleep is how much further wall time ran than uptime.
-    func testTimeAsleepIsWallTimeLessUptime() {
-        let before = Reading(wall: 1_000, uptime: 50)
-        XCTAssertEqual(Reading(wall: 1_600, uptime: 55).secondsAsleep(since: before), 595)
-        XCTAssertEqual(Reading(wall: 1_015, uptime: 65).secondsAsleep(since: before), 0)
-        // A wall clock stepped back is no sleep at all.
-        XCTAssertLessThan(Reading(wall: 900, uptime: 60).secondsAsleep(since: before), 0)
+    /// Time asleep is how much further the clock that counts sleep ran than uptime.
+    func testTimeAsleepIsContinuousTimeLessUptime() {
+        let before = Reading(continuous: 1_000, uptime: 50)
+        XCTAssertEqual(Reading(continuous: 1_600, uptime: 55).secondsAsleep(since: before), 595)
+        XCTAssertEqual(Reading(continuous: 1_015, uptime: 65).secondsAsleep(since: before), 0)
     }
 
     /// Heartbeats every 15 s on a Mac that stayed awake: a death is the tier's.
     func testADeathOnAMacThatStayedAwakeIsNotTheSleeps() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
         for beat in 1 ... 8 {
             let at = Double(beat) * 15
-            gaps.heartbeatSent(at: Reading(wall: at, uptime: at))
+            gaps.heartbeatSent(at: Reading(continuous: at, uptime: at))
             gaps.heard(atUptime: at + 1)
         }
         XCTAssertNil(gaps.gapEndedAt)
-        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(wall: 125, uptime: 125)))
+        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(continuous: 125, uptime: 125)))
     }
 
     /// The death arrives on wake before the next heartbeat goes out: the time since the
     /// last one holds the sleep.
     func testADeathBeforeTheFirstHeartbeatAfterASleepIsTheSleeps() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
         // Asleep for ten minutes from uptime 20, and the death read 2 s after the wake.
-        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(wall: 622, uptime: 22)))
+        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(continuous: 622, uptime: 22)))
     }
 
     /// The heartbeat due on wake goes out first, and what the helper wrote before it was
     /// killed arrives with the channel's end: neither hides the gap.
     func testAHeartbeatAndTheHelpersLastBytesOnWakeDoNotHideTheSleep() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
-        gaps.heartbeatSent(at: Reading(wall: 630, uptime: 30))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
+        gaps.heartbeatSent(at: Reading(continuous: 630, uptime: 30))
         XCTAssertEqual(gaps.gapEndedAt, 30)
         gaps.heard(atUptime: 31)
         gaps.heard(atUptime: 31.2)
-        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(wall: 631.5, uptime: 31.5)))
+        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(continuous: 631.5, uptime: 31.5)))
     }
 
     /// A sleep a second short of the threshold, which the wrapper outlasts.
     func testASleepShortOfTheThresholdExplainsNothing() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
-        gaps.heartbeatSent(at: Reading(wall: 74, uptime: 30))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
+        gaps.heartbeatSent(at: Reading(continuous: 74, uptime: 30))
         XCTAssertNil(gaps.gapEndedAt)
-        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(wall: 80, uptime: 36)))
+        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(continuous: 80, uptime: 36)))
     }
 
     /// The server waits from one heartbeat to the next, so two sleeps between the same two
     /// heartbeats - a dark wake too short for one to go out - add up.
     func testSleepsBetweenTheSameTwoHeartbeatsAddUp() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
-        gaps.heartbeatSent(at: Reading(wall: 90, uptime: 30))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
+        gaps.heartbeatSent(at: Reading(continuous: 90, uptime: 30))
         XCTAssertEqual(gaps.gapEndedAt, 30)
     }
 
     /// The same two sleeps with a heartbeat in the dark wake between them: the server never
     /// waited more than 45 s, and the wrapper outlasted both.
     func testAHeartbeatBetweenTwoSleepsResetsTheWait() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
-        gaps.heartbeatSent(at: Reading(wall: 60, uptime: 30))
-        gaps.heartbeatSent(at: Reading(wall: 105, uptime: 45))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
+        gaps.heartbeatSent(at: Reading(continuous: 60, uptime: 30))
+        gaps.heartbeatSent(at: Reading(continuous: 105, uptime: 45))
         XCTAssertNil(gaps.gapEndedAt)
-        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(wall: 106, uptime: 46)))
+        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(continuous: 106, uptime: 46)))
     }
 
     /// A helper still talking a heartbeat interval after the gap outlived it, and a later
     /// death is judged on its own.
     func testAHelperThatOutlivesTheGapIsJudgedAfresh() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
-        gaps.heartbeatSent(at: Reading(wall: 630, uptime: 30))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
+        gaps.heartbeatSent(at: Reading(continuous: 630, uptime: 30))
         gaps.heard(atUptime: 31)
         XCTAssertEqual(gaps.gapEndedAt, 30, "one burst proves nothing")
         gaps.heard(atUptime: 46)
         XCTAssertNil(gaps.gapEndedAt)
-        gaps.heartbeatSent(at: Reading(wall: 645, uptime: 45))
-        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(wall: 650, uptime: 50)))
+        gaps.heartbeatSent(at: Reading(continuous: 645, uptime: 45))
+        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(continuous: 650, uptime: 50)))
     }
 
     /// Bytes read on wake before the heartbeat that showed the gap prove nothing: they may
     /// be what the helper wrote before it was killed. Proof of life starts at the first
     /// bytes after that heartbeat.
     func testBytesReadBeforeTheGapIsSeenAreNotProofOfLife() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
         // Asleep from uptime 18 for ten minutes; the helper's last bytes are read on wake.
         gaps.heard(atUptime: 21)
-        gaps.heartbeatSent(at: Reading(wall: 630, uptime: 30))
+        gaps.heartbeatSent(at: Reading(continuous: 630, uptime: 30))
         gaps.heard(atUptime: 37)
         XCTAssertEqual(gaps.gapEndedAt, 30)
-        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(wall: 638, uptime: 38)))
+        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(continuous: 638, uptime: 38)))
     }
 
     /// Before the first heartbeat the gap runs from the channel opening, where the wrapper
     /// starts counting.
     func testTheFirstGapRunsFromTheChannelOpening() {
-        let gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(wall: 300, uptime: 10)))
-        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(wall: 10, uptime: 10)))
+        let gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(continuous: 300, uptime: 10)))
+        XCTAssertFalse(gaps.deathFollowsSleep(at: Reading(continuous: 10, uptime: 10)))
     }
 
     /// A ping that could not be written never reached the wrapper: the stream records only
     /// the ones that went, so a death found by a failed ping still measures from the last
     /// one that did.
     func testTheNextGapIsMeasuredFromTheLastHeartbeatWritten() {
-        var gaps = Gaps(openedAt: Reading(wall: 0, uptime: 0))
-        gaps.heartbeatSent(at: Reading(wall: 15, uptime: 15))
-        gaps.heartbeatSent(at: Reading(wall: 30, uptime: 30))
-        XCTAssertEqual(gaps.lastHeartbeat, Reading(wall: 30, uptime: 30))
-        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(wall: 645, uptime: 45)))
+        var gaps = Gaps(openedAt: Reading(continuous: 0, uptime: 0))
+        gaps.heartbeatSent(at: Reading(continuous: 15, uptime: 15))
+        gaps.heartbeatSent(at: Reading(continuous: 30, uptime: 30))
+        XCTAssertEqual(gaps.lastHeartbeat, Reading(continuous: 30, uptime: 30))
+        XCTAssertTrue(gaps.deathFollowsSleep(at: Reading(continuous: 645, uptime: 45)))
     }
 }
