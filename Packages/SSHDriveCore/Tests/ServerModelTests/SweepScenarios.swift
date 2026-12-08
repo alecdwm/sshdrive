@@ -275,7 +275,10 @@ final class SweepScenarios: XCTestCase {
     /// reported, in the spelling they were swept under, from a shallow batch and a
     /// recursive one, and the roots that are still there are swept as before.
     func testH16_aRootThatIsNoLongerADirectoryIsReportedGone() async throws {
-        for profile in [ServerProfile.debian, busyboxServer] {
+        // The flavour this box's own `find` really is (`SQ-081`): a GNU plan's `-printf`
+        // has no `find` to run on a Mac.
+        let host = try XCTUnwrap(HostTools.findFlavour, "this box has a `find`")
+        for profile in [ServerProfile.debian.with(findFlavour: host), busyboxServer] {
             let server = try sshd(profile)
             let root = try makeTree([
                 "work/notes/a.txt", "work/app/main.c", "work/renamed/x.txt",
