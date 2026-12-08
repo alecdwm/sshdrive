@@ -486,4 +486,113 @@ final class HeartbeatScenarios: XCTestCase {
         }
         XCTAssertTrue(FakeSSHD.isAlive(bystander.pid), "SQ-010: and the sibling session survives")
     }
+
+    // MARK: - J18: a relayed line that finds no reader
+
+    /// The shipping wrapper with its `trap '' PIPE` taken out: the control for `J18`.
+    private func withoutTheSIGPIPEIgnore(_ text: String) -> String {
+        let control = text.replacingOccurrences(of: "trap '' PIPE\n", with: "")
+        XCTAssertNotEqual(control, text, "the shipping wrapper ignores SIGPIPE")
+        return control
+    }
+
+    /// What a wrapper left in `directory`: its stamp and mark, and the relay FIFO.
+    private func leftBehind(by script: RemoteScript, in directory: URL) -> [String] {
+        let relay = script.stdinRelay.map { URL(fileURLWithPath: $0).lastPathComponent }
+        let names = (try? FileManager.default.contentsOfDirectory(atPath: directory.path)) ?? []
+        return names.filter {
+            $0.hasPrefix("sshdrive-hb-\(script.sentinel.short).") || $0 == relay
+        }.sorted()
+    }
+
+    /// **J18** (`SQ-088`): a relayed line that meets a FIFO nobody reads. The child can
+    /// exit between its `kill -0` and the write of the line, and one that has exited
+    /// still answers `kill -0` until the shell reaps it; either way the write finds no
+    /// reader and raises SIGPIPE, which ends the wrapper on the spot unless it is ignored.
+    /// The wrapper ignores it once the child has started.
+    ///
+    /// That race cannot be lined up from outside the shell, so the row stages the write
+    /// it ends in: a child that closes its stdin and stays alive, which makes every
+    /// relayed heartbeat a write with no reader. The shipping wrapper keeps the child for
+    /// as long as the heartbeats come, past the timeout, and EOF then ends both the
+    /// ordinary way: the child killed and the stamp, the mark and the relay removed. The
+    /// control is the same wrapper without the `trap`. On the `read -t` shells the first
+    /// relayed line kills it and leaves the child running; on dash it kills the heartbeat
+    /// reader, and the watchdog then reads the agent's heartbeats as silence and kills
+    /// the child at the timeout.
+    func testJ18_aRelayedLineThatFindsNoReaderLeavesTheWrapperRunning() async throws {
+        let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
+        // Past the timeout by more than a tick, by when the dash control has killed its
+        // child.
+        let watched = Double(settings.timeoutSeconds + 2 * settings.intervalSeconds) + 1
+        // One watchdog tick, the kill's 2 s grace, and slack for a busy box.
+        let bound = Double(settings.intervalSeconds) + 2 + 3
+        let scratch = try scratchDirectory()
+        var ran: [String] = []
+        for shell in [ScriptShell.dash, .bash, .busyboxAsh, .zsh] {
+            guard shell.isAvailable else {
+                print("J18 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
+                continue
+            }
+            for control in [false, true] {
+                let name = shell.rawValue + (control ? ", the control" : "")
+                let child = marker()
+                let script = RemoteScript(
+                    body: "exec 0<&-; exec sleep \(child)", heartbeat: settings,
+                    stdinRelay: scratch.appendingPathComponent("sshdrive-j18-\(child).fifo").path)
+                let (stream, process) = try await openDirectly(
+                    on: shell, text: control ? withoutTheSIGPIPEIgnore(script.text) : script.text,
+                    sentinel: script.sentinel)
+                let beating = heartbeats(on: stream)
+                defer {
+                    beating.cancel()
+                    stream.close()
+                    Spawn.terminate(process, grace: 1)
+                    Self.killAll(matching: "sleep \(child)")
+                }
+
+                if control {
+                    // The child is counted by its `sleep`, exec'd once it has started,
+                    // so a count of none before then is not a child that has gone.
+                    let started = await waitUntil(
+                        { Self.count(matching: "sleep \(child)") == 1 }, timeout: 5)
+                    XCTAssertTrue(started, "\(name): the child has started")
+                    let ended = await waitUntil(
+                        { process.poll() != nil || Self.count(matching: "sleep \(child)") == 0 },
+                        timeout: watched)
+                    let wrapper = process.poll().map {
+                        "ended with status \($0.status), signal \($0.signal.map(String.init) ?? "none")"
+                    } ?? "is running"
+                    let left = leftBehind(by: script, in: scratch)
+                    let gone = Self.count(matching: "sleep \(child)") == 0
+                    print(
+                        "J18 \(name): the wrapper \(wrapper), the child "
+                            + (gone ? "is gone" : "is running") + ", left behind: \(left)")
+                    XCTAssertTrue(
+                        ended, "\(name): without the trap, heartbeats do not keep wrapper and child")
+                    continue
+                }
+
+                try await Task.sleep(nanoseconds: UInt64(watched * 1_000_000_000))
+                XCTAssertNil(process.poll(), "\(name): the wrapper is still there past the timeout")
+                XCTAssertEqual(Self.count(matching: "sleep \(child)"), 1, "\(name): and so is its child")
+
+                beating.cancel()
+                stream.closeWrite()
+                let eof = await secondsToEOF(on: stream, from: Date(), limit: 3 * bound)
+                let seconds = try XCTUnwrap(eof, "\(name): EOF on stdin still ends it")
+                print("J18 \(name): EOF \(String(format: "%.1f", seconds)) s after stdin closed")
+                XCTAssertLessThan(seconds, bound, "\(name): within one tick and the kill's grace")
+                let exited = await waitUntil({ process.poll() != nil }, timeout: 5)
+                XCTAssertTrue(exited, "\(name): the wrapper has exited")
+                let killed = await waitUntil({ Self.count(matching: "sleep \(child)") == 0 }, timeout: 5)
+                XCTAssertTrue(killed, "\(name): the child is killed")
+                XCTAssertEqual(
+                    leftBehind(by: script, in: scratch), [],
+                    "\(name): the stamp, the mark and the relay are removed")
+                ran.append(name)
+            }
+        }
+        XCTAssertTrue(ran.contains("dash"), "dash is /bin/sh on this box and must have run")
+    }
 }

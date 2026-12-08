@@ -110,6 +110,13 @@ public struct RemoteScript: Sendable, Equatable {
     /// unblocked, as sshd starts a session; where one keeps the zombie the wrapper ends
     /// on EOF or silence, as it would without the check.
     ///
+    /// SIGPIPE is ignored once the child has started. A line relayed into the child's
+    /// FIFO can find no reader - the child exited after its check, or has exited and is
+    /// not yet reaped - and the signal's default action ends the wrapper on that write,
+    /// before its kill, and in busybox ash and zsh before its cleanup trap as well.
+    /// Ignored, the write fails and the next heartbeat's check ends the wrapper the
+    /// ordinary way (SQ-088).
+    ///
     /// Two branches because `read -t` exists in bash, zsh, ksh and busybox and not in
     /// dash. Which one is taken is decided by the script itself rather than by the probe,
     /// with a subshell so a `read: Illegal option -t` cannot take the shell down; the
@@ -166,6 +173,11 @@ public struct RemoteScript: Sendable, Equatable {
                 ? "} </dev/null &"
                 : "} <\"$__sd_stdin\" &",
             "__sd_child=$!",
+            // SIGPIPE is ignored from here on and not before: the child is already forked
+            // and keeps the default, and what the wrapper forks from now on inherits the
+            // ignore in dash, bash and busybox ash - dash's heartbeat reader, which does
+            // the relaying in that branch, among them (SQ-088).
+            "trap '' PIPE",
         ]
         lines += relayOpen()
         lines += [
@@ -176,9 +188,9 @@ public struct RemoteScript: Sendable, Equatable {
             // `relayWrite` already ends in its own `;`, so there is none after it here:
             // `…>&8 2>/dev/null;; done` is a syntax error and the channel dies on the
             // spot with `Syntax error: ";;" unexpected` (measured on `deb`, 2026-09-05).
-            // The child is checked before the relay write: writing into the FIFO of a
-            // child that has gone raises SIGPIPE, which would end the wrapper without
-            // the kill below.
+            // The child is checked before the relay write, so a child known to be gone is
+            // never written to; one that goes after the check makes the write fail
+            // (SIGPIPE is ignored above), and the next line's check ends the loop.
             "  while :; do IFS= read -r -t \(settings.timeoutSeconds) __sd_line || break; kill -0 \"$__sd_child\" 2>/dev/null || break; \(relayWrite) done",
             "else",
             // The heartbeat reader has to be handed the channel's stdin on a descriptor

@@ -56,13 +56,18 @@ final class RemoteScriptTests: XCTestCase {
     /// Nothing is ever started bare: the wrapper backgrounds its child with </dev/null so
     /// the child cannot swallow the heartbeat lines, reads stdin, and kills the child
     /// after 60 s of silence or EOF.
-    func testHeartbeatWrapperShape() {
+    func testHeartbeatWrapperShape() throws {
         let script = RemoteScript(
             sentinel: sentinel, body: "sleep 300", heartbeat: .standard
         )
         let text = script.text
         XCTAssertTrue(text.contains("} </dev/null &"), "the child never shares the script's stdin")
         XCTAssertTrue(text.contains("__sd_child=$!"))
+        // SIGPIPE is ignored once the child is forked and not before (SQ-088): a relay
+        // write may find no reader, and the child keeps the default disposition.
+        let forked = try XCTUnwrap(text.range(of: "__sd_child=$!"))
+        let ignored = try XCTUnwrap(text.range(of: "trap '' PIPE"))
+        XCTAssertLessThan(forked.upperBound, ignored.lowerBound, "the child is forked first")
         // `IFS= read -r`, not a bare `read`: the wrapper may relay the line it read to
         // the helper, and `read` without -r eats backslashes while the default IFS
         // strips leading and trailing spaces - both of which a JSON control line and
