@@ -315,11 +315,15 @@ extension AgentScenarios {
                 #expect(first.shutDownByClient, "R29: the half-open master was shut down by us")
                 #expect(harness.power.didWakeCount == 0, "R29: with no message to say so")
                 #expect(await Self.wakePathRuns(harness) == runs + 1, "R29: one wake path")
-                #expect(
-                    harness.log.messages().contains {
-                        $0.contains("wake from a 600 s sleep, seen on the clocks")
-                    },
-                    "R29: the log says why")
+                // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+                // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+                #if !canImport(os)
+                    #expect(
+                        harness.log.messages().contains {
+                            $0.contains("wake from a 600 s sleep, seen on the clocks")
+                        },
+                        "R29: the log says why")
+                #endif
 
                 try await harness.run(for: 180)
                 #expect(harness.host.sweepCount > sweeps, "R29: a sweep covered the sleep")

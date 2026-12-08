@@ -157,7 +157,11 @@ extension AgentScenarios {
                 #expect(status["note"] == nil, "no note: \(status["note"] ?? "")")
                 #expect(status["retryingHigherTierInSeconds"] == nil, "no hold")
                 #expect(status["tier"] as? String == "helper")
-                #expect(Self.loggedSleepNotice(harness, "restarting it"))
+                // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+                // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+                #if !canImport(os)
+                    #expect(Self.loggedSleepNotice(harness, "restarting it"))
+                #endif
                 #expect(harness.host.helperStarts == starts + 1)
                 #expect(
                     harness.host.attempts.count == attempts,
@@ -239,10 +243,14 @@ extension AgentScenarios {
                 let downgrades = await Self.downgrades(harness)
                 #expect(downgrades.isEmpty, "the sleep is not a tier failure: \(downgrades)")
                 #expect(await harness.detectorStatus()["note"] == nil)
-                #expect(Self.loggedSleepNotice(harness, "it restarts on the reconnect"))
-                #expect(
-                    harness.log.messages().contains { $0.contains("the channel exited 255") },
-                    "the helper's channel went with the connection")
+                // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+                // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+                #if !canImport(os)
+                    #expect(Self.loggedSleepNotice(harness, "it restarts on the reconnect"))
+                    #expect(
+                        harness.log.messages().contains { $0.contains("the channel exited 255") },
+                        "the helper's channel went with the connection")
+                #endif
 
                 try await harness.run(for: 180)
                 await Self.expectConverged(harness, "a connection that died while the Mac slept")
