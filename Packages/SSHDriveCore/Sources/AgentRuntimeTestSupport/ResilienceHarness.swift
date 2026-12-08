@@ -124,14 +124,14 @@ public final class ResilienceHarness: @unchecked Sendable {
 
     // MARK: Bringing the agent up
 
-    /// A small tree on the server (`README.txt`, `notes.txt`, `old.txt` and `docs/` with two
-    /// files in it), the location in `config.json`, and the agent brought up
-    /// the way `sshdrive add` brings one up: the runtime (which connects), the domain, the
-    /// root enumerated as Finder does when the mount opens, and one file opened so the
-    /// root is in the root set for the life of the location - a `viewed` root does not
-    /// survive an agent restart and a `materialized` one does. Then it runs until the
-    /// location is at the best tier the server supports - the helper's stream up, where
-    /// it can be - or `within` virtual seconds pass, and answers which.
+    /// A small tree on the server (`README.txt`, `notes.txt`, `old.txt` and `docs/`
+    /// with two files in it), the location in `config.json`, and the agent brought up
+    /// the way `sshdrive add` brings one up: the runtime (which connects), the
+    /// domain, the root enumerated as Finder does when the mount opens, and one file
+    /// opened, so the root is a `materialized` root as well and stays in the set
+    /// whatever the `viewed` cap evicts. Then it runs until the location is at the
+    /// best tier the server supports - the helper's stream up, where it can be - or
+    /// `within` virtual seconds pass, and answers which.
     @discardableResult
     public func start(
         nickname: String = "nas", agentDependent: Bool = false, within: Double = 120
@@ -195,8 +195,8 @@ public final class ResilienceHarness: @unchecked Sendable {
 
     /// Shuts this agent down the way `sshdrive agent restart` does - every master `-O exit`
     /// first - and brings a new `DomainManager` up over the same group container, index
-    /// and `capabilities.json`. Nothing in memory survives: the gate, the breaker, the
-    /// ladder and the `viewed` roots start again.
+    /// and `capabilities.json`. Nothing in memory survives: the gate, the breaker and the
+    /// ladder start again. The index does, and the `viewed` roots in it.
     public func restartAgent() async throws {
         let old = manager
         try await perform("shutting the agent down") { _ = await old.shutdownAll() }

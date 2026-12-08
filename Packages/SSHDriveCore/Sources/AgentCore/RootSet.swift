@@ -187,7 +187,7 @@ public struct RootSet: Sendable {
     ///
     /// This reason is bounded because "Finder has enumerated" is not "the user has
     /// looked at": `ls -R`, a Spotlight pass or `grep -r` enumerates every directory it
-    /// touches, and each would otherwise become a polled root for the rest of the session.
+    /// touches, and each would otherwise stay a polled root for good.
     ///
     /// Only the `viewed` reason is evicted. A path returned here that is also `pinned` or
     /// `materialized` stays in the set for those reasons; the caller removes the reason,
@@ -327,9 +327,9 @@ public enum RootReason: String, Sendable, CaseIterable {
     /// nothing beneath it to walk; a pinned directory's deletion or rename is seen here,
     /// since its own recursive watch starts inside it. Leaves when no pin is left in it.
     case holdsPin
-    /// The extension has been asked to enumerate it this session. Leaves when the
-    /// 256-entry cap evicts it, or when the agent restarts: the system
-    /// gives no second enumeration of a folder, so there is no later call to time from.
+    /// The extension has been asked to enumerate it. Leaves when the 256-entry cap evicts
+    /// it, and is kept across an agent restart: the system enumerates a folder once, ever,
+    /// so a restarted agent is never asked again and could not put it back.
     case viewed
 
     /// True for the reasons the `roots` table holds a row for.

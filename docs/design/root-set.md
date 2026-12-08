@@ -11,7 +11,7 @@ browsed.
 | `materialized` | every directory holding at least one materialized file, from `enumeratorForMaterializedItems()` refreshed on `materializedItemsDidChange` | the last materialized file in it is evicted |
 | `pinned` | every pinned directory, watched recursively, excluded subtrees pruned | the pin is removed, or the directory is deleted |
 | `holdsPin` | every directory a pinned item sits in, watched one level deep | no pin is left in it |
-| `viewed` | every directory the extension has been asked to enumerate this session | the 256-entry cap evicts it, or the agent restarts |
+| `viewed` | every directory the extension has been asked to enumerate | the 256-entry cap evicts it |
 
 Every root is a directory: a `readdir`, a `find -maxdepth 1` and an inotify watch are all done to
 a directory. A pinned file is never a root. It is kept current by the listing of the directory it
@@ -39,19 +39,20 @@ The system enumerates a folder **once, ever** (`MQ-001`, gotcha 29). Revisiting 
 the window, or a remote change landing while it is open produces no container-enumerator call at
 all. Everything after the first listing reaches the window through the working set.
 
-So `viewed` is armed from our own `enumerateItems`, which fires once per folder, and keeps its
-directories for the session. It is cleared on agent restart because there is no second
-enumeration to time from. A folder with nothing downloaded and nothing pinned is refreshed only by
-the poll, and only while it is still in the viewed set.
+So `viewed` is armed from our own `enumerateItems`, which fires once per folder, and is kept in
+the `roots` table across agent restarts: a restart brings no second enumeration, so a viewed set
+cleared on restart would never refill. A folder with nothing downloaded and nothing pinned is
+refreshed only by the poll, and only while it is still in the viewed set.
 
 ## Bounding `viewed`: the 256 cap
 
 "Finder has enumerated" is not "the user has looked". `ls -R`, a Spotlight pass, `grep -r`, or
 the eager download of a freshly pinned subtree enumerates every directory it touches. Uncapped,
-each would become a polled root for the session: one `readdir` per minute per directory at tier 0.
+each would stay a polled root for good: one `readdir` per minute per directory at tier 0.
 
 The viewed set holds at most **256** directories per location and evicts the least recently
-enumerated.
+enumerated. The time of each enumeration is stored in its row (`roots.last_seen`), so the order
+holds across an agent restart.
 
 ## Rotating `materialized` at tier 0
 
