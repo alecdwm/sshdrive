@@ -159,10 +159,13 @@ Details that matter when writing a scenario:
 
 - `AgentClock` answers `now()` (wall clock, what the schedules are in), `uptime()` (monotonic and
   stopped while the Mac sleeps, what the breaker's backoff is in), `continuousTime()` (monotonic
-  and counting the time asleep, which less `uptime()` is how long the Mac has slept) and
-  `sleep(seconds:)` on uptime, so a scenario drives the readings together. `VirtualAgentClock`
-  moves all three while the Mac is awake, the wall clock and `continuousTime()` for a sleep, and
-  the wall clock alone for a step of it.
+  and counting the time asleep, which less `uptime()` is how long the Mac has slept),
+  `sleep(seconds:)` on uptime and `sleep(continuousSeconds:)` on `continuousTime()`, so a scenario
+  drives the readings together. `VirtualAgentClock` moves all three while the Mac is awake, the
+  wall clock and `continuousTime()` for a sleep, and the wall clock alone for a step of it. A
+  sleep on `continuousTime()` that a sleep has passed goes off at the next move of the clock, the
+  wake; it is never in `requestedSleeps` and `autoAdvance` never moves the clock for it, because
+  the agent's look at its clocks re-arms one for as long as it runs.
 - `AgentEndpoint.terminate(status:)` does not return `Never`: the real one calls `exit`, the
   harness records the status, and `P4` asserts that SIGTERM exits 0.
 - The seams are one value, `AgentEnvironment`, and `DomainManager` is constructed with it rather
@@ -375,8 +378,8 @@ helper that is slow to say `ready`, never says it, goes silent, walks a new root
 or is killed, a wiped cache directory, a missing root, a full disk. A refused password goes
 through the agent's own askpass broker as a prompt, so the classification reads the same record
 of it that it reads on a Mac. `ResilienceHarness` adds the Mac's side: the network path, sleep with and
-without the will-sleep message, time asleep, a jump of the wall clock, and an agent restart over
-the same group container.
+without the will-sleep message, time asleep, a sleep with no power message at all, a jump of the
+wall clock, and an agent restart over the same group container.
 
 `ResilienceHarness.converged()` returns the violations, not a Bool:
 
@@ -748,6 +751,7 @@ of them.
 | Timing, throughput and scale | the model reproduces the shape - that the rotation bounds a cycle, that `-cmin` costs a `stat` per entry - never the milliseconds |
 | The system's own schedulers | that the background-download scheduler takes 8-90 s to start an eager fetch on an idle headless Mac, and that a headless Mac throttles the working-set fetch at all. The model runs them instantly; a latency claim needs a Mac somebody is using |
 | IOKit power delivery | `IORegisterForSystemPower` registers on the VM, but the VM refuses `pmset sleepnow`. A source on the main run loop was measured to receive nothing on a real Mac (MQ-082); that the dispatch-queue delivery does is shown only by a real sleep moving the `willSleep`/`didWake` counters `sshdrive debug power` prints |
+| The look at the clocks | that a `ContinuousClock` sleep goes off at a dark wake rather than up to 15 s later, and that the agent runs in a dark wake at all. A night on a real Mac shows it: `sshdrive debug power`'s `wake.sleepsSeenOnClocks` and `wake.runs` move once for each `DarkWake` line in `pmset -g log` that follows a sleep of 45 s or more, and for the `DarkWake to FullWake` line after one only `wake.messagesAlreadyAnswered` moves |
 | Filesystem semantics | APFS's `relatime` behaviour, case-insensitive comparison of NFC against NFD, `XATTR_FLAG_SYNCABLE` at the kernel level, and whatever advances a materialized file's atime minutes after a fetch. The model encodes the observation, not the mechanism |
 | Servers we do not have | a BSD *server*: FreeBSD's `sh`, FreeBSD kqueue and the helper's FreeBSD target (`aarch64-unknown-freebsd` cannot even be `cargo check`ed). A real Synology DSM box, its `sh` and its `max_user_watches`. armv7 hardware. The owner's own Tailscale server: a behaviour that reproduces on the testbed's `ts-ssh` is evidence about Tailscale SSH, not about that machine |
 | Real Finder-driven saves | by Pages, Numbers, Keynote, Microsoft Office and Xcode, none of which are on the VM |

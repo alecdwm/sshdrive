@@ -13,7 +13,7 @@ to know: the agent reconnects on its own schedule, because the system barely ret
 | Browse a never-listed folder, network down | `.serverUnreachable` at once; Finder shows the folder as unavailable. |
 | Save a file, network down | The system stores it locally, marks it "waiting to upload" and calls `modifyItem` again on retry. The agent fails fast until it can connect, then the flush goes through. |
 | Network returns | The agent's `NWPathMonitor` fires, a connection attempt runs, and on success the agent calls `signalErrorResolved(.serverUnreachable)` on every domain, then `signalEnumerator` for the working set, then `reconnect()` if `disconnect(reason:)` had been used. |
-| Laptop wakes from sleep | Same path as network returns; the masters were already dropped at the will-sleep message ([ssh](ssh.md#dead-connections)). A connection still held on wake - the Mac slept without the message - is checked with one round trip and replaced if it does not answer within 10 s. |
+| Laptop wakes from sleep | Same path as network returns; the masters were already dropped at the will-sleep message ([ssh](ssh.md#dead-connections)). A connection still held on wake - the Mac slept without the message - is checked with one round trip and replaced if it does not answer within 10 s. A dark wake sends no message at all, and the agent's own look at its clocks runs the same path ([A sleep with no power message](#a-sleep-with-no-power-message)). |
 | Agent not running | The domain shows a disconnect message ([extension](extension.md)); everything already cached keeps working. |
 
 !!! warning "`signalErrorResolved` is what flushes the queue"
@@ -185,6 +185,45 @@ number.
     unattended attempt there can make a security key blink or a phone prompt fire with nobody to
     answer it, so it waits for the re-arm: a screen unlock or a request arriving with the user
     present, one attempt each.
+
+## A sleep with no power message
+
+A dark wake, and the sleep that ends it, deliver no power message (`MQ-084` counts 18 dark wakes
+in one night, none of them heard). With nothing to run the wake path, a connection brought up in
+one dark wake was trusted, half-open, through the next, and a breaker kept the backoff it had.
+
+So the agent also watches its clocks. Every 15 s, one heartbeat interval, it compares the clock
+that counts sleep with uptime, which stops while the Mac sleeps ([change
+detection](change-detection.md#when-the-mac-sleeps) has the pair), and when the Mac has slept
+**45 s** or more since the last look it runs the wake path as the did-wake message would: the
+breaker is reset, a connection still held is checked with one round trip and replaced if it does
+not answer within 10 s, a location with none connects, a refused key's early attempt is made or
+left to the unlock (rule 6), and every location runs a full sweep. The trigger names the sleep,
+`wake from a 612 s sleep, seen on the clocks`, in the log and as the full sweep's reason in
+`status`.
+
+- **The timer counts sleep.** It sleeps on `ContinuousClock`, so a deadline that passes while the
+  Mac sleeps goes off as soon as it wakes, dark wake included. A timer on uptime stops with it and
+  would still owe the rest of its interval, up to 15 s after the wake.
+- **45 s is the helper's bound** ([change detection](change-detection.md#when-the-mac-sleeps)):
+  the shortest sleep the heartbeat wrapper may not have survived, read from the same two clocks
+  that put the helper's death down to the sleep, so the two never disagree about one sleep. A
+  shorter sleep leaves the helper running, and a connection it killed is found by the master
+  watch or the per-request deadline, as on a Mac that never slept.
+- **One sleep runs the wake path once.** A full wake delivers the did-wake message, and the look
+  goes off at the same wake, in either order. Each notice moves the reading the next one measures
+  from, so a look after the message finds no sleep. The message runs nothing when the wake path
+  has run since the last will-sleep message and the clocks show no sleep since it did; a
+  will-sleep the path has not answered, or a sleep since the last notice, makes it run
+  (`WakeWatch`). A dark wake that becomes a full wake (`DarkWake to FullWake` in `pmset -g log`)
+  is the ordinary case: the look ran at the dark wake and the message adds nothing.
+  `sshdrive debug power did-wake` runs the path whatever the clocks say.
+- **What a night costs.** Each dark wake that follows a sleep of 45 s or more costs, per location,
+  one `lstat` of the connection it holds or one connect where there is none, a reconnect where
+  the sleep killed the connection - owed anyway, and paid by the first request otherwise - and
+  one full sweep: a `find` over the root set from the last server timestamp at tiers 1 and 2, a
+  `readdir` of every root at tier 0. A refused key makes no early attempt behind the locked screen
+  (rule 6), so a night of dark wakes does not spend its intervals.
 
 ## After a connection comes up
 

@@ -293,7 +293,9 @@ sshdrive agent start|stop|restart
 
 Test and diagnosis hooks, grouped under `sshdrive debug` so they stay off the real commands.
 The one a user may be told to run: `debug breaker <name> --connect` clears a stopped breaker and
-attempts once ([offline](offline.md)).
+attempts once ([offline](offline.md)). `debug power` prints the IOKit counters beside the wake
+path's own: how often it ran, how many sleeps the clocks saw, how many did-wake messages found it
+already run, and the last run's trigger ([offline](offline.md#a-sleep-with-no-power-message)).
 
 ## How `status` is built
 
@@ -372,6 +374,10 @@ row is one entry, and its note says how often and when it last happened:
 `(temporary, 14 times, last 2h ago)`. The agent does the counting and the CLI prints its `count`
 and the age of `at`. `count` and `firstAt` sit beside the entry's other keys and `at` keeps its
 meaning, so a CLI that does not know them prints the entry once, as a failure at its last time.
+
+The last cycle line says `full sweep` for a full one and names what asked for it - a reconnect, a
+wake, the 30-minute insurance pass - in brackets:
+`last full sweep 2m ago (wake from a 612 s sleep, seen on the clocks): 4 changed, ...`.
 
 ```
 $ sshdrive status

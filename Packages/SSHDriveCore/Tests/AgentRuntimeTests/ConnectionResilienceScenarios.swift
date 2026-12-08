@@ -248,6 +248,111 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: R29 - a sleep with no power message
+
+        /// How often the wake path has run, as `debug power` reports it.
+        static func wakePathRuns(_ harness: ResilienceHarness) async -> Int {
+            await harness.manager.wakeReport()["runs"] as? Int ?? 0
+        }
+
+        /// **R29** - the Mac sleeps ten minutes with no power message, in and out of a dark
+        /// wake (MQ-084), and the server forgets the connection meanwhile without the Mac
+        /// hearing of it: on wake the master is alive and nothing answers. No did-wake
+        /// message comes to check it. The agent's look at its clocks goes off at the wake,
+        /// finds the sleep and runs the wake path, so the connection is checked with one
+        /// round trip, dropped and replaced inside the check's 10 s rather than the 45 s
+        /// `ServerAliveInterval` would take, and a full sweep finds what changed meanwhile.
+        @Test func r29ASleepWithNoPowerMessageRunsTheWakePath() async throws {
+            let harness = try Self.makeHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                let first = try #require(harness.host.liveMasters.first)
+                let before = harness.host.attempts.count
+                let sweeps = harness.host.sweepCount
+                let runs = await Self.wakePathRuns(harness)
+                harness.host.stallLiveConnections()
+                harness.sleepUnannounced(for: 600)
+                ResilienceScenarios.changeTheServer(harness)
+                let wokeAt = harness.clock.now()
+                let looked = try await harness.run(
+                    until: { await Self.wakePathRuns(harness) > runs }, within: 1)
+                #expect(looked, "R29: the look goes off at the wake, not up to 15 s after it")
+                // A new master, not merely the old one gone: `ServerAliveInterval` ends the
+                // old one 45 s into the wake whatever the agent does.
+                let back = try await harness.run(
+                    until: {
+                        await Self.isConnected(harness)
+                            && harness.host.liveMasters.contains { $0.ordinal > first.ordinal }
+                    },
+                    within: 60)
+                #expect(back, "R29: the connection was replaced")
+                let made = Self.attempts(harness, since: before).filter(\.succeeded)
+                let replacedAt = try #require(made.last).at
+                #expect(
+                    replacedAt - wokeAt <= ConnectionGate.wakeCheckSeconds + 1,
+                    "R29: the look at the clocks, not ServerAliveInterval, found it")
+                #expect(first.shutDownByClient, "R29: the half-open master was shut down by us")
+                #expect(harness.power.didWakeCount == 0, "R29: with no message to say so")
+                #expect(await Self.wakePathRuns(harness) == runs + 1, "R29: one wake path")
+                #expect(
+                    harness.log.messages().contains {
+                        $0.contains("wake from a 600 s sleep, seen on the clocks")
+                    },
+                    "R29: the log says why")
+
+                try await harness.run(for: 180)
+                #expect(harness.host.sweepCount > sweeps, "R29: a sweep covered the sleep")
+                #expect(await harness.indexRow("during-outage.txt") != nil)
+                #expect(await harness.indexRow("old.txt") == nil)
+                let violations = await Self.connectionViolations(harness)
+                #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R29**, noticed twice - a sleep the system announced and woke from, which the
+        /// clocks see as well. The did-wake message and the look that goes off at the wake
+        /// are two notices of one sleep and arrive in either order; the wake path runs once,
+        /// with one connect for the masters the will-sleep message dropped.
+        @Test(arguments: [true, false])
+        func r29ASleepNoticedTwiceRunsTheWakePathOnce(messageFirst: Bool) async throws {
+            let harness = try Self.makeHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                let before = harness.host.attempts.count
+                let runs = await Self.wakePathRuns(harness)
+                try await harness.sleepMac()
+                harness.sleepUnannounced(for: 600)
+                if !messageFirst {
+                    // The clock moves before the message arrives, and the look the sleep
+                    // made due goes off with it.
+                    try await harness.run(for: 1)
+                }
+                // The message is delivered without moving the clock, so with nothing before
+                // it the look is still parked when it is handled.
+                await harness.power.wake()
+                try await harness.run(for: 30)
+                #expect(await Self.isConnected(harness))
+                #expect(
+                    await Self.wakePathRuns(harness) == runs + 1,
+                    "R29: one wake path for one sleep, message first: \(messageFirst)")
+                #expect(
+                    Self.attempts(harness, since: before).map(\.succeeded) == [true],
+                    "R29: one connect")
+                let report = await harness.manager.wakeReport()
+                #expect(
+                    report["messagesAlreadyAnswered"] as? Int == (messageFirst ? 0 : 1),
+                    "R29: \(report)")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: R9, R14 - the channel budget
 
         /// **R9** - the server probe's exec channel is refused while other sessions hold

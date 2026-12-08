@@ -111,8 +111,13 @@ extension AgentScenarios {
             }
         }
 
-        /// The reason a cycle records for the full sweep the sleep path asks for.
-        private static let sleepSweepReason = "the helper stopped while the Mac slept"
+        /// Whether a cycle's reason is one of the two requests for a full sweep a sleep the
+        /// clocks saw makes: the helper's death asks for one, the wake path the look at the
+        /// clocks runs asks for another, and either can be the one the sweep answers.
+        private static func isSleepSweepReason(_ reason: String?) -> Bool {
+            reason == "the helper stopped while the Mac slept"
+                || reason?.hasSuffix(", seen on the clocks") == true
+        }
 
         /// **R27** - the Mac sleeps ten minutes with no power message - in and out of a dark wake -
         /// over a connection that survives it, and the wrapper on the server gives up on the helper
@@ -138,7 +143,7 @@ extension AgentScenarios {
                     until: {
                         let last = await harness.detectorStatus()["lastCycle"] as? [String: Any]
                         return await harness.helperIsRunning()
-                            && last?["reason"] as? String == Self.sleepSweepReason
+                            && Self.isSleepSweepReason(last?["reason"] as? String)
                     },
                     within: 20)
                 #expect(back, "the helper is back and the sweep has run, inside 20 s")
@@ -277,6 +282,8 @@ extension AgentScenarios {
                 #expect(status["tier"] as? String == "sweep", "held below the helper")
                 #expect(status["retryingHigherTierInSeconds"] != nil, "for the ladder's backoff")
                 #expect(!Self.loggedSleepNotice(harness, ""), "nothing was put down to a sleep")
+                let wake = await harness.manager.wakeReport()
+                #expect(wake["sleepsSeenOnClocks"] as? Int == 0, "and no look saw one: \(wake)")
 
                 ResilienceScenarios.changeTheServer(harness)
                 harness.maxStep = 5
