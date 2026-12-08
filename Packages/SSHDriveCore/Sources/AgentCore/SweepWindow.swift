@@ -5,8 +5,8 @@ import Foundation
 /// The whole of this type exists to keep one rule: the window is computed from the
 /// **server's** clock and never the Mac's. Every sweep script prints `date +%s` first,
 /// the agent stores it once the sweep's results have been applied to the index, never
-/// before, and the next sweep's `N` is the minutes between the stored value and the new
-/// one, rounded up, plus one minute of overlap. Measured on the Mac's clock, a server
+/// before, and the next sweep's `N` is the minutes since the stored value was taken,
+/// rounded up, plus one minute of overlap. Measured on the Mac's clock, a server
 /// running a few minutes behind would silently miss every change until the 30-minute
 /// insurance sweep.
 public struct SweepWindow: Equatable, Sendable {
@@ -74,6 +74,10 @@ public struct SweepWindow: Equatable, Sendable {
     /// nothing until the 30-minute insurance pass, and one running behind is swept with a
     /// window twice as wide as it needs (docs/design/change-detection.md).
     ///
+    /// `now` and `takenAt` are readings of the clock that counts sleep, which no step of
+    /// the wall clock moves, except after an agent restart: the reading taken with the
+    /// stored stamp is then the wall-clock one stored beside it in the index.
+    ///
     /// `clockSkewSeconds` is `sshdrive debug`'s deliberate offset of the stored stamp and
     /// is zero everywhere else; it is applied to the stamp, never to the elapsed time.
     ///
@@ -89,9 +93,10 @@ public struct SweepWindow: Equatable, Sendable {
         full: Bool
     ) -> SweepWindow {
         guard let stored = lastAppliedServerTime else { return .unbounded }
-        // Never negative: our own clock stepping backwards between two cycles must not
-        // widen the window into the future, which `compute` would read as a clock that
-        // went backwards on the *server*.
+        // Never negative: a wall-clock reading restored after an agent restart can be ahead
+        // of the clock it is compared with, and that must not widen the window into the
+        // future, which `compute` would read as a clock that went backwards on the
+        // *server*.
         let elapsed = max(0, now - (takenAt ?? now))
         let serverNow = stored + Int64(elapsed.rounded(.up))
         return compute(

@@ -7,7 +7,9 @@ unsynced local changes.
 ## The loop
 
 1. **Every 5 minutes**, for each mounted domain with `cacheTTL != never`, enumerate
-   `NSFileProviderManager(for: domain).enumeratorForMaterializedItems()`.
+   `NSFileProviderManager(for: domain).enumeratorForMaterializedItems()`. The 5 minutes count on
+   the clock that counts sleep; `now` in step 3 is the wall clock, like every time `lastUse` is
+   taken from.
 
 2. **For each materialized file**, skipping local-only items, which have nothing to fetch back
    ([names and attributes](names-and-attributes.md)):

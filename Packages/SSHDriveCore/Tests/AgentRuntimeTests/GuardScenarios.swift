@@ -159,9 +159,9 @@ extension AgentScenarios {
             let detector = ChangeDetector(
                 locationID: location.id, runtime: runtime, location: location,
                 capabilities: ChangeDetectionLadder.ServerCapabilities(),
-                environment: harness.environment, now: harness.clock.now())
+                environment: harness.environment)
             #expect(await detector.currentTier() == .poll)
-            let application = await detector.runCycle(now: harness.clock.now())
+            let application = await detector.runCycle()
             #expect(application.errors.isEmpty, "D13: \(application.errors)")
 
             #expect(
@@ -232,10 +232,10 @@ extension AgentScenarios {
             let detector = ChangeDetector(
                 locationID: location.id, runtime: runtime, location: location,
                 capabilities: ChangeDetectionLadder.ServerCapabilities(),
-                environment: harness.environment, now: harness.clock.now())
+                environment: harness.environment)
 
             try await fake.apply(.delete(path: try RelativePath(string: "Old"), recursive: true))
-            var application = await detector.runCycle(now: harness.clock.now())
+            var application = await detector.runCycle()
             #expect(application.errors.isEmpty, "D14: \(application.errors)")
             #expect(
                 (try? await runtime.identifier(forPath: "Old")) == nil,
@@ -249,7 +249,7 @@ extension AgentScenarios {
                     .delete(path: try RelativePath(string: directory), recursive: true))
             }
             harness.replica.resetCalls()
-            application = await detector.runCycle(now: harness.clock.now())
+            application = await detector.runCycle()
             #expect(application.errors.isEmpty, "D14: \(application.errors)")
             #expect(
                 (try? await runtime.identifier(forPath: "Pinned/sub")) == nil,
@@ -273,7 +273,7 @@ extension AgentScenarios {
                 "D14: after the working-set signal that carries the deletion: \(calls)")
 
             // The system still lists the item until it has retried it.
-            _ = await detector.runCycle(now: harness.clock.now())
+            _ = await detector.runCycle()
             #expect(
                 harness.replica.cannotSynchronizeResolvedCount == 1,
                 "D14: and not again on the next cycle")

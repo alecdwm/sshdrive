@@ -162,6 +162,9 @@ public enum RemoteSweep {
     /// `clock` paces the heartbeat and bounds the read; the system clock unless a
     /// scenario drives one. `locationID` and `full` are for the log line only.
     ///
+    /// `timeout` runs from the start of the sweep on the clock that counts sleep, so a
+    /// step of the wall clock neither cuts a sweep short nor stretches it.
+    ///
     /// A sweep that does not reach its closing sentinel throws: `.timedOut` once the
     /// deadline has passed, `.endedEarly` when the channel ends before it. The `Outcome`
     /// it read is logged either way, and no partial outcome is returned: the cycle polls
@@ -177,7 +180,7 @@ public enum RemoteSweep {
         full: Bool = false
     ) async throws -> Outcome {
         let sentinel = Sentinel()
-        let started = clock.now()
+        let started = clock.continuousTime()
         let channel: any RemoteExecChannel
         do {
             channel = try await master.openExecChannel(
@@ -201,11 +204,9 @@ public enum RemoteSweep {
         }
         defer { beater.cancel() }
 
-        let deadline = started + timeout
         let outcome = await collect(
             stream: channel.stream, sentinel: sentinel, usesPrintf: plan.usesPrintf,
-            batches: plan.batches.count, started: Date(timeIntervalSince1970: started),
-            deadline: Date(timeIntervalSince1970: deadline), clock: clock,
+            batches: plan.batches.count, started: started, timeout: timeout, clock: clock,
             context: LogContext(plan: plan, locationID: locationID, full: full),
             stderr: { ending in
                 // The mux client is usually a hair behind the EOF that ended the read,
@@ -215,8 +216,8 @@ public enum RemoteSweep {
                 // time whatever `clock` is, so a scenario's virtual clock runs on past
                 // it with the channel still open.
                 if ending != .deadline {
-                    let settle = Date().addingTimeInterval(0.3)
-                    while channel.exitStatus() == nil, Date() < settle {
+                    let settle = ContinuousClock.now + .milliseconds(300)
+                    while channel.exitStatus() == nil, ContinuousClock.now < settle {
                         try? await Task.sleep(nanoseconds: 25_000_000)
                     }
                 }
@@ -229,7 +230,7 @@ public enum RemoteSweep {
         if outcome.ending == .closingMarker { return outcome }
         // Past the deadline it is a timeout whatever ended the read: a Mac that slept
         // through the deadline can wake to an EOF rather than to the deadline itself.
-        if outcome.ending == .deadline || clock.now() >= deadline {
+        if outcome.ending == .deadline || clock.continuousTime() >= started + timeout {
             throw Failure.timedOut(timeout)
         }
         throw Failure.endedEarly(outcome.ending.summary)
@@ -256,29 +257,36 @@ public enum RemoteSweep {
     /// because the channel's opening read leaves it in the stream: the opening and
     /// closing markers are the same bytes (`ExecChannelOpening`).
     ///
-    /// `started` and `deadline` are on `clock`'s wall clock, and so is the duration.
-    /// `context` and `stderr` are for the log line only; `stderr` is called once, with
-    /// how the read ended, after the read has ended and only for a truncated sweep.
+    /// `started` is a reading of `clock.continuousTime()`, the moment the sweep began,
+    /// and the read gives up `timeout` seconds after it. The deadline, the duration and
+    /// the last byte's time are all measured on that clock, and each read is handed what
+    /// is left of the deadline. `context` and `stderr` are for the log line only;
+    /// `stderr` is called once, with how the read ended, after the read has ended and
+    /// only for a truncated sweep.
     public static func collect(
         stream: ByteStream,
         sentinel: Sentinel,
         usesPrintf: Bool,
         batches: Int = 1,
-        started: Date? = nil,
-        deadline: Date,
+        started: Double? = nil,
+        timeout: TimeInterval,
         clock: any TimeSource = SystemTimeSource(),
         context: LogContext? = nil,
         stderr: @Sendable (Ending) async -> String = { _ in "" }
     ) async -> Outcome {
-        let started = started ?? Date(timeIntervalSince1970: clock.now())
+        let started = started ?? clock.continuousTime()
+        let deadline = started + timeout
         let marker = Data(sentinel.marker)
         var payload = Data()
         var ending = Ending.deadline
         var lastByte: Double?
-        while clock.now() < deadline.timeIntervalSince1970 {
+        while true {
+            let remaining = deadline - clock.continuousTime()
+            guard remaining > 0 else { break }
             let chunk: Data
             do {
-                chunk = try await stream.read(upTo: 256 * 1024, deadline: deadline)
+                chunk = try await stream.read(
+                    upTo: 256 * 1024, deadline: clock.deadline(after: remaining))
             } catch ByteStreamError.readTimedOut {
                 break
             } catch {
@@ -289,7 +297,7 @@ public enum RemoteSweep {
                 ending = .endOfStream
                 break
             }
-            lastByte = clock.now()
+            lastByte = clock.continuousTime()
             let scanFrom = max(0, payload.count - (marker.count - 1))
             payload.append(chunk)
             if let index = find(marker, in: payload, from: scanFrom) {
@@ -303,10 +311,10 @@ public enum RemoteSweep {
         let outcome = Outcome(
             serverTime: ending == .closingMarker ? parsed.serverTime : nil,
             hits: parsed.hits,
-            duration: clock.now() - started.timeIntervalSince1970,
+            duration: clock.continuousTime() - started,
             bytes: payload.count,
             ending: ending,
-            lastByteAfter: lastByte.map { $0 - started.timeIntervalSince1970 },
+            lastByteAfter: lastByte.map { $0 - started },
             goneRoots: parsed.goneRoots)
         let line = logLine(
             outcome, batches: batches, context: context,

@@ -335,7 +335,8 @@ public actor ConnectionGate {
 
     /// The breaker's clock: uptime, which stops while the Mac sleeps.
     private var now: TimeInterval { environment.clock.uptime() }
-    /// The clock that counts sleep, for the breaker's debounce and refusal window.
+    /// The clock that counts sleep, for the breaker's debounce and refusal window and for
+    /// the attended window.
     private var continuousNow: TimeInterval { environment.clock.continuousTime() }
 
     public func setOnConnected(_ hook: @escaping @Sendable (String, Connected) async -> Void) {
@@ -357,15 +358,16 @@ public actor ConnectionGate {
     /// whatever the screen lock says: as long as `add`'s collect connection may wait for
     /// them.
     public static let attendedSeconds: Double = 300
-    /// On the wall clock, because the monotonic one stops while the Mac sleeps and a
-    /// window opened before a night's sleep would still be open at the wake. The
+    /// On the clock that counts sleep: uptime stops while the Mac sleeps, and a window
+    /// opened before a night's sleep would still be open at the wake, while the wall clock
+    /// would let a step by NTP or by hand end the window early or hold it open. The
     /// will-sleep message closes it as well.
     private var attendedUntil: TimeInterval = -.infinity
 
     /// A CLI command for this location: someone typed it, so a call it makes may connect
     /// an `agentDependent` location with the screen locked (a user logged in over `ssh`).
     public func noteUserAtTerminal() {
-        attendedUntil = environment.clock.now() + Self.attendedSeconds
+        attendedUntil = continuousNow + Self.attendedSeconds
     }
 
     /// Whether an `agentDependent` location has shown it needs the user - its last
@@ -381,7 +383,7 @@ public actor ConnectionGate {
         case .authenticationDeadline?, .keyAgentNotReady?: break
         default: return false
         }
-        if honouringTerminal, environment.clock.now() < attendedUntil { return false }
+        if honouringTerminal, continuousNow < attendedUntil { return false }
         return presence().screenLocked
     }
 

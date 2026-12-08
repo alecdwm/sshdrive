@@ -320,6 +320,9 @@ So every connection has a deadline of the agent's own:
 - If the master's control socket has not appeared **60 s after `ssh` was spawned**, the agent kills
   it. `ssh` creates the socket only once authentication has succeeded
   ([SSH process management](ssh.md)).
+- The 60 s are counted on the clock that counts sleep, never the wall clock: a step forward of the
+  wall clock would stop a master that is still authenticating, a stop only the user's return
+  re-arms, and a step back would leave one waiting for an hour.
 - The 60 s run from the spawn and **contain** the 15 s `ConnectTimeout` of the TCP and banner phase
   ([offline behaviour](offline.md)), because the agent has no signal for when that phase ended. A
   `ProxyCommand` that takes ten seconds to hand over a connection leaves fifty for authentication.
@@ -374,7 +377,9 @@ The rules around it:
   change-detection cycle that finds nothing connected then fails fast like any other offline call.
   A CLI command is: someone typed it (over `ssh`, the screen can be locked), so for five minutes
   after a command naming the location - and after `add` - its calls may connect. That window is
-  measured on the wall clock and closed by the will-sleep message, so it never outlasts a sleep.
+  measured on the clock that counts sleep, so no step of the wall clock ends it early or holds it
+  open (`F16`), and a sleep longer than what is left of it ends it, power message or not; the
+  will-sleep message closes it as well.
 - Any other `agentDependent` location connects while the screen is locked like a location with no
   key agent: one whose key agent has its keys loaded needs nobody, and a server that restarts
   overnight, or a `cron` job working against the mount from another machine, must not wait for the

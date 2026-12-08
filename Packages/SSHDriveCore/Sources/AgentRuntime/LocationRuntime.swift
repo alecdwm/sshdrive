@@ -168,8 +168,8 @@ public actor LocationRuntime {
     private var concurrentFetches = 0
     private var peakConcurrentFetches = 0
     private var totalFetches = 0
-    /// One entry per fetch: start, end (0 while running) and the path, as seconds since the
-    /// reference date, so the overlap can be seen rather than inferred from a peak.
+    /// One entry per fetch: start, end (0 while running) and the path, as seconds of uptime,
+    /// so the overlap can be seen rather than inferred from a peak.
     private var fetchTimeline: [(path: String, start: Double, end: Double)] = []
 
     public init(
@@ -448,12 +448,18 @@ public actor LocationRuntime {
 
     private struct PendingListing {
         let items: [SSHDriveItemSnapshot]
-        let takenAt: Date
+        /// On uptime: the system pages nothing while the Mac sleeps.
+        let takenAt: Double
     }
 
     /// Cut listings, by listing id. Dropped as soon as their last page is handed over,
     /// and after five minutes in case the system abandons an enumeration half way.
     private var pendingListings: [String: PendingListing] = [:]
+
+    /// When this agent stored the sweep's server stamp, on the clock that counts sleep
+    /// (`sweepServerTimeTaken()`). Never stored in the index: the clock starts again at
+    /// every boot.
+    var sweepServerTimeTakenContinuous: Double?
 
     /// readdir the mapped path, reconcile with the index, return items. Records the
     /// folder as recently viewed, which puts it in the root set.
@@ -474,7 +480,8 @@ public actor LocationRuntime {
 
         let listingID = UUID().uuidString
         expireStaleListings()
-        pendingListings[listingID] = PendingListing(items: items, takenAt: Date())
+        pendingListings[listingID] = PendingListing(
+            items: items, takenAt: environment.clock.uptime())
         Log.agent.notice(
             "paging \(items.count, privacy: .public) entries of \(path.description, privacy: .public) in \(LocationRuntime.enumerationPageSize, privacy: .public)s"
         )
@@ -508,7 +515,7 @@ public actor LocationRuntime {
     }
 
     private func expireStaleListings() {
-        let cutoff = Date().addingTimeInterval(-300)
+        let cutoff = environment.clock.uptime() - 300
         pendingListings = pendingListings.filter { $0.value.takenAt > cutoff }
     }
 
@@ -1876,15 +1883,14 @@ public actor LocationRuntime {
         concurrentFetches += 1
         totalFetches += 1
         peakConcurrentFetches = max(peakConcurrentFetches, concurrentFetches)
-        fetchTimeline.append(
-            (path: path, start: Date().timeIntervalSinceReferenceDate, end: 0))
+        fetchTimeline.append((path: path, start: BootClocks.uptime(), end: 0))
         return fetchTimeline.count - 1
     }
 
     private func noteFetchFinished(_ slot: Int) {
         concurrentFetches -= 1
         if fetchTimeline.indices.contains(slot) {
-            fetchTimeline[slot].end = Date().timeIntervalSinceReferenceDate
+            fetchTimeline[slot].end = BootClocks.uptime()
         }
     }
 

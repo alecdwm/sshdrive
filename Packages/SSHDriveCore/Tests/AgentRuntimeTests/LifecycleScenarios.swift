@@ -712,17 +712,17 @@ extension AgentScenarios {
                 capabilities: CapabilityScenarios.helperCapable, environment: harness.environment)
             // The whole of `add`'s tail this time, so the order and the bound are measured
             // together: the clock is read at the moment the sentence is relayed, and the
-            // wait is what moves it.
+            // wait is what moves it. Uptime, because that is the clock the wait runs on.
             let slowRelay = RecordingRelay()
             let clock = harness.clock
             let noticeAt = ClockStamp()
-            slowRelay.onNote { _ in noticeAt.set(clock.now()) }
-            let before = harness.clock.now()
+            slowRelay.onNote { _ in noticeAt.set(clock.uptime()) }
+            let before = harness.clock.uptime()
             harness.clock.autoAdvance = true
             let timedOut = await LocationCommands.firstDeploymentReport(
                 location: location, runtime: runtime, detector: waiting, relay: slowRelay)
             harness.clock.autoAdvance = false
-            let elapsed = harness.clock.now() - before
+            let elapsed = harness.clock.uptime() - before
 
             #expect(slowRelay.notes.count == 1, "P9: one sentence, and the report is the reply")
             #expect(

@@ -580,6 +580,7 @@ fault they apply.
 | F9 | Repeated down/up cycles converge |
 | F10 | The authentication deadline re-arms once per trigger |
 | F11 | The path gate fails fast and spawns nothing |
+| F16 | The attended window ignores the wall clock |
 
 ### G - eviction and pinning
 

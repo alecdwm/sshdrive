@@ -12,7 +12,9 @@ import Logging
 ///
 /// Bounded, lock-guarded and off every allocation path that matters: one append of a small
 /// struct per XPC method. `sshdrive debug calls <name>` prints it with the gap since the
-/// previous call of the same kind, which is the number those questions want.
+/// previous call of the same kind, which is the number those questions want. The gap is
+/// measured on the clock that counts sleep, so a step of the wall clock between two calls
+/// is no part of it.
 public final class CallJournal: @unchecked Sendable {
     public static let shared = CallJournal()
 
@@ -21,6 +23,9 @@ public final class CallJournal: @unchecked Sendable {
 
     public struct Entry: Sendable {
         public var time: Date
+        /// `BootClocks.continuous()` at the same moment as `time`, which the gaps are
+        /// taken from.
+        public var continuous: Double
         public var domain: String
         public var method: String
         public var subject: String
@@ -40,7 +45,8 @@ public final class CallJournal: @unchecked Sendable {
         guard enabled else { return }
         entries.append(
             Entry(
-                time: Date(), domain: domain, method: method, subject: subject,
+                time: Date(), continuous: BootClocks.continuous(), domain: domain,
+                method: method, subject: subject,
                 outcome: outcome, milliseconds: milliseconds))
         if entries.count > Self.capacity { entries.removeFirst(entries.count - Self.capacity) }
     }
@@ -65,7 +71,7 @@ public final class CallJournal: @unchecked Sendable {
         let rows = snapshot(domain: domain, limit: limit)
         let formatter = ISO8601DateFormatter()
         formatter.formatOptions = [.withInternetDateTime, .withFractionalSeconds]
-        var previous: [String: Date] = [:]
+        var previous: [String: Double] = [:]
         var out: [[String: Any]] = []
         for entry in rows {
             let key = "\(entry.method)|\(entry.subject)"
@@ -77,10 +83,9 @@ public final class CallJournal: @unchecked Sendable {
                 "ms": entry.milliseconds.rounded(toPlaces: 1),
             ]
             if let last = previous[key] {
-                row["sincePreviousSameCall"] =
-                    entry.time.timeIntervalSince(last).rounded(toPlaces: 3)
+                row["sincePreviousSameCall"] = (entry.continuous - last).rounded(toPlaces: 3)
             }
-            previous[key] = entry.time
+            previous[key] = entry.continuous
             out.append(row)
         }
         var summary: [String: Int] = [:]
@@ -94,7 +99,8 @@ public final class CallJournal: @unchecked Sendable {
 /// it in both branches of the `do`/`catch`, so the journal carries the outcome as well as
 /// the arrival time.
 public final class CallTiming: @unchecked Sendable {
-    private let started = Date()
+    /// On uptime: a step of the wall clock during the call is no part of its duration.
+    private let started = BootClocks.uptime()
     private let domain: String
     private let method: String
     private let subject: String
@@ -119,7 +125,7 @@ public final class CallTiming: @unchecked Sendable {
         lock.unlock()
         CallJournal.shared.record(
             domain: domain, method: method, subject: subject, outcome: outcome,
-            milliseconds: Date().timeIntervalSince(started) * 1000)
+            milliseconds: (BootClocks.uptime() - started) * 1000)
     }
 
     public func finish(error: Error) {

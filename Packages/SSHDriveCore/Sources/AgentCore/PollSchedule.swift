@@ -10,6 +10,12 @@ import Foundation
 /// What counts as a touch is the caller's classification - only it can see whether an
 /// `NSFileProviderRequest` was a system request - and this type only ever takes the
 /// timestamp of the last one.
+///
+/// Every time here is a reading of one monotonic clock, and the agent passes the one that
+/// counts sleep (`AgentClock.continuousTime()`): a touch before a night's sleep is a
+/// night old at the wake, a cycle that fell due while the Mac slept is due at the wake,
+/// and a step of the wall clock moves none of it. `SweepTimeoutBackoff` is on the same
+/// clock.
 public struct PollSchedule: Sendable, Equatable {
 
     // Every rule here is a static answer about a schedule, so there is nothing to hold.

@@ -72,9 +72,10 @@ public actor SFTPClient {
         public var deadlineTick: Duration = .milliseconds(200)
         /// A packet larger than this is a desynchronised stream, not a big directory.
         public var maximumPacketLength = 64 * 1024 * 1024
-        /// The clock every deadline above and the sweeper's tick are measured on. Nil is
-        /// `ContinuousClock` and `Task.sleep`, which is what the agent runs; a scenario
-        /// passes its driven clock so a missed deadline happens in model time.
+        /// The clock every deadline above is measured on, by its `continuousTime()`, and the
+        /// sweeper's tick sleeps on. Nil is `ContinuousClock` and `Task.sleep`, which is what
+        /// the agent runs; a scenario passes its driven clock so a missed deadline happens in
+        /// model time, and no step of its wall clock moves one.
         public var clock: (any TimeSource)?
 
         public init() {}
@@ -143,10 +144,11 @@ public actor SFTPClient {
         let deadline: Double
     }
 
-    /// Seconds on the deadline clock: the configured one, or `ContinuousClock` counted
-    /// from the first reading in the process. Only differences are ever taken.
+    /// Seconds on the deadline clock, which counts sleep: the configured one's
+    /// `continuousTime()`, or `ContinuousClock` counted from the first reading in the
+    /// process. Only differences are ever taken.
     private func now() -> Double {
-        if let clock = configuration.clock { return clock.now() }
+        if let clock = configuration.clock { return clock.continuousTime() }
         return SFTPClient.seconds(ContinuousClock.now - SFTPClient.continuousOrigin)
     }
 

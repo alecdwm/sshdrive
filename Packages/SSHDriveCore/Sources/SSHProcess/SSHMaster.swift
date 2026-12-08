@@ -191,8 +191,11 @@ public actor SSHMaster {
         process = spawned
         stderrCollector = collector
 
-        let deadline = Date().addingTimeInterval(configuration.authenticationDeadline)
-        while Date() < deadline {
+        // On the clock that counts sleep. A step of the wall clock must neither end the
+        // wait for a master that is still authenticating - the stop that makes is re-armed
+        // only by the user's return - nor hold one past its deadline.
+        let deadline = ContinuousClock.now + .seconds(configuration.authenticationDeadline)
+        while ContinuousClock.now < deadline {
             if FileManager.default.fileExists(atPath: configuration.controlPath) {
                 lastClassification = nil
                 // The identification string is exchanged before authentication, so it is

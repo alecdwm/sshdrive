@@ -268,4 +268,7 @@ came up, doubling to 10 minutes, until they are answered or the connection goes:
 Answers that did come back but keep the location below the tier its `watchMode` asks for - no
 shell, a `noexec` cache directory, a budget with no channel for the helper - are asked again on
 the same connection every 30 minutes, the budget only while it is below unrestricted, and the
-ladder is re-applied ([change detection](change-detection.md)).
+ladder is re-applied ([change detection](change-detection.md)). The 30 minutes count sleep, as a
+permanent verdict's do: they are how long a fact about the server is believed, and the server runs
+on while the Mac sleeps. The fast re-checks before them are a retry backoff and wait on uptime,
+like the breaker's.

@@ -114,3 +114,8 @@ The eviction loop ([eviction](eviction.md)) and the kept-subtree walk ([pinning]
 in the agent on timers. The agent is not sandboxed, so it `stat`s files under
 `~/Library/CloudStorage/…` directly. The TTL takes the replica's mtime from that `stat`; atime is
 read and logged beside the decision and decides nothing ([eviction](eviction.md)).
+
+The timers count on the clock that counts sleep, as the change-detection schedule does, so a step
+of the wall clock neither stalls a pass nor runs one early (`R31`). The TTL itself compares
+wall-clock times: the last fetch the index stores and the replica's mtime are wall-clock times,
+and they outlive the agent.

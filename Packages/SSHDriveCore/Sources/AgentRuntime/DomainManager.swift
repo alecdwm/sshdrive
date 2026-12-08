@@ -722,7 +722,7 @@ public actor DomainManager {
         guard let runtime = runtimes[locationID] else { return }
         // A location with no detector still publishes it: `status` is the third reader of
         // this set and the one that must not walk the replica for itself.
-        runtime.materialized.record(identifiers, at: environment.clock.now())
+        runtime.materialized.record(identifiers, at: environment.clock.continuousTime())
         let reasserted =
             (try? await runtime.reassertKeptItems(materializedIdentifiers: identifiers)) ?? []
         guard !reasserted.isEmpty else { return }
@@ -861,6 +861,12 @@ public actor DomainManager {
     /// The probe is one exec channel; the budget is two SFTP opens, and a clear answer
     /// with room for more channels than the connection holds is the one case that drops
     /// and reconnects it, because a channel cannot be added to a connection that is up.
+    ///
+    /// The fast schedule is a retry backoff and waits on uptime, like the breaker's. The
+    /// 30 minutes are how long a fact about the server is believed, and the server runs on
+    /// while the Mac sleeps, so they wait on the clock that counts sleep, as the ladder's
+    /// permanent hold does: one connection that stays up through a long sleep asks again
+    /// at the wake.
     private func startRecheck(locationID: String, generation: Int, probe: Bool, budget: Bool) {
         rechecks[locationID]?.cancel()
         let clock = environment.clock
@@ -878,7 +884,7 @@ public actor DomainManager {
                     attempt += 1
                     continue
                 }
-                await clock.sleep(seconds: ChangeDetectionLadder.permanentRecheckSeconds)
+                await clock.sleep(continuousSeconds: ChangeDetectionLadder.permanentRecheckSeconds)
                 guard !Task.isCancelled, let self,
                     let verdict = await self.verdictOwed(locationID: locationID, generation: generation)
                 else { return }

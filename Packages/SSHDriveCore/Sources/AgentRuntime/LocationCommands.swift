@@ -1054,7 +1054,7 @@ public enum LocationCommands {
         // when there is none.
         var materialized: [String]?
         if mounted {
-            let now = manager.environment.clock.now()
+            let now = manager.environment.clock.continuousTime()
             if let fresh = runtime.materialized.fresh(at: now) {
                 materialized = fresh
             } else {
@@ -1099,8 +1099,7 @@ public enum LocationCommands {
                 "keptEvictedOutside": facts.keptEvictedOutside,
             ]
             if let evictor = await manager.evictor(locationID: location.id) {
-                cache["nextPassInSeconds"] = max(
-                    0, await evictor.nextRunAt() - manager.environment.clock.now())
+                cache["nextPassInSeconds"] = await evictor.secondsUntilNextPass()
                 let pass = await evictor.lastPass
                 if !pass.isEmpty { cache["lastPass"] = pass }
             }

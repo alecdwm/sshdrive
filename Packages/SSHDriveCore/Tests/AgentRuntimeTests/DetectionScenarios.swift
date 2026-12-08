@@ -217,9 +217,10 @@ extension AgentScenarios {
                 armed.entries.contains { $0.path.isEmpty && $0.reasons.contains(.viewed) },
                 "H9: the `viewed` reason is armed from our own enumerateItems")
 
-            // The agent's clock, which is what the touch below is recorded on.
-            let now = harness.clock.now()
-            var status = await detector.status(now: now)
+            // The agent's clock that counts sleep, which is what the touch below is recorded
+            // on.
+            let now = harness.clock.continuousTime()
+            var status = await detector.status(continuousNow: now)
             #expect(status["active"] as? Bool == false, "H9: nothing has touched it yet")
             #expect(status["intervalSeconds"] as? Double == PollSchedule.idleInterval)
 
@@ -228,7 +229,7 @@ extension AgentScenarios {
             // cadence (docs/design/change-detection.md).
             harness.manager.noteDomainTouched(location.id, isSystemRequest: true)
             await harness.settle()
-            status = await detector.status(now: now)
+            status = await detector.status(continuousNow: now)
             #expect(status["active"] as? Bool == false, "H9: a system request is not a touch")
 
             // `sshdrive status nas`, through the command handler the CLI's XPC call lands in.
@@ -237,7 +238,7 @@ extension AgentScenarios {
             #expect(rows.count == 1)
             #expect(rows.first?["name"] as? String == "nas")
 
-            status = await detector.status(now: now)
+            status = await detector.status(continuousNow: now)
             #expect(status["active"] as? Bool == true, "H9: the CLI command is the touch")
             #expect(
                 status["intervalSeconds"] as? Double == PollSchedule.activeInterval,
@@ -245,12 +246,12 @@ extension AgentScenarios {
 
             // The touch is what holds it: eleven minutes later, with no second command,
             // the same detector is back on the idle cadence.
-            let later = await detector.status(now: now + PollSchedule.touchWindow + 60)
+            let later = await detector.status(continuousNow: now + PollSchedule.touchWindow + 60)
             #expect(later["active"] as? Bool == false)
             #expect(later["intervalSeconds"] as? Double == PollSchedule.idleInterval)
             // And the boundary itself is inclusive, so a touch exactly ten minutes old
             // still counts rather than depending on which side of a float a timer landed.
-            let boundary = await detector.status(now: now + PollSchedule.touchWindow)
+            let boundary = await detector.status(continuousNow: now + PollSchedule.touchWindow)
             #expect(boundary["active"] as? Bool == true)
 
             // The reason survives all of it: nothing about a terminal session removes the
@@ -296,22 +297,22 @@ extension AgentScenarios {
 
             // No exec channel and no `find`: tier 0, which is the cheapest cycle there is
             // and still the one the rule is about.
-            let base = clock.now()
+            let base = clock.continuousTime()
             let detector = ChangeDetector(
                 locationID: location.id, runtime: runtime, location: location,
                 capabilities: ChangeDetectionLadder.ServerCapabilities(),
-                environment: harness.environment, now: base)
+                environment: harness.environment)
             #expect(await detector.currentTier() == .poll)
 
             // The cycle takes 56.8 s. The clock moves inside it, at the first thing the
             // cycle asks the replica for, which is after the detector has started its own
             // stopwatch.
             harness.replica.setOnPendingItems { _ in clock.advance(56.8) }
-            _ = await detector.runCycle(now: base)
+            _ = await detector.runCycle()
             harness.replica.setOnPendingItems(nil)
 
-            await detector.noteTouch(now: base)
-            var status = await detector.status(now: base)
+            await detector.noteTouch(continuousNow: base)
+            var status = await detector.status(continuousNow: base)
             let outcome = try #require(status["lastCycle"] as? [String: Any])
             #expect(
                 abs((outcome["seconds"] as? Double ?? 0) - 56.8) < 0.01,
@@ -329,10 +330,10 @@ extension AgentScenarios {
             // insurance interval is the ceiling, so nothing goes unwatched for longer than
             // the pass that exists to catch what everything else missed.
             harness.replica.setOnPendingItems { _ in clock.advance(900) }
-            _ = await detector.runCycle(now: base + 200)
+            _ = await detector.runCycle()
             harness.replica.setOnPendingItems(nil)
-            await detector.noteTouch(now: base + 200)
-            status = await detector.status(now: base + 200)
+            await detector.noteTouch(continuousNow: base + 200)
+            status = await detector.status(continuousNow: base + 200)
             #expect(
                 status["intervalSeconds"] as? Double == PollSchedule.insuranceInterval,
                 "H10: capped at the 30-minute insurance interval, not 2700 s")
@@ -870,7 +871,7 @@ extension AgentScenarios {
             let detector = ChangeDetector(
                 locationID: location.id, runtime: runtime, location: location,
                 capabilities: ChangeDetectionLadder.ServerCapabilities(),
-                environment: harness.environment, now: harness.clock.now())
+                environment: harness.environment)
 
             /// The last cycle's reasons as `status` has them, or nil for an ordinary
             /// cycle.

@@ -62,8 +62,7 @@ final class RemoteSweepTests: XCTestCase {
 
         let started = Date()
         let outcome = await RemoteSweep.collect(
-            stream: stream, sentinel: sentinel, usesPrintf: false,
-            started: started, deadline: started.addingTimeInterval(5))
+            stream: stream, sentinel: sentinel, usesPrintf: false, timeout: 5)
         XCTAssertEqual(outcome.ending, .closingMarker)
         XCTAssertFalse(outcome.truncated)
         XCTAssertEqual(outcome.serverTime, 1_764_806_400)
@@ -89,17 +88,15 @@ final class RemoteSweepTests: XCTestCase {
         defer { stream.close() }
 
         var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
-        try await stream.drain(deadline: Date().addingTimeInterval(5)) { chunk in
+        try await stream.drain(timeout: 5) { chunk in
             parser.append(chunk)
             return parser.sawOpeningSentinel
         }
         XCTAssertTrue(parser.sawClosingSentinel, "the closing marker went with the opening read")
         stream.pushBack(parser.payload)
 
-        let started = Date()
         let outcome = await RemoteSweep.collect(
-            stream: stream, sentinel: sentinel, usesPrintf: false,
-            started: started, deadline: started.addingTimeInterval(1))
+            stream: stream, sentinel: sentinel, usesPrintf: false, timeout: 1)
         XCTAssertEqual(outcome.ending, .deadline)
         XCTAssertEqual(outcome.bytes, 10)
         XCTAssertNil(outcome.serverTime)
@@ -146,10 +143,8 @@ final class RemoteSweepTests: XCTestCase {
         for fd in writeEnds { close(fd) }
         writeEnds = []
 
-        let started = Date()
         let outcome = await RemoteSweep.collect(
-            stream: stream, sentinel: sentinel, usesPrintf: false,
-            started: started, deadline: started.addingTimeInterval(5))
+            stream: stream, sentinel: sentinel, usesPrintf: false, timeout: 5)
         XCTAssertEqual(outcome.ending, .endOfStream)
         XCTAssertTrue(outcome.truncated)
         XCTAssertNil(outcome.serverTime, "a truncated sweep stores no server time")
@@ -162,10 +157,8 @@ final class RemoteSweepTests: XCTestCase {
         let stream = try channel(holding: Data())
         defer { stream.close() }
 
-        let started = Date()
         let outcome = await RemoteSweep.collect(
-            stream: stream, sentinel: sentinel, usesPrintf: false,
-            started: started, deadline: started.addingTimeInterval(0.5))
+            stream: stream, sentinel: sentinel, usesPrintf: false, timeout: 0.5)
         XCTAssertEqual(outcome.ending, .deadline)
         XCTAssertNil(outcome.lastByteAfter)
         XCTAssertEqual(outcome.bytes, 0)

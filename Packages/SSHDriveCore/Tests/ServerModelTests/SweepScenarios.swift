@@ -411,7 +411,7 @@ final class SweepScenarios: XCTestCase {
         let script = RemoteSweep.script(canonicalRoot: root.path, plan: plan, sentinel: sentinel)
         let channel = try await server.openExecChannel(script: script, readinessDeadline: timeout)
         defer { channel.close() }
-        let started = Date()
+        let started = SystemTimeSource().continuousTime()
         if let killAfter {
             // A real `SIGKILL` to the real process group the session runs in: the shell,
             // its wrapper and `find` all die at once, mid-write. Our end of the pipe is
@@ -422,8 +422,7 @@ final class SweepScenarios: XCTestCase {
         }
         let outcome = await RemoteSweep.collect(
             stream: channel.stream, sentinel: sentinel, usesPrintf: plan.usesPrintf,
-            batches: plan.batches.count, started: started,
-            deadline: started.addingTimeInterval(timeout))
+            batches: plan.batches.count, started: started, timeout: timeout)
         channel.endInput()
         return outcome
     }
@@ -765,8 +764,7 @@ final class SweepScenarios: XCTestCase {
         let started = Date()
         let outcome = await RemoteSweep.collect(
             stream: channel.stream, sentinel: sentinel, usesPrintf: sweepPlan.usesPrintf,
-            batches: sweepPlan.batches.count, started: started,
-            deadline: started.addingTimeInterval(10))
+            batches: sweepPlan.batches.count, timeout: 10)
         channel.endInput()
         XCTAssertEqual(outcome.ending, .closingMarker, "the sweep's reader found its closing marker")
         XCTAssertFalse(outcome.truncated)

@@ -68,7 +68,8 @@ actor HelperStream {
     private let canonicalRoot: String
     private let directory: String
     /// The ready deadline, the heartbeat, the read deadline, the death grace and the two
-    /// timestamps `status` prints are all on this clock.
+    /// timestamps `status` prints are all on this clock: the deadlines and the heartbeat
+    /// on uptime, the timestamps on the wall clock.
     private let clock: any AgentClock
 
     private var channel: (any RemoteExecChannel)?
@@ -95,6 +96,9 @@ actor HelperStream {
     private(set) var roots = Roots()
     private(set) var lastEventAt: Double?
     private(set) var startedAt: Double?
+    /// When the helper said `ready`, on uptime: how long the tier has been running, which
+    /// the ladder's stability rule measures.
+    private(set) var runningSinceUptime: Double?
     private(set) var eventCount = 0
     private(set) var overflowCount = 0
     private(set) var mechanism: String?
@@ -198,13 +202,16 @@ actor HelperStream {
         var decoder = HelperEventDecoder()
         var ready: HelperEvent?
         var why = "the helper did not say ready within \(Int(readyDeadline)) s"
-        let deadline = clock.now() + readyDeadline
+        // On uptime, and each read's deadline is what is left of it: a step of the wall
+        // clock neither ends the wait early nor stretches it.
+        let deadline = clock.uptime() + readyDeadline
         while ready == nil, generation == self.generation {
-            guard clock.now() < deadline else { break }
+            let remaining = deadline - clock.uptime()
+            guard remaining > 0 else { break }
             let chunk: Data
             do {
                 chunk = try await opened.stream.read(
-                    upTo: 64 * 1024, deadline: Date(timeIntervalSince1970: deadline))
+                    upTo: 64 * 1024, deadline: clock.deadline(after: remaining))
             } catch ByteStreamError.readTimedOut {
                 break
             } catch {
@@ -237,6 +244,7 @@ actor HelperStream {
         mechanism = ready.mechanism
         state = .running
         startedAt = clock.now()
+        runningSinceUptime = clock.uptime()
         lastReceivedAt = clock.uptime()
         Log.agent.notice(
             "\(self.locationID, privacy: .public): helper \(ready.version ?? "?", privacy: .public) running at \(self.helperPath, privacy: .public) (\(ready.mechanism ?? "?", privacy: .public)), \(roots.shallow.count + roots.recursive.count, privacy: .public) root(s)"
