@@ -261,7 +261,7 @@ jobs:
 
       # packaging/cask/sshdrive.rb is the source of truth for every stanza. Only `version`
       # and `sha256` are rewritten here, from the DMG that was just notarized: the sha256
-      # in the repository belongs to the previous release and is never the one published.
+      # in the repository is a placeholder of zeros and is never the one published.
       - name: Render the cask
         id: cask
         env:

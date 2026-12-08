@@ -76,9 +76,9 @@ rendered cask, which is not the same check.
 and tested with. `macos-15` tops out at Xcode 16.
 
 `packaging/cask/sshdrive.rb` is the source of every cask stanza. `scripts/set-version.sh`
-stamps its `version`. Its `sha256` stays the previous release's, because a DMG's hash cannot
-exist before the DMG: the `tap` job writes the real one into the tap only. Nothing is written
-back to this repository, so after a release the tap holds a sha256 the repository does not.
+stamps its `version`. Its `sha256` is a placeholder of zeros, because a DMG's hash cannot exist
+before the DMG: the `tap` job writes the real one into the tap only. Nothing is written back to
+this repository, so the tap's copy is the only installable cask.
 The `tap` job also checks the DMG's hash against the `.sha256` the macOS job wrote beside it
 and stops if they differ.
 
