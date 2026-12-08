@@ -349,11 +349,18 @@ public final class ResilienceHarness: @unchecked Sendable {
         try await perform("the wake message") { await power.wake() }
     }
 
-    /// Time passing while the Mac is asleep: the clock jumps, nothing runs in between, and
-    /// every timer that came due goes off at once on wake. Pair it with `sleepMac` and
-    /// `wakeMac`.
+    /// Time passing while the Mac is asleep, as macOS sleeps: the wall clock runs on, and
+    /// the server's clock with it, and so does the clock that counts sleep, while uptime
+    /// stops. Nothing runs in between and nothing on uptime comes due: the breaker's
+    /// backoff, the detector's and the eviction loop's waits, every deadline, the agent's
+    /// heartbeats and `ServerAliveInterval` all still owe the rest of their interval at the
+    /// wake. The look at the clocks, which counts sleep, goes off at the first step after
+    /// it and runs the wake path for a sleep of 45 s or more, whether or not `wakeMac`
+    /// delivers the message as well (docs/design/offline.md). The server's timers are on
+    /// the same driven clock and wait too, so what the server did meanwhile is the
+    /// scenario's to say. Pair it with `sleepMac` and `wakeMac`.
     public func passTimeAsleep(_ seconds: Double) {
-        clock.advance(seconds)
+        clock.advanceAsleep(seconds)
     }
 
     /// The Mac's wall clock jumps while the server's does not: an NTP correction after a
@@ -363,15 +370,11 @@ public final class ResilienceHarness: @unchecked Sendable {
         host.serverClockOffset -= seconds
     }
 
-    /// The Mac sleeps for `seconds` as macOS sleeps, with no power message to say so - the
-    /// way it goes in and out of a dark wake (MQ-084). Wall time runs on, and the server's
-    /// clock with it, and so does the clock that counts sleep, while uptime stops: every
-    /// timer on it waits for the wake, the agent's heartbeats and its silence watchdog
-    /// included. The server's timers are on the same driven clock and wait too, so what the
-    /// server did meanwhile is the scenario's to say. Unlike `passTimeAsleep`, nothing
-    /// comes due.
+    /// The Mac sleeps for `seconds` with no power message on either side - the way it goes
+    /// in and out of a dark wake (MQ-084) - over connections that are left as they were:
+    /// `passTimeAsleep` with no `sleepMac` before it and no `wakeMac` after.
     public func sleepUnannounced(for seconds: Double) {
-        clock.advanceAsleep(seconds)
+        passTimeAsleep(seconds)
     }
 
     // MARK: What a scenario reads

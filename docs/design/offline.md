@@ -168,12 +168,14 @@ number.
       last one - a key agent or a keychain that needs the user, a person who is not there yet -
       and would spend the interval's attempt before anyone could answer. An event within 60 s of
       the last attempt is merged into it and makes no attempt of its own, so a lid opening - a
-      wake, a path and an unlock seconds apart - is one attempt, not three. The unlock is never
-      merged into an attempt made while the screen was locked, the timer's included;
+      wake, a path and an unlock seconds apart - is one attempt, not three. The 60 s count
+      sleep, so a wake is never merged into an attempt made before the Mac slept. The unlock is
+      never merged into an attempt made while the screen was locked, the timer's included;
     - no early attempt once four attempts made in the last ten minutes have ended in a stop. The
       worst case is two attempts per interval: four in any ten minutes, ten in the first hour and
       six an hour after that. A refused key is not counted by `pam_faillock`, and four in ten
-      minutes stays under `fail2ban`'s default of five;
+      minutes stays under `fail2ban`'s default of five. The ten minutes count sleep, as the
+      server's own count does;
     - at once, and with the interval cleared, on `sshdrive auth <name>`, any `sshdrive set` change
       to the location, `sshdrive agent restart` (the breaker lives in the agent's memory), or
       `sshdrive debug breaker <name> --connect`.
