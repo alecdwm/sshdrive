@@ -205,6 +205,13 @@ public struct SweepPlan: Sendable, Equatable {
     /// roots in `"$@"`. That happens inside a subshell, so the parent's list survives for
     /// the next batch, and the parent then shifts the batch off in the ordinary way.
     ///
+    /// **A root that is no longer a directory.** `find` reports a root that is not there on
+    /// stderr alone, and a root deleted or renamed moves nothing inside it, so nothing on
+    /// stdout would say it went. Each batch's subshell therefore prints a `gone` record
+    /// before its `find` for every root in the batch that is not a directory - gone,
+    /// renamed, or replaced by a file or a link: `gone`, a NUL, the root as spelled, a NUL,
+    /// each from a `printf` of its own (`SweepParser.goneTag`).
+    ///
     /// The server's own clock is printed first, before any `find` runs. The window `N` is
     /// computed from the **server's** clock, never the Mac's: measured on the Mac's clock,
     /// a server running a few minutes behind would silently miss every change until the
@@ -246,6 +253,14 @@ public struct SweepPlan: Sendable, Equatable {
             lines.append("    __sd_i=$((__sd_i + 1))")
             lines.append("  done")
             lines.append("  while [ $# -gt \"$__sd_n\" ]; do shift; done")
+            // A root that is not a directory says so before `find` runs: `find` itself
+            // reports one only on stderr.
+            lines.append("  for __sd_r in \"$@\"; do")
+            lines.append("    if [ -h \"$__sd_r\" ] || [ ! -d \"$__sd_r\" ]; then")
+            lines.append("      printf 'gone'; printf '\\000'")
+            lines.append("      printf '%s' \"$__sd_r\"; printf '\\000'")
+            lines.append("    fi")
+            lines.append("  done")
             lines.append("  set -- \"$@\" \(expression(recursive: batch.recursive))")
             lines.append("  find \"$@\" || true")
             lines.append(") || true")

@@ -43,6 +43,9 @@ public enum RemoteSweep {
         /// (docs/design/change-detection.md).
         public var serverTime: Int64?
         public var hits: [SweepHit]
+        /// The roots the script found were no longer directories, spelled as the sweep
+        /// spelled them (`SweepPlan.script()`). `find` prints nothing for them.
+        public var goneRoots: [Data]
         public var duration: TimeInterval
         /// True when the closing sentinel never arrived: the output is a prefix of the
         /// sweep, and the server timestamp must NOT be stored.
@@ -53,9 +56,11 @@ public enum RemoteSweep {
         public var lastByteAfter: TimeInterval?
 
         public init(serverTime: Int64?, hits: [SweepHit], duration: TimeInterval,
-                    bytes: Int, ending: Ending, lastByteAfter: TimeInterval?) {
+                    bytes: Int, ending: Ending, lastByteAfter: TimeInterval?,
+                    goneRoots: [Data] = []) {
             self.serverTime = serverTime
             self.hits = hits
+            self.goneRoots = goneRoots
             self.duration = duration
             self.bytes = bytes
             self.ending = ending
@@ -296,7 +301,8 @@ public enum RemoteSweep {
             duration: clock.now() - started.timeIntervalSince1970,
             bytes: payload.count,
             ending: ending,
-            lastByteAfter: lastByte.map { $0 - started.timeIntervalSince1970 })
+            lastByteAfter: lastByte.map { $0 - started.timeIntervalSince1970 },
+            goneRoots: parsed.goneRoots)
         let line = logLine(
             outcome, batches: batches, context: context,
             stderr: outcome.truncated ? await stderr() : "")
@@ -313,7 +319,9 @@ public enum RemoteSweep {
     ) -> String {
         var line = "sweep: "
         if let id = context?.locationID { line += "\(id): " }
-        line += "\(outcome.hits.count) hit(s) in \(String(format: "%.2f", outcome.duration))s"
+        line += "\(outcome.hits.count) hit(s)"
+        if !outcome.goneRoots.isEmpty { line += " and \(outcome.goneRoots.count) root(s) gone" }
+        line += " in \(String(format: "%.2f", outcome.duration))s"
         line += " over \(batches) batch(es), \(outcome.bytes) bytes"
         if outcome.truncated {
             var why = ["ended on \(outcome.ending.summary)"]

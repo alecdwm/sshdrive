@@ -455,7 +455,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 159 ids in the fifteen families A to Q, and 144 of them are named in `Tests/`. The
+There are 161 ids in the fifteen families A to Q, and 146 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -600,6 +600,7 @@ fault they apply.
 | H13 | A root that has gone is read through its nearest ancestor |
 | H14 | The whole sweep in the channel's opening read |
 | H15 | A `viewed` root survives an agent restart |
+| H16 | The sweep reports a root that has gone |
 
 ### J - remote execution and the helper
 
@@ -621,6 +622,7 @@ fault they apply.
 | J14 | The login-shell snapshot, per shell |
 | J15 | The wrapper ends with its child |
 | J16 | An exclusion reaches the helper |
+| J17 | The helper reports a root that has gone |
 
 ### K - transport and `ssh`
 

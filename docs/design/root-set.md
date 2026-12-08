@@ -84,9 +84,14 @@ deletion takes the row's `roots` rows and its pin marker with it. A root whose r
 directory - a directory the server replaced with a file - is listed through its parent the same
 way.
 
-At tiers 1 and 2 a `find` of a root that has gone prints nothing, and the helper's watch on it
-reports nothing of it going. There the absence is seen only from the directory it sat in, which is
-why the directory every pin sits in is a root.
+At tiers 1 and 2 a root's deletion is an event of the directory it sat in: a `find` of a root that
+has gone prints nothing, and the root's own watch says only that it went. That is why the
+directory every pin sits in is a root. A `viewed` or `materialized` root's parent need not be one,
+so both tiers name such a root themselves - the sweep's `gone` record for a root that is no longer
+a directory, the helper's `root_gone` for a root deleted or renamed where nothing watches the
+directory it sat in ([change detection](change-detection.md#scope)) - and the agent lists it as
+above, through the nearest ancestor and the guard. A renamed root is found there under its new
+name.
 
 ## Sharing the materialized set
 
@@ -99,8 +104,9 @@ enumerating again.
 
 A remote rename of a directory reaches tiers 0 and 1 as delete + create of the whole subtree:
 cached content under it is discarded and, if kept, re-downloaded. The helper reports the rename
-and keeps identifiers and content. Recognising moves at the polling tiers is
-[future work](future-work.md).
+and keeps identifiers and content wherever it watches the directory the renamed one sat in; a
+root renamed where nothing does is a `root_gone`, and a delete + create as at the polling tiers.
+Recognising moves at the polling tiers is [future work](future-work.md).
 
 ## Eviction and pin maintenance
 

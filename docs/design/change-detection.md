@@ -111,10 +111,19 @@ stdin and applies it live; tiers 0 and 1 read it at the start of every cycle.
 
 Every root is a directory, and the sweep and the helper take the set in the same two parts: the
 pinned directories recursively, everything else one level deep. A pinned file is seen through its
-directory, which is a shallow root. A directory's own deletion or rename is seen only from the
-directory it sits in: a `find` of a root that has gone prints nothing, and the helper's watch on a
-directory reports nothing of it going (`IN_DELETE_SELF` only removes the watch). That is why the
-directory every pin sits in is a root too.
+directory, which is a shallow root. A directory's own deletion or rename is an event of the
+directory it sits in: a `find` of a root that has gone prints nothing, and on the root's own watch
+`IN_DELETE_SELF` and `IN_MOVE_SELF` carry no name and no destination. That is why the directory
+every pin sits in is a root too.
+
+A `viewed` or `materialized` root's parent need not be a root, so tiers 1 and 2 report a root
+that has gone themselves: the sweep prints a `gone` record for every root that is no longer a
+directory ([tier 1](#tier-1-remote-sweep)), and the helper writes `root_gone` when a root's own
+watch sees it go and nothing watches the directory it sat in
+([the NDJSON protocol](#the-ndjson-protocol)). Neither is a deletion. The agent lists the root,
+which fails, and then the nearest directory the server still has, as tier 0 does
+([root set](root-set.md#a-root-that-has-gone)), so the deletion goes through the
+[mass-deletion guard](#mass-deletion-guard) and a renamed root is found there under its new name.
 
 ### Schedule for tiers 0 and 1
 
@@ -177,6 +186,12 @@ find "$@"             \( -type d -o -type f \) -cmin -<N> -print0     # pinned d
   thousand `materialized` roots would otherwise approach a kernel's argument limit.
 - **Files and directories both.** A directory's ctime moves on create, delete and rename inside
   it, but an in-place edit moves only the file's own.
+- **A root that is no longer a directory is reported before its batch's `find`.** `find` reports
+  a root that is not there on stderr alone, so for every root of the batch that is a link or not
+  a directory (`[ -h ] || [ ! -d ]`) the script first prints `gone`, a NUL, the root as spelled
+  and a NUL, each from a `printf` of its own. Every path `find` prints begins with its starting
+  point, `.` or `./name`, so the tag is never read as a path. The agent lists the root, which
+  fails, and then the nearest directory the server still has ([scope](#scope)).
 - **No `-xdev`.** A NAS root routinely holds separate mounts (ZFS datasets, bind mounts).
   Containment comes from not following links ([security](security.md)), not from staying on one
   filesystem.
@@ -232,12 +247,12 @@ Timed on the Mac's clock, a server running a few minutes behind would miss every
   took the closing marker would leave the sweep's reader waiting out its whole deadline for a
   marker that had already come.
 
-Every sweep logs one `sweep:` line: the location, the hits, the duration, the batches and the
-bytes, then the plan's shape - shallow and recursive roots, the window in minutes or
-`unbounded`, full or incremental. A truncated sweep's line also says how the read ended (EOF
-without the closing marker, a read error, or the deadline), how many seconds in the last byte
-arrived, and the last 500 characters of the channel's stderr, which between them tell a script
-that died on the server from a channel that stalled.
+Every sweep logs one `sweep:` line: the location, the hits and any roots reported gone, the
+duration, the batches and the bytes, then the plan's shape - shallow and recursive roots, the
+window in minutes or `unbounded`, full or incremental. A truncated sweep's line also says how the
+read ended (EOF without the closing marker, a read error, or the deadline), how many seconds in
+the last byte arrived, and the last 500 characters of the channel's stderr, which between them
+tell a script that died on the server from a channel that stalled.
 
 ### `-printf` and cost
 
@@ -452,12 +467,18 @@ Over the existing connection:
 {"op":"create|modify|delete|rename|overflow","path":…,"from":…,"size":…,"mtime_ns":…,"inode":…}
 ```
 
-plus a heartbeat every 15 s, and two more lines:
+plus a heartbeat every 15 s, and three more lines:
 
 - **`ready`**, first, carrying the version, the `uname` halves and which facility is watching.
   The ladder settles on the first tier that *starts*, and this is the byte that says the binary is
   running rather than that `sh` printed something (gotcha 87).
 - **`error`**, so a helper that cannot establish a watch says why instead of dying quietly.
+- **`root_gone`**, `{"op":"root_gone","path":…}`, when a root's own watch sees it deleted or
+  renamed (`IN_DELETE_SELF`, `IN_MOVE_SELF`; kqueue's `NOTE_DELETE`, `NOTE_RENAME`) and nothing
+  watches the directory it sat in. Where something does, that watch reports a `delete` or a
+  `rename` and no `root_gone` is written. It is never a `delete`, which applies at once past the
+  guard: the root's own watch cannot tell a deletion from a rename, nor say where a renamed root
+  went, so the agent lists the nearest directory the server still has ([scope](#scope)).
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition
@@ -591,11 +612,14 @@ and "does not exist" is the wrong thing to tell them while the row, the pin and 
 ### What it covers
 
 The guard applies to deletions **inferred from a listing**: a tier 0 poll, the re-`readdir` of a
-dirty directory at any tier, the reconnect sweep, and the root's own listing.
+dirty directory at any tier, the reconnect sweep, the root's own listing, and the listing of the
+nearest directory a root that has gone is read through, whether tier 0's `readdir`, the sweep's
+`gone` record or the helper's `root_gone` sent the agent there.
 
 It does not apply to the helper's delete events. An `rm -rf Photos` produces one event per item
 and is real; a vanished mount produces no events at all. Holding events would only leave thousands
-of ghosts in Finder for 35 minutes.
+of ghosts in Finder for 35 minutes. A `root_gone` is not a delete event: the agent answers it with
+a listing, and the guard applies to that.
 
 ### Pending uploads are always held
 

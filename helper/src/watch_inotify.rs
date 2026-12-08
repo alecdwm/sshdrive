@@ -196,9 +196,14 @@ impl Watcher {
         let Some(directory) = self.watched.get(&wd).cloned() else { return };
 
         if mask & (libc::IN_DELETE_SELF | libc::IN_MOVE_SELF) != 0 {
-            // The watched directory itself went. Its parent's own event reports the
-            // change; this only takes the watch off the books.
+            // The watched directory itself went. A watch on the directory it sat in reports
+            // that as a delete or a rename, and a recursive walk always holds one for every
+            // directory below its root. A root's parent need not be watched at all, so a
+            // root seen going only here says so itself.
             self.watched.remove(&wd);
+            if self.roots.is_root(&directory) && !self.parent_is_watched(&directory) {
+                out.push_root_gone(directory);
+            }
             return;
         }
         if name.is_empty() || paths::is_ignored(name) {
@@ -286,6 +291,11 @@ impl Watcher {
             .map(|s| s.meta)
             .unwrap_or_default()
     }
+
+    fn parent_is_watched(&self, relative: &[u8]) -> bool {
+        paths::parent(relative)
+            .is_some_and(|parent| self.watched.values().any(|watched| watched == parent))
+    }
 }
 
 impl Drop for Watcher {
@@ -341,6 +351,9 @@ mod tests {
                     format!("rename<-{}", String::from_utf8_lossy(from)),
                     String::from_utf8_lossy(path).into_owned(),
                 )),
+                Event::RootGone { path } => {
+                    Some(("root_gone".to_string(), String::from_utf8_lossy(path).into_owned()))
+                }
                 _ => None,
             })
             .collect()
@@ -480,6 +493,67 @@ mod tests {
         fs::remove_dir_all(temp.0.join("pin/raw")).unwrap();
         let seen = ops(&drain(&mut watcher));
         assert_eq!(seen, vec![("delete".to_string(), "pin/raw".to_string())]);
+    }
+
+    // J17: a root whose parent is not watched, deleted or renamed on the server.
+
+    /// Two roots two levels down in a directory nothing watches, as a pinned directory
+    /// and an opened one are: the root's own watch is the only one that sees it go.
+    fn roots_with_unwatched_parents(name: &str) -> (Temp, Watcher) {
+        let temp = Temp::new(name);
+        fs::create_dir_all(temp.0.join("work/projects/app/src")).unwrap();
+        fs::create_dir_all(temp.0.join("work/notes")).unwrap();
+        fs::write(temp.0.join("work/projects/app/src/main.c"), b"x").unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.set_roots(RootSet {
+            shallow: vec![b"work/notes".to_vec()],
+            recursive: vec![b"work/projects/app".to_vec()],
+            ..Default::default()
+        }, &mut || {});
+        (temp, watcher)
+    }
+
+    #[test]
+    fn a_root_deleted_where_its_parent_is_not_watched_says_so() {
+        let (temp, mut watcher) = roots_with_unwatched_parents("root-deleted");
+        fs::remove_dir_all(temp.0.join("work/projects/app")).unwrap();
+        fs::remove_dir(temp.0.join("work/notes")).unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&("root_gone".into(), "work/projects/app".into())), "{seen:?}");
+        assert!(seen.contains(&("root_gone".into(), "work/notes".into())), "{seen:?}");
+        // Never a delete of the root: the agent applies those at once, past the guard.
+        assert!(!seen.contains(&("delete".into(), "work/projects/app".into())), "{seen:?}");
+        // A directory under the recursive root is reported by the watch on its parent.
+        assert!(seen.contains(&("delete".into(), "work/projects/app/src".into())), "{seen:?}");
+        assert!(!seen.contains(&("root_gone".into(), "work/projects/app/src".into())), "{seen:?}");
+    }
+
+    #[test]
+    fn a_root_renamed_where_its_parent_is_not_watched_says_so() {
+        let (temp, mut watcher) = roots_with_unwatched_parents("root-renamed");
+        fs::rename(temp.0.join("work/projects/app"), temp.0.join("work/projects/tool")).unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert_eq!(seen, vec![("root_gone".to_string(), "work/projects/app".to_string())]);
+    }
+
+    /// A root in a watched directory goes the ordinary way: the watch on its parent
+    /// reports the delete or the rename, with the identifier kept.
+    #[test]
+    fn a_root_whose_parent_is_watched_is_reported_by_the_parent() {
+        let temp = Temp::new("root-parent-watched");
+        fs::create_dir_all(temp.0.join("a")).unwrap();
+        fs::create_dir_all(temp.0.join("b")).unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.set_roots(RootSet {
+            shallow: vec![Vec::new(), b"a".to_vec(), b"b".to_vec()],
+            ..Default::default()
+        }, &mut || {});
+        fs::remove_dir(temp.0.join("a")).unwrap();
+        fs::rename(temp.0.join("b"), temp.0.join("c")).unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&("delete".into(), "a".into())), "{seen:?}");
+        assert!(seen.contains(&("rename<-b".into(), "c".into())), "{seen:?}");
+        assert!(!seen.iter().any(|(op, _)| op == "root_gone"), "{seen:?}");
     }
 
     #[test]
