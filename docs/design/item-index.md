@@ -28,6 +28,10 @@ items(identifier TEXT PK, path BLOB UNIQUE, parent TEXT,
       hidden INTEGER DEFAULT 0,      -- 1 symlink omitted, 2 name collision, 3 local-only
       xattrs BLOB,                   -- Finder tags and other extended attributes, local
       local_content BLOB)            -- bytes of a local-only item such as .DS_Store
+INDEX items_parent ON items(parent)
+INDEX items_pin_markers ON items(path, pin_state) WHERE pin_state != 0
+                                     -- partial and covering: the pin markers alone, in
+                                     -- path order, for every build of the root set
 anchors(seq INTEGER PK AUTOINCREMENT, changed_identifier TEXT,
         change_kind TEXT,            -- modified | deleted
         at REAL)                     -- when the change was recorded
@@ -54,6 +58,11 @@ meta(key TEXT PK, value TEXT)        -- schema_version (3), reconciling, generat
 | `link_target` | [symlinks](symlinks.md) |
 | `roots` | [the root set](root-set.md) |
 | `held`, and the tiers that fill `mtime_ns` and `inode` | [change detection](change-detection.md) |
+
+The agent applies the schema on every open and after a restore: a table or index the database
+lacks is created, a column it lacks is added in place, and only then does `meta.schema_version`
+move. Nothing is dropped and recreated, since these rows are the only copy of the identifiers. The
+read-only reader changes nothing, and plans its queries with whatever indexes the agent created.
 
 ## Identifiers
 
@@ -283,7 +292,9 @@ it**.
        inodes. The sidecars go because a zero-length database with a surviving WAL would have that
        WAL replayed into it.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection
-   as destination) in one write transaction, and bump `meta.generation`.
+   as destination) in one write transaction, apply the schema again as an open does - a backup
+   written by an earlier version brings that version's schema back with it - and bump
+   `meta.generation`.
 3. **Set `meta.reconciling`** and leave it set; the [reconcile walk](#reconcile-against-the-replica)
    clears it.
 4. If the extension was closed in step 1, ask it to reopen.

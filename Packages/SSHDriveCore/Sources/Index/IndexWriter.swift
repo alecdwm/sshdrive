@@ -23,6 +23,15 @@ public final class IndexWriter {
     public init(path: String) throws {
         self.path = path
         self.connection = try SQLiteConnection(path: path, mode: .readWrite)
+        try applySchema()
+    }
+
+    // MARK: migration
+
+    /// Creates whatever `IndexSchema.createStatements` names that the database lacks, puts
+    /// in the `meta` keys the reader checks, and migrates. It runs on every open and after
+    /// every restore, since a backup brings back the schema of the version that wrote it.
+    private func applySchema() throws {
         try connection.execute(IndexSchema.createStatements)
         try setMetaIfAbsent(IndexSchema.MetaKey.schemaVersion, String(IndexSchema.version))
         try setMetaIfAbsent(IndexSchema.MetaKey.generation, "0")
@@ -30,18 +39,17 @@ public final class IndexWriter {
         try migrate()
     }
 
-    // MARK: migration
-
     /// Brings an existing database up to `IndexSchema.version` without losing it.
     ///
-    /// Every schema change so far has been an added column, and `CREATE TABLE IF NOT
-    /// EXISTS` does not alter a table that is already there: it sees the name, does
-    /// nothing, and leaves a version 2 database on the version 2 shape while the create
-    /// statements above describe version 3. So each added column is applied explicitly,
-    /// guarded by `PRAGMA table_info`, and only then does `meta.schema_version` move. The
-    /// index is the only copy of the identifiers we hold, so an upgrade that dropped and
-    /// recreated a table would cost every item its identity, its cache and its Finder tags
-    /// for the sake of two columns.
+    /// An added table or index needs nothing here, since the create statements make
+    /// whatever is missing. An added column does, because `CREATE TABLE IF NOT EXISTS`
+    /// does not alter a table that is already there: it sees the name, does nothing,
+    /// and leaves a version 2 database on the version 2 shape while the create
+    /// statements describe version 3. So each added column is applied explicitly,
+    /// guarded by `PRAGMA table_info`, and only then does `meta.schema_version` move.
+    /// The index is the only copy of the identifiers we hold, so an upgrade that
+    /// dropped and recreated a table would cost every item its identity, its cache and
+    /// its Finder tags for the sake of two columns.
     private func migrate() throws {
         try connection.transaction {
             // Version 3: the round-robin key of the tier 0 rotation
@@ -370,8 +378,7 @@ public final class IndexWriter {
     /// authority (docs/design/pinning.md); `pins.json` beside it is a write-only copy for
     /// recovery and is never read while the index is healthy.
     public func pinMarkerRows() throws -> [(path: Data, marker: Int64)] {
-        let statement = try connection.prepare(
-            "SELECT path, pin_state FROM items WHERE pin_state != 0 ORDER BY path")
+        let statement = try connection.prepare(IndexSchema.pinMarkerQuery)
         defer { statement.reset() }
         var rows: [(path: Data, marker: Int64)] = []
         while try statement.step() {
@@ -915,10 +922,12 @@ public final class IndexWriter {
     /// extension's reader, which holds the database open across calls, would go on reading
     /// the unlinked one and serve the corrupt index it was restored from.
     ///
-    /// `meta.generation` is bumped afterwards because the contents have been replaced
-    /// wholesale: that is the signal the reader re-reads its cached statements on. The
-    /// anchors that came back are the backup's, so the caller expires them and the agent
-    /// answers the resulting fresh anchor with one full sweep.
+    /// The schema is applied again afterwards, as on an open: a backup written by an
+    /// earlier version brings that version's schema back with it. `meta.generation` is
+    /// then bumped because the contents have been replaced wholesale: that is the signal
+    /// the reader re-reads its cached statements on. The anchors that came back are the
+    /// backup's, so the caller expires them and the agent answers the resulting fresh
+    /// anchor with one full sweep.
     public func restore(fromBackupAt url: URL) throws {
         // Nothing compiled against the contents that are about to be replaced is kept:
         // `sqlite3_prepare_v2` would re-prepare them, but an idle statement is one more
@@ -941,6 +950,7 @@ public final class IndexWriter {
             throw SQLiteConnection.SQLiteError(code: finishResult, message: connection.lastErrorMessage)
         }
         withExtendedLifetime(source) {}
+        try applySchema()
         try bumpGeneration()
     }
 

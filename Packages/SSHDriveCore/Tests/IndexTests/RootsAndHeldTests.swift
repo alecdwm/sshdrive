@@ -491,4 +491,71 @@ final class PinQueryTests: XCTestCase {
         let under = try writer.items(under: pin)
         XCTAssertEqual(under.map(\.identifier), ["pc"])
     }
+
+    // MARK: the marker index
+
+    private var indexPath: String { directory.appendingPathComponent("index.sqlite").path }
+
+    /// `EXPLAIN QUERY PLAN` of `IndexSchema.pinMarkerQuery` on a connection of its own,
+    /// one `detail` per step.
+    private func markerQueryPlan(_ mode: SQLiteConnection.OpenMode) throws -> [String] {
+        let connection = try SQLiteConnection(path: indexPath, mode: mode)
+        let statement = try connection.prepare("EXPLAIN QUERY PLAN " + IndexSchema.pinMarkerQuery)
+        defer { statement.reset() }
+        var details: [String] = []
+        while try statement.step() { details.append(statement.string(3) ?? "") }
+        return details
+    }
+
+    /// `COVERING` says no row of `items` is read, and a single step says nothing is
+    /// sorted: a sort is a step of its own.
+    private func assertReadsOnlyTheMarkerIndex(
+        _ plan: [String], _ connection: String, file: StaticString = #filePath, line: UInt = #line
+    ) {
+        XCTAssertEqual(plan.count, 1, "\(connection): \(plan)", file: file, line: line)
+        XCTAssertTrue(
+            plan.first?.contains("USING COVERING INDEX items_pin_markers") == true,
+            "\(connection): \(plan)", file: file, line: line)
+    }
+
+    /// The root set is built from the markers several times a cycle. Without the partial
+    /// index the query walks the whole path index and reads every row of `items` to find
+    /// a handful of markers; with it, the query reads one index entry per marker, on the
+    /// writer's connection and on the read-only reader's alike.
+    func testTheMarkerQueryReadsOnlyItsPartialIndex() throws {
+        try add("Projects", pinState: 1, type: "directory")
+        try add("Projects/archive", pinState: -1, type: "directory")
+        try add("Projects/src/main.swift")
+        assertReadsOnlyTheMarkerIndex(try markerQueryPlan(.readWrite), "read-write")
+        assertReadsOnlyTheMarkerIndex(try markerQueryPlan(.readOnly), "read-only")
+    }
+
+    /// A database an earlier version wrote has no marker index. The writer's next open
+    /// creates it, and the reader, which can create nothing, reads it from then on.
+    func testAnIndexWithoutTheMarkerIndexGetsItWhenTheWriterOpensIt() throws {
+        try add("Projects", pinState: 1, type: "directory")
+        writer = nil
+        try SQLiteConnection(path: indexPath, mode: .readWrite)
+            .execute("DROP INDEX items_pin_markers")
+        XCTAssertFalse(try markerQueryPlan(.readOnly).contains { $0.contains("items_pin_markers") })
+
+        writer = try IndexWriter(path: indexPath)
+        assertReadsOnlyTheMarkerIndex(try markerQueryPlan(.readOnly), "after the open")
+        XCTAssertEqual(try writer.pinMarkerRows().map(\.marker), [1])
+    }
+
+    /// A backup brings back the schema of the version that wrote it, and the restore
+    /// copies it into the live database without the open that would create the index.
+    /// The restore applies the schema itself.
+    func testARestoreFromABackupWithoutTheMarkerIndexLeavesTheIndexInPlace() throws {
+        try add("Projects", pinState: 1, type: "directory")
+        let backup = directory.appendingPathComponent("index.sqlite.bak")
+        try writer.backup(to: backup)
+        try SQLiteConnection(path: backup.path, mode: .readWrite)
+            .execute("DROP INDEX items_pin_markers")
+
+        try writer.restore(fromBackupAt: backup)
+        assertReadsOnlyTheMarkerIndex(try markerQueryPlan(.readOnly), "after the restore")
+        XCTAssertEqual(try writer.pinMarkerRows().map(\.marker), [1])
+    }
 }

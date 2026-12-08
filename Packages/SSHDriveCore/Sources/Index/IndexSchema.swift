@@ -74,6 +74,11 @@ public enum IndexSchema {
             local_content BLOB
         );
         CREATE INDEX IF NOT EXISTS items_parent ON items(parent);
+        -- The pin markers in path order, for IndexSchema.pinMarkerQuery, which every build
+        -- of the root set runs (docs/design/root-set.md). Partial, so it holds one entry
+        -- per marker, and covering, so the query reads nothing else. `IF NOT EXISTS` checks
+        -- the name alone: a changed definition needs a new name.
+        CREATE INDEX IF NOT EXISTS items_pin_markers ON items(path, pin_state) WHERE pin_state != 0;
 
         CREATE TABLE IF NOT EXISTS anchors (
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -109,6 +114,13 @@ public enum IndexSchema {
             value TEXT NOT NULL
         );
         """
+
+    /// Every explicit pin marker, in path order: the query behind `pinMarkerRows()` on the
+    /// writer and on the reader. SQLite reads a partial index only for a query whose
+    /// `WHERE` implies the index's, so `pin_state != 0` stays as `items_pin_markers` has
+    /// it, and the plan is then that index alone, with no row of `items` read and no sort.
+    static let pinMarkerQuery =
+        "SELECT path, pin_state FROM items WHERE pin_state != 0 ORDER BY path"
 }
 
 /// One row of `items`, which is one finished item (docs/design/extension.md).
