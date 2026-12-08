@@ -180,15 +180,28 @@ final class IndexTests: XCTestCase {
 /// one is already running (gotcha 45).
 final class NestedTransactionTests: XCTestCase {
 
-    private func writer() throws -> (IndexWriter, URL) {
+    /// Every database a test made. They are removed once the test is over and its writer
+    /// closed, each with the `-wal` and `-shm` files WAL mode keeps beside it.
+    private var databases: [URL] = []
+
+    override func tearDownWithError() throws {
+        for url in databases {
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: url.path + suffix)
+            }
+        }
+        databases = []
+    }
+
+    private func writer() throws -> IndexWriter {
         let url = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sshdrive-nested-\(UUID().uuidString).sqlite")
-        return (try IndexWriter(path: url.path), url)
+        databases.append(url)
+        return try IndexWriter(path: url.path)
     }
 
     func testABatchMayContainTheCallsThatOpenTheirOwnTransactions() throws {
-        let (index, url) = try writer()
-        defer { try? FileManager.default.removeItem(at: url) }
+        let index = try writer()
         try index.ensureRoot(mode: 0o755, uid: 0, gid: 0)
 
         try index.batch {
@@ -201,8 +214,7 @@ final class NestedTransactionTests: XCTestCase {
     }
 
     func testAnInnerFailureThatPropagatesRollsTheWholeBatchBack() throws {
-        let (index, url) = try writer()
-        defer { try? FileManager.default.removeItem(at: url) }
+        let index = try writer()
         try index.ensureRoot(mode: 0o755, uid: 0, gid: 0)
         let before = try index.anchors(limit: 100).count
 
@@ -216,8 +228,7 @@ final class NestedTransactionTests: XCTestCase {
     }
 
     func testTheConnectionIsUsableAfterANestedRollback() throws {
-        let (index, url) = try writer()
-        defer { try? FileManager.default.removeItem(at: url) }
+        let index = try writer()
         try index.ensureRoot(mode: 0o755, uid: 0, gid: 0)
         struct Boom: Error {}
         XCTAssertThrowsError(try index.batch { throw Boom() })

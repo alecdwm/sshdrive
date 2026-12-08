@@ -319,6 +319,27 @@ fn write_line(line: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::path::Path;
+
+    /// A scratch directory that is removed when the test that made it ends, passing or
+    /// panicking.
+    struct Temp(PathBuf);
+
+    impl Temp {
+        fn new(name: &str) -> Temp {
+            let mut path = std::env::temp_dir();
+            path.push(format!("sshdrive-helper-main-{name}-{}", std::process::id()));
+            let _ = std::fs::remove_dir_all(&path);
+            std::fs::create_dir_all(&path).unwrap();
+            Temp(path)
+        }
+    }
+
+    impl Drop for Temp {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_dir_all(&self.0);
+        }
+    }
 
     #[test]
     fn the_version_line_is_one_line_naming_the_target_and_a_digest() {
@@ -376,13 +397,12 @@ mod tests {
     /// being followed by a second straight after.
     #[test]
     fn the_watcher_offers_a_heartbeat_while_it_walks_a_root_set() {
-        let mut root = std::env::temp_dir();
-        root.push(format!("sshdrive-helper-main-heartbeat-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
+        let temp = Temp::new("heartbeat");
+        let root = &temp.0;
         for i in 0..5 {
             std::fs::create_dir_all(root.join(format!("d{i}/e{i}"))).unwrap();
         }
-        let mut watcher = watcher_impl::Watcher::new(&root).unwrap();
+        let mut watcher = watcher_impl::Watcher::new(root).unwrap();
         let roots = || RootSet { recursive: vec![Vec::new()], ..Default::default() };
 
         let mut every_time = Heartbeat::new(Duration::ZERO);
@@ -405,20 +425,15 @@ mod tests {
         });
         assert_eq!(beats, 1);
         assert!(!heartbeat.due());
-
-        drop(watcher);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     // J16: the root set exactly as the agent sends it, on both of its routes.
 
     /// A scratch tree with a pinned directory and an excluded subtree in it.
-    fn pinned_tree(name: &str) -> PathBuf {
-        let mut root = std::env::temp_dir();
-        root.push(format!("sshdrive-helper-main-{name}-{}", std::process::id()));
-        let _ = std::fs::remove_dir_all(&root);
-        std::fs::create_dir_all(root.join("media/raw/2023")).unwrap();
-        root
+    fn pinned_tree(name: &str) -> Temp {
+        let temp = Temp::new(name);
+        std::fs::create_dir_all(temp.0.join("media/raw/2023")).unwrap();
+        temp
     }
 
     /// The (op, path) pairs the watcher reports within about a second.
@@ -444,8 +459,8 @@ mod tests {
 
     /// A write two levels inside the exclusion reports nothing, and one beside it in the
     /// pinned directory is reported.
-    fn expect_the_exclusion_applied(root: PathBuf, roots: RootSet) {
-        let mut watcher = watcher_impl::Watcher::new(&root).unwrap();
+    fn expect_the_exclusion_applied(root: &Path, roots: RootSet) {
+        let mut watcher = watcher_impl::Watcher::new(root).unwrap();
         watcher.set_roots(roots, &mut || {});
         std::fs::write(root.join("media/raw/2023/clip.mov"), b"take one").unwrap();
         let seen = changes(&mut watcher);
@@ -453,8 +468,6 @@ mod tests {
         std::fs::write(root.join("media/notes.txt"), b"first").unwrap();
         let seen = changes(&mut watcher);
         assert!(seen.iter().any(|(_, path)| path == "media/notes.txt"), "beside it: {seen:?}");
-        drop(watcher);
-        let _ = std::fs::remove_dir_all(&root);
     }
 
     /// The control line byte for byte as `HelperControl.rootsLine` writes it for a pin on
@@ -462,25 +475,25 @@ mod tests {
     /// the empty string, and every path relative to the location root and bare.
     #[test]
     fn the_agents_roots_line_prunes_its_exclusion() {
-        let root = pinned_tree("roots-line");
+        let tree = pinned_tree("roots-line");
         let control = control::Control::new(PING_TIMEOUT);
         control.accept(
             br#"{"excluded":["media\/raw"],"op":"roots","recursive":["media"],"shallow":[""]}"#,
         );
         let roots = control.take_roots().expect("a root set");
         assert_eq!(roots.excluded, vec![b"media/raw".to_vec()]);
-        expect_the_exclusion_applied(root, roots);
+        expect_the_exclusion_applied(&tree.0, roots);
     }
 
     /// The same set on the argv, as `HelperStream.script` passes it where `mkfifo` fails
     /// and the helper starts with no stdin.
     #[test]
     fn the_agents_argv_prunes_its_exclusion() {
-        let root = pinned_tree("argv");
+        let tree = pinned_tree("argv");
         let args: Vec<String> = [
             "--json",
             "--root",
-            root.to_str().unwrap(),
+            tree.0.to_str().unwrap(),
             "--shallow",
             "",
             "--recursive",
@@ -492,7 +505,7 @@ mod tests {
         .map(|s| s.to_string())
         .collect();
         let options = Options::parse(&args).unwrap();
-        expect_the_exclusion_applied(root, options.roots);
+        expect_the_exclusion_applied(&tree.0, options.roots);
     }
 
     #[test]

@@ -14,12 +14,26 @@ final class HeartbeatScenarios: XCTestCase {
 
     private var servers: [FakeSSHD] = []
     private var markers: [String] = []
+    /// The `$TMPDIR` of the shells `openDirectly` starts, made on first use. A wrapper a
+    /// row kills leaves its stamp and mark files here, and they go with the scenario.
+    private var scratch: URL?
 
     override func tearDown() async throws {
         for server in servers { server.shutdown() }
         servers = []
         for marker in markers { Self.killAll(matching: marker) }
         markers = []
+        if let scratch { try? FileManager.default.removeItem(at: scratch) }
+        scratch = nil
+    }
+
+    private func scratchDirectory() throws -> URL {
+        if let scratch { return scratch }
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sshdrive-heartbeat-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        scratch = directory
+        return directory
     }
 
     private func sshd(_ profile: ServerProfile) throws -> FakeSSHD {
@@ -255,9 +269,11 @@ final class HeartbeatScenarios: XCTestCase {
         on shell: ScriptShell, text: String, sentinel: Sentinel, joining group: pid_t? = nil
     ) async throws -> (stream: PipeByteStream, process: SpawnedProcess) {
         guard let path = shell.executablePath else { throw XCTSkip(shell.skipReason) }
+        var environment = ProcessInfo.processInfo.environment
+        environment["TMPDIR"] = try scratchDirectory().path
         let process = try Spawn.run(
             executable: path, argv: [path] + shell.stdinScriptArguments,
-            environment: ProcessInfo.processInfo.environment,
+            environment: environment,
             wantsStdin: true, wantsStdout: true,
             newProcessGroup: group == nil, joinProcessGroup: group)
         let stream = PipeByteStream(

@@ -179,8 +179,10 @@ Details that matter when writing a scenario:
 `AgentRuntimeTestSupport` is the in-memory half: the fakes above plus `AgentHarness`, which gives
 a scenario an `AgentEnvironment` it can drive, a `DomainManager` on it, a real SQLite index and a
 temporary directory standing in for the group container. `Config.GroupContainer` is process-wide,
-so the harness installs its locator on set-up and puts it back on tear-down, and the suites that
-use it are `.serialized`.
+so each harness installs its locator when it is made and the next one replaces it, and the suites
+that use it are `.serialized`. The container goes when the test that made it ends: a trait on
+`AgentScenarios` runs `AgentHarness.removeContainers()` after every test, because a harness a
+closure or a parked task still holds is never released and `deinit` would never run.
 
 ## `SystemModel`
 
@@ -296,7 +298,9 @@ running the tests**. It picks the profile's shell, prepends the profile's rc-fil
 the `ForceCommand` refusal sentence where the profile has one, enforces `MaxSessions`, and models
 the session's process-group policy with a real `setsid` or a shared pgid, so `kill -TERM 0` really
 does or does not reach a bystander. A scenario needing a shell the box does not have (`fish`,
-`tcsh`, `zsh`) skips with a named reason.
+`tcsh`, `zsh`) skips with a named reason. Each fake server gives its shells a `$TMPDIR` inside its
+own directory, so what a killed wrapper leaves behind - its stamp and mark files - stays on that
+server and goes with it.
 
 The shell scripts are tested against real shells because three of the worst bugs this project has
 had lived there: the `;;` dash rejects, the `{ … }` group the heartbeat reader would otherwise eat

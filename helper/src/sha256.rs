@@ -193,10 +193,12 @@ mod tests {
         let mut path = std::env::temp_dir();
         path.push(format!("sshdrive-helper-sha-{}", std::process::id()));
         std::fs::write(&path, b"abc").unwrap();
+        // Removed before anything is asserted, so a failure leaves no file behind.
+        let digest = file(&path);
+        let _ = std::fs::remove_file(&path);
         assert_eq!(
-            file(&path).unwrap(),
+            digest.unwrap(),
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
         );
-        let _ = std::fs::remove_file(&path);
     }
 }
