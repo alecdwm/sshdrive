@@ -207,13 +207,18 @@ public enum RemoteSweep {
             batches: plan.batches.count, started: Date(timeIntervalSince1970: started),
             deadline: Date(timeIntervalSince1970: deadline), clock: clock,
             context: LogContext(plan: plan, locationID: locationID, full: full),
-            stderr: {
+            stderr: { ending in
                 // The mux client is usually a hair behind the EOF that ended the read,
-                // and what it writes on its way out is what explains the EOF. A channel
-                // still running at the deadline costs the wait and nothing more.
-                let settle = Date().addingTimeInterval(0.3)
-                while channel.exitStatus() == nil, Date() < settle {
-                    try? await Task.sleep(nanoseconds: 25_000_000)
+                // and what it writes on its way out is what explains the EOF. A read
+                // that ran into the deadline has no EOF to wait behind: the channel is
+                // still running, and its stderr is read as it stands. The wait is real
+                // time whatever `clock` is, so a scenario's virtual clock runs on past
+                // it with the channel still open.
+                if ending != .deadline {
+                    let settle = Date().addingTimeInterval(0.3)
+                    while channel.exitStatus() == nil, Date() < settle {
+                        try? await Task.sleep(nanoseconds: 25_000_000)
+                    }
                 }
                 return channel.stderrText
             })
@@ -252,8 +257,8 @@ public enum RemoteSweep {
     /// closing markers are the same bytes (`ExecChannelOpening`).
     ///
     /// `started` and `deadline` are on `clock`'s wall clock, and so is the duration.
-    /// `context` and `stderr` are for the log line only; `stderr` is read once, after
-    /// the read has ended, and only for a truncated sweep.
+    /// `context` and `stderr` are for the log line only; `stderr` is called once, with
+    /// how the read ended, after the read has ended and only for a truncated sweep.
     public static func collect(
         stream: ByteStream,
         sentinel: Sentinel,
@@ -263,7 +268,7 @@ public enum RemoteSweep {
         deadline: Date,
         clock: any TimeSource = SystemTimeSource(),
         context: LogContext? = nil,
-        stderr: @Sendable () async -> String = { "" }
+        stderr: @Sendable (Ending) async -> String = { _ in "" }
     ) async -> Outcome {
         let started = started ?? Date(timeIntervalSince1970: clock.now())
         let marker = Data(sentinel.marker)
@@ -305,7 +310,7 @@ public enum RemoteSweep {
             goneRoots: parsed.goneRoots)
         let line = logLine(
             outcome, batches: batches, context: context,
-            stderr: outcome.truncated ? await stderr() : "")
+            stderr: outcome.truncated ? await stderr(ending) : "")
         Log.agent.notice("\(line, privacy: .public)")
         return outcome
     }
