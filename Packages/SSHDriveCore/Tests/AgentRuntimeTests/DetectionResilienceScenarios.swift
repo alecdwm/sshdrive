@@ -613,5 +613,107 @@ extension AgentScenarios {
                 ]),
                 "H12: and so did their roots", sourceLocation: sourceLocation)
         }
+
+        // MARK: J16 - an exclusion at the helper
+
+        /// **J16** - a pinned `media` with `media/raw` excluded, at tier 2. The helper is
+        /// sent the exclusion in the index's spelling, which is the spelling of its roots
+        /// and of its events, and the line is byte for byte the one `helper/src/main.rs`
+        /// feeds the real helper. A write two levels inside the exclusion then produces no
+        /// event and leaves its row as it was, and a write beside it in the pinned
+        /// directory arrives with no sweep. A directory inside the exclusion that is a root
+        /// for its own reason - the one a re-pinned file sits in - is still watched: the
+        /// exclusion prunes the pin's walk and nothing else.
+        @Test func j16TheHelperPrunesAnExcludedSubtree() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                let host = harness.host
+                for path in ["media", "media/raw", "media/raw/2023", "media/raw/2024"] {
+                    host.makeDirectory(path)
+                }
+                host.writeFile("media/notes.txt", text: "first\n")
+                host.writeFile("media/raw/2023/clip.mov", text: "take one\n")
+                host.writeFile("media/raw/2024/keep.mov", text: "take two\n")
+                let base = harness.base
+                for (command, path) in [("pin", "media"), ("unpin", "media/raw")] {
+                    _ = try await harness.perform("sshdrive \(command) nas \(path)") {
+                        _ = try await base.control(command, ["name": "nas", "path": path])
+                    }
+                }
+                let runtime = try await harness.currentRuntime()
+                #expect(
+                    try await runtime.pinMarkers().prunedExclusions() == [Data("media/raw".utf8)],
+                    "J16: the unpin inside the pin is an exclusion")
+                // Rows for everything, listed the way a cycle lists, which makes none of
+                // these directories a root.
+                try await harness.perform("listing media") {
+                    for path in ["media", "media/raw", "media/raw/2023", "media/raw/2024"] {
+                        _ = await runtime.listOne(Data(path.utf8))
+                    }
+                }
+                let sent = try await harness.run(
+                    until: { Self.lastRootsLine(host).contains(#""recursive":["media"]"#) },
+                    within: 130)
+                #expect(sent, "J16: the next cycle sent the helper the pin")
+                #expect(
+                    Self.lastRootsLine(host)
+                        == #"{"excluded":["media\/raw"],"op":"roots","recursive":["media"],"shallow":[""]}"#
+                        + "\n",
+                    "J16: the root set the helper was sent")
+
+                var sweeps = host.sweepCount
+                let clip = await harness.indexRow("media/raw/2023/clip.mov")
+                #expect(clip != nil, "J16: the file inside the exclusion has a row")
+                host.writeFile("media/raw/2023/clip.mov", text: "take one, edited on the server\n")
+                let notes = "second, edited on the server\n"
+                host.writeFile("media/notes.txt", text: notes)
+                let seen = try await harness.run(
+                    until: { await harness.indexRow("media/notes.txt")?.size == Int64(notes.utf8.count) },
+                    within: 10)
+                #expect(seen, "J16: the write beside the exclusion arrived")
+                #expect(host.sweepCount == sweeps, "J16: as an event, with no sweep")
+                #expect(
+                    !host.helperEvents.contains { $0.contains("media/raw/2023") },
+                    "J16: no event from inside the exclusion: \(host.helperEvents)")
+                #expect(
+                    await harness.indexRow("media/raw/2023/clip.mov")?.metadataVersion
+                        == clip?.metadataVersion,
+                    "J16: and its row as it was")
+
+                let kept = "media/raw/2024/keep.mov"
+                _ = try await harness.perform("sshdrive pin nas \(kept)") {
+                    _ = try await base.control("pin", ["name": "nas", "path": kept])
+                }
+                #expect(
+                    try await runtime.currentRootSet().sweepRoots().shallow
+                        .contains(Data("media/raw/2024".utf8)),
+                    "J16: the re-pinned file's directory is a shallow root")
+                let resent = try await harness.run(
+                    until: { Self.lastRootsLine(host).contains(#""media\/raw\/2024""#) },
+                    within: 130)
+                #expect(resent, "J16: the next cycle sent the helper that root")
+                sweeps = host.sweepCount
+                let edited = "take two, edited on the server\n"
+                host.writeFile(kept, text: edited)
+                let keptSeen = try await harness.run(
+                    until: { await harness.indexRow(kept)?.size == Int64(edited.utf8.count) },
+                    within: 10)
+                #expect(keptSeen, "J16: a root inside the exclusion is still watched")
+                #expect(host.sweepCount == sweeps, "J16: by the helper, with no sweep")
+                #expect(
+                    await harness.detectorStatus()["tier"] as? String == "helper",
+                    "J16: at tier 2 throughout")
+                await Self.expectConverged(harness, "J16")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// The last `roots` line a helper on `host` read, or "" before the first.
+        private static func lastRootsLine(_ host: FakeRemoteHost) -> String {
+            host.helperRootsLines.last.map { String(decoding: $0, as: UTF8.self) } ?? ""
+        }
     }
 }

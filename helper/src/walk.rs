@@ -61,9 +61,12 @@ pub fn sweep_ticking(options: &SweepOptions, tick: &mut dyn FnMut()) -> Vec<Even
     out.drain()
 }
 
-/// Every directory under `start`, for the watcher to put a watch on. Excluded subtrees
-/// are pruned and symlinks are never descended, which is what keeps the watch set inside
-/// the root. `tick` is called at every directory and every entry, as in `sweep_ticking`.
+/// Every directory under `start`, for the watcher to put a watch on. Symlinks are never
+/// descended, which is what keeps the watch set inside the root, and a recursive walk
+/// prunes the subtree of every exclusion inside `start` (`RootSet::prunes`). `start`
+/// itself is never pruned: it is a root, or a directory the caller has found the
+/// recursive watch reaches. `tick` is called at every directory and every entry, as in
+/// `sweep_ticking`.
 pub fn directories_under(
     root: &Path,
     start: &[u8],
@@ -75,9 +78,6 @@ pub fn directories_under(
     let mut stack = vec![start.to_vec()];
     while let Some(current) = stack.pop() {
         tick();
-        if roots.is_excluded(&current) {
-            continue;
-        }
         let absolute = paths::absolute(root, &current);
         match fsmeta::lstat(&absolute) {
             Some(stat) if stat.is_dir && !stat.is_symlink => found.push(current.clone()),
@@ -96,7 +96,7 @@ pub fn directories_under(
             }
             let child = paths::join(&current, &name);
             let Ok(kind) = entry.file_type() else { continue };
-            if kind.is_dir() && !kind.is_symlink() && recursive {
+            if kind.is_dir() && !kind.is_symlink() && recursive && !roots.prunes(start, &child) {
                 stack.push(child);
             }
         }
@@ -118,9 +118,6 @@ fn walk(
         if *budget == 0 {
             return;
         }
-        if options.roots.is_excluded(&current) {
-            continue;
-        }
         let absolute = paths::absolute(options.root, &current);
         let Some(stat) = fsmeta::lstat(&absolute) else { continue };
         if !stat.is_dir || stat.is_symlink {
@@ -141,7 +138,10 @@ fn walk(
                 continue;
             }
             let child = paths::join(&current, &name);
-            if options.roots.is_excluded(&child) {
+            // `find -path … -prune` in the recursive invocation, which prints neither the
+            // excluded directory nor anything under it. The shallow invocation takes no
+            // prunes.
+            if recursive && options.roots.prunes(start, &child) {
                 continue;
             }
             let Ok(metadata) = entry.metadata().or_else(|_| std::fs::symlink_metadata(entry.path()))
@@ -305,6 +305,38 @@ mod tests {
             ..Default::default()
         };
         assert_eq!(paths_of(&sweep(&SweepOptions::new(temp.path(), &roots))), vec!["pin", "pin/small.txt"]);
+    }
+
+    /// A directory inside an excluded subtree can be a root of its own: one opened in
+    /// Finder is a shallow root, and one re-pinned there a recursive one. Each is swept
+    /// as a root, and the pin's walk still skips the subtree.
+    #[test]
+    fn a_root_inside_an_excluded_subtree_is_swept_as_a_root() {
+        let temp = Temp::new("rooted-exclusion");
+        fs::create_dir_all(temp.path().join("pin/big/2026/q1")).unwrap();
+        fs::create_dir_all(temp.path().join("pin/big/2025")).unwrap();
+        fs::write(temp.path().join("pin/big/opened.txt"), b"x").unwrap();
+        fs::write(temp.path().join("pin/big/2025/old.bin"), b"x").unwrap();
+        fs::write(temp.path().join("pin/big/2026/q1/new.bin"), b"x").unwrap();
+        fs::write(temp.path().join("pin/small.txt"), b"x").unwrap();
+        let roots = RootSet {
+            shallow: vec![b"pin/big".to_vec()],
+            recursive: vec![b"pin".to_vec(), b"pin/big/2026".to_vec()],
+            excluded: vec![b"pin/big".to_vec()],
+        };
+        assert_eq!(
+            paths_of(&sweep(&SweepOptions::new(temp.path(), &roots))),
+            vec![
+                "pin",
+                "pin/big",
+                "pin/big/2025",
+                "pin/big/2026",
+                "pin/big/2026/q1",
+                "pin/big/2026/q1/new.bin",
+                "pin/big/opened.txt",
+                "pin/small.txt",
+            ]
+        );
     }
 
     #[test]

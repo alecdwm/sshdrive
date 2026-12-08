@@ -505,6 +505,9 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
             guard let object = try? JSONSerialization.jsonObject(with: line) as? [String: Any],
                 object["op"] as? String == "roots"
             else { continue }
+            var written = line
+            written.append(0x0A)
+            host.noteHelperRootsLine(written)
             func paths(_ key: String) -> [Data] {
                 (object[key] as? [Any] ?? []).compactMap { item in
                     if let text = item as? String { return Data(text.utf8) }
@@ -623,27 +626,44 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     }
 
     /// Whether an inotify watch on the root set sees this path: a direct child of a
-    /// shallow root, or anything strictly under a recursive one that no exclusion covers.
-    /// A recursive root's own creation, deletion or rename is seen only by a watch on the
-    /// directory it sits in: on its own watch `IN_DELETE_SELF` and `IN_MOVE_SELF` only
-    /// remove the watch (`helper/src/watch_inotify.rs`). A root that was not a directory
-    /// when the set was given sees nothing.
+    /// shallow root, or anything strictly under a recursive one whose directory that
+    /// root's walk reaches. An exclusion prunes the walk of the recursive root it sits in
+    /// and nothing else (`RootSet::prunes` in `helper/src/paths.rs`): a shallow root inside
+    /// one still sees its children, and the excluded directory's own entry is still seen
+    /// from the directory it sits in. A recursive root's own creation, deletion or rename
+    /// is seen only by a watch on the directory it sits in: on its own watch
+    /// `IN_DELETE_SELF` and `IN_MOVE_SELF` only remove the watch
+    /// (`helper/src/watch_inotify.rs`). A root that was not a directory when the set was
+    /// given sees nothing.
     private func watched(_ path: Data) -> Bool {
         let (shallow, recursive, excluded, unwatchable) = lock.withLock {
             (self.shallow, self.recursive, self.excluded, self.unwatchable)
         }
-        func strictlyUnder(_ root: Data) -> Bool {
-            if root.isEmpty { return true }
-            var prefix = root
-            prefix.append(0x2F)
-            return path.starts(with: prefix)
-        }
-        if excluded.contains(where: { !$0.isEmpty && (path == $0 || strictlyUnder($0)) }) {
-            return false
-        }
-        let parent = path.lastIndex(of: 0x2F).map { Data(path[path.startIndex ..< $0]) } ?? Data()
+        let parent = Self.parent(of: path)
         if shallow.contains(parent) && !unwatchable.contains(parent) { return true }
-        return recursive.contains { !unwatchable.contains($0) && strictlyUnder($0) }
+        return recursive.contains { root in
+            !unwatchable.contains(root) && Self.isStrictlyUnder(path, root)
+                && !excluded.contains {
+                    Self.isStrictlyUnder($0, root) && Self.isAtOrUnder(parent, $0)
+                }
+        }
+    }
+
+    /// The directory a relative path sits in; the location root's children sit in `""`.
+    private static func parent(of path: Data) -> Data {
+        path.lastIndex(of: 0x2F).map { Data(path[path.startIndex ..< $0]) } ?? Data()
+    }
+
+    /// `path == root` or `path` under `root/`; everything is under the location root.
+    private static func isAtOrUnder(_ path: Data, _ root: Data) -> Bool {
+        if root.isEmpty || path == root { return true }
+        var prefix = root
+        prefix.append(0x2F)
+        return path.starts(with: prefix)
+    }
+
+    private static func isStrictlyUnder(_ path: Data, _ root: Data) -> Bool {
+        path != root && isAtOrUnder(path, root)
     }
 
     private func event(_ op: String, path: Data, node: FakeSFTPServer.Node?) -> [String: Any] {
@@ -672,6 +692,10 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
 
     private func emit(_ object: [String: Any]) {
         guard !lock.withLock({ frozen }) else { return }
+        if let op = object["op"] as? String, op != "heartbeat", op != "ready" {
+            let path = object["path"] as? String ?? object["path_b64"] as? String ?? ""
+            host.noteHelperEvent("\(op) \(path)")
+        }
         guard var line = try? JSONSerialization.data(withJSONObject: object, options: [.sortedKeys])
         else { return }
         line.append(0x0A)

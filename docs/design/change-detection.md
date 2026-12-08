@@ -463,6 +463,24 @@ A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b
 raw server bytes, because a JSON string is UTF-8 by definition
 ([names and attributes](names-and-attributes.md)). Tier 1 cannot carry such a path at all.
 
+The agent's half is the ping, a line `.`, and the root set. The helper starts with the set on its
+argv, as `--shallow`, `--recursive` and `--exclude`, which carry UTF-8 paths only, and every later
+set is a line on its stdin, in which a path that is not UTF-8 travels as `{"b64":…}`:
+
+```
+{"op":"roots","shallow":[…],"recursive":[…],"excluded":[…]}
+```
+
+- **Every path in both directions is spelled the index's way:** relative to the location root, with
+  the location root itself the empty string - `docs/a.txt`, never the `./docs/a.txt` a sweep root
+  is spelled for `find` (gotcha 71). The helper compares paths byte for byte, and an exclusion in
+  the sweep's spelling matches nothing (gotcha 118).
+- **An exclusion prunes the walk of the recursive root it sits in, and nothing else**, as the
+  sweep's prunes go to its recursive `find` alone. A root at or under an exclusion - a directory
+  opened there, the directory a re-pinned file sits in, a re-pinned directory - is watched as a
+  root. The excluded directory's own creation, deletion or rename is still reported, by the watch
+  on the directory it sits in; tier 1 sees the same change as that directory's ctime moving.
+
 ### How the helper's stdin reaches it
 
 Background children are started `< /dev/null` so they cannot swallow the heartbeat lines, yet the

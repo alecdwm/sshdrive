@@ -107,9 +107,6 @@ impl Watcher {
     }
 
     fn add_one(&mut self, relative: &[u8]) {
-        if self.roots.is_excluded(relative) {
-            return;
-        }
         let absolute = paths::absolute(&self.root, relative);
         let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return };
         let wd = unsafe { libc::inotify_add_watch(self.fd, c.as_ptr(), MASK) };
@@ -207,8 +204,11 @@ impl Watcher {
         if name.is_empty() || paths::is_ignored(name) {
             return;
         }
+        // Every entry of a watched directory is reported, an excluded directory's own
+        // entry included: an exclusion prunes the watch below it, and its creation,
+        // deletion or rename is still news of the directory it sits in.
         let relative = paths::join(&directory, name);
-        if !paths::is_well_formed(&relative) || self.roots.is_excluded(&relative) {
+        if !paths::is_well_formed(&relative) {
             return;
         }
         let is_dir = mask & libc::IN_ISDIR != 0;
@@ -251,12 +251,7 @@ impl Watcher {
     /// was put into it between the `mkdir` and the `inotify_add_watch` has to be
     /// reported: the kernel tells us nothing about a window we were not watching.
     fn rewatch(&mut self, relative: &[u8], out: &mut Coalescer, tick: &mut dyn FnMut()) {
-        let recursive = self
-            .roots
-            .recursive
-            .iter()
-            .any(|root| paths::is_at_or_under(relative, root));
-        if !recursive {
+        if !self.roots.is_walked(relative) {
             return;
         }
         self.add_tree(relative, true, tick);
@@ -437,6 +432,54 @@ mod tests {
         assert!(ops(&drain(&mut watcher)).is_empty());
         fs::write(temp.0.join("pin/real.txt"), b"x").unwrap();
         assert!(ops(&drain(&mut watcher)).iter().any(|(_, p)| p == "pin/real.txt"));
+    }
+
+    /// A directory inside an excluded subtree that is a root for its own reason is
+    /// watched as one: a shallow root opened there sees its children, a directory
+    /// re-pinned there sees everything under it, and the rest of the subtree stays
+    /// unwatched.
+    #[test]
+    fn a_root_inside_an_excluded_subtree_is_watched_as_a_root() {
+        let temp = Temp::new("rooted-exclusion");
+        fs::create_dir_all(temp.0.join("pin/big/2026/q1")).unwrap();
+        fs::create_dir_all(temp.0.join("pin/big/2025")).unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.set_roots(RootSet {
+            shallow: vec![b"pin/big".to_vec()],
+            recursive: vec![b"pin".to_vec(), b"pin/big/2026".to_vec()],
+            excluded: vec![b"pin/big".to_vec()],
+        }, &mut || {});
+        fs::write(temp.0.join("pin/big/2025/old.bin"), b"x").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.is_empty(), "{seen:?}");
+        fs::write(temp.0.join("pin/big/opened.txt"), b"x").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.iter().any(|(_, p)| p == "pin/big/opened.txt"), "{seen:?}");
+        fs::write(temp.0.join("pin/big/2026/q1/new.bin"), b"x").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.iter().any(|(_, p)| p == "pin/big/2026/q1/new.bin"), "{seen:?}");
+    }
+
+    /// The exclusion prunes the watch below the excluded directory, not the directory's
+    /// own entry in its parent: a rename or deletion of it on the server arrives.
+    #[test]
+    fn an_excluded_directorys_own_entry_is_reported_from_its_parent() {
+        let temp = Temp::new("excluded-entry");
+        fs::create_dir_all(temp.0.join("pin/big")).unwrap();
+        fs::create_dir_all(temp.0.join("pin/raw")).unwrap();
+        fs::write(temp.0.join("pin/raw/clip.mov"), b"x").unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.set_roots(RootSet {
+            recursive: vec![b"pin".to_vec()],
+            excluded: vec![b"pin/big".to_vec(), b"pin/raw".to_vec()],
+            ..Default::default()
+        }, &mut || {});
+        fs::rename(temp.0.join("pin/big"), temp.0.join("pin/old")).unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&("rename<-pin/big".into(), "pin/old".into())), "{seen:?}");
+        fs::remove_dir_all(temp.0.join("pin/raw")).unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert_eq!(seen, vec![("delete".to_string(), "pin/raw".to_string())]);
     }
 
     #[test]

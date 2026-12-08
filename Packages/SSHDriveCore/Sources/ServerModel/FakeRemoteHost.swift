@@ -740,6 +740,16 @@ public final class FakeRemoteHost: @unchecked Sendable {
     /// How many times a helper binary was uploaded into the cache directory, over the
     /// whole run: each temp file the deployment created there is one.
     public var helperUploads: Int { lock.withLock { _helperUploads } }
+
+    private var _helperRootsLines: [Data] = []
+    private var _helperEvents: [String] = []
+    /// Every `roots` line a helper read from its stdin, byte for byte as the agent wrote
+    /// it, oldest first.
+    public var helperRootsLines: [Data] { lock.withLock { _helperRootsLines } }
+    /// Every filesystem event a helper wrote, as `<op> <path>`, oldest first.
+    public var helperEvents: [String] { lock.withLock { _helperEvents } }
+    func noteHelperRootsLine(_ line: Data) { lock.withLock { _helperRootsLines.append(line) } }
+    func noteHelperEvent(_ event: String) { lock.withLock { _helperEvents.append(event) } }
     func unregister(_ process: HelperProcess) {
         lock.withLock { _helperProcesses.removeAll { $0 === process } }
     }

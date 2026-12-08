@@ -410,6 +410,91 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    // J16: the root set exactly as the agent sends it, on both of its routes.
+
+    /// A scratch tree with a pinned directory and an excluded subtree in it.
+    fn pinned_tree(name: &str) -> PathBuf {
+        let mut root = std::env::temp_dir();
+        root.push(format!("sshdrive-helper-main-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(root.join("media/raw/2023")).unwrap();
+        root
+    }
+
+    /// The (op, path) pairs the watcher reports within about a second.
+    fn changes(watcher: &mut watcher_impl::Watcher) -> Vec<(String, String)> {
+        let mut out = Coalescer::new();
+        for _ in 0..20 {
+            watcher.poll(Duration::from_millis(50), &mut out, &mut || {});
+            if !out.is_empty() {
+                break;
+            }
+        }
+        watcher.poll(Duration::from_millis(50), &mut out, &mut || {});
+        out.drain()
+            .into_iter()
+            .filter_map(|event| match event {
+                Event::Change { op, path, .. } => {
+                    Some((op.name().to_string(), String::from_utf8_lossy(&path).into_owned()))
+                }
+                _ => None,
+            })
+            .collect()
+    }
+
+    /// A write two levels inside the exclusion reports nothing, and one beside it in the
+    /// pinned directory is reported.
+    fn expect_the_exclusion_applied(root: PathBuf, roots: RootSet) {
+        let mut watcher = watcher_impl::Watcher::new(&root).unwrap();
+        watcher.set_roots(roots, &mut || {});
+        std::fs::write(root.join("media/raw/2023/clip.mov"), b"take one").unwrap();
+        let seen = changes(&mut watcher);
+        assert!(seen.is_empty(), "inside the exclusion: {seen:?}");
+        std::fs::write(root.join("media/notes.txt"), b"first").unwrap();
+        let seen = changes(&mut watcher);
+        assert!(seen.iter().any(|(_, path)| path == "media/notes.txt"), "beside it: {seen:?}");
+        drop(watcher);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// The control line byte for byte as `HelperControl.rootsLine` writes it for a pin on
+    /// `media` with `media/raw` excluded: keys sorted, `/` escaped, the location root as
+    /// the empty string, and every path relative to the location root and bare.
+    #[test]
+    fn the_agents_roots_line_prunes_its_exclusion() {
+        let root = pinned_tree("roots-line");
+        let control = control::Control::new(PING_TIMEOUT);
+        control.accept(
+            br#"{"excluded":["media\/raw"],"op":"roots","recursive":["media"],"shallow":[""]}"#,
+        );
+        let roots = control.take_roots().expect("a root set");
+        assert_eq!(roots.excluded, vec![b"media/raw".to_vec()]);
+        expect_the_exclusion_applied(root, roots);
+    }
+
+    /// The same set on the argv, as `HelperStream.script` passes it where `mkfifo` fails
+    /// and the helper starts with no stdin.
+    #[test]
+    fn the_agents_argv_prunes_its_exclusion() {
+        let root = pinned_tree("argv");
+        let args: Vec<String> = [
+            "--json",
+            "--root",
+            root.to_str().unwrap(),
+            "--shallow",
+            "",
+            "--recursive",
+            "media",
+            "--exclude",
+            "media/raw",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let options = Options::parse(&args).unwrap();
+        expect_the_exclusion_applied(root, options.roots);
+    }
+
     #[test]
     fn an_unknown_option_is_refused_rather_than_ignored() {
         let args = vec!["--root".to_string(), "/x".to_string(), "--wat".to_string()];

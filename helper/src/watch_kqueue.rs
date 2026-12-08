@@ -125,7 +125,7 @@ impl Watcher {
     }
 
     fn add_one(&mut self, relative: &[u8], recursive: bool) {
-        if self.roots.is_excluded(relative) || self.watches.values().any(|w| w.relative == relative) {
+        if self.watches.values().any(|w| w.relative == relative) {
             return;
         }
         let absolute = paths::absolute(&self.root, relative);
@@ -240,7 +240,7 @@ impl Watcher {
             }
             if recursive {
                 for (path, entry) in &added {
-                    if entry.is_dir {
+                    if entry.is_dir && self.roots.is_walked(path) {
                         let directories =
                             walk::directories_under(&self.root, path, &self.roots, true, tick);
                         for directory in directories {
