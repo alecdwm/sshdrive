@@ -1,0 +1,212 @@
+import Foundation
+import Config
+import Secrets
+import SSHProcess
+
+/// Which keychain items `sshdrive remove` deletes (docs/design/cli.md).
+///
+/// Items are keyed on what `ssh -G` resolves, never on a location (docs/design/secrets.md),
+/// so one item answers every location that resolves to the same account or offers the same
+/// key file. A location's `secrets` names only what its own collect connection used and
+/// what `auth` or an earlier `remove` recorded for it, so a location can be answered from
+/// an item it does not name: one that authenticated by key or through its key agent when
+/// it was added, or one that had no runtime, or was connected, when another location's
+/// `auth` stored the item. So an item a removed location named is deleted only when no
+/// remaining location names it **and** none can be answered from it, read off `ssh -G` of
+/// the location and of each hop it reaches its server through. When that cannot be read
+/// for a remaining location, every item still in question is kept.
+public enum KeychainCleanup {
+
+    /// What one remaining location can be answered from.
+    public enum Reach: Equatable, Sendable {
+        case known(ReachableSecrets)
+        /// It cannot be read, so the location might use any item: `ssh -G` failed, or an
+        /// `ssh` it starts is not one whose command line the agent builds.
+        case unknown(String)
+    }
+
+    /// What `remove` does with the items the removed locations named.
+    public struct Plan: Equatable, Sendable {
+        /// Named by a removed location and usable by no remaining one, in order.
+        public var deletions: [String] = []
+        /// The items that stay, each with the sentence `remove -v` prints for it.
+        public var kept: [Kept] = []
+        /// By location id, the kept items a remaining location can be answered from and
+        /// does not name. They go into its `secrets`, so each item is deleted with the
+        /// last location that uses it instead of outliving it.
+        public var records: [String: [String]] = [:]
+
+        public struct Kept: Equatable, Sendable {
+            public var item: String
+            public var reason: String
+
+            public init(item: String, reason: String) {
+                self.item = item
+                self.reason = reason
+            }
+        }
+
+        public init(
+            deletions: [String] = [], kept: [Kept] = [], records: [String: [String]] = [:]
+        ) {
+            self.deletions = deletions
+            self.kept = kept
+            self.records = records
+        }
+    }
+
+    /// Decides every item in `named` against `remaining`, the locations `config.json`
+    /// still holds. A location keeps what it names, as it always has; `reach` is asked
+    /// about a location only while some item is still undecided, so a `remove` whose
+    /// items another location names, or that leaves no location behind, runs no `ssh -G`.
+    /// An account that does not parse as an item is left alone.
+    public static func plan(
+        named: Set<String>, remaining: [Location],
+        reach: (Location) async -> Reach
+    ) async -> Plan {
+        var undecided = Set(named.filter { SecretKey(account: $0) != nil })
+        var kept: [String: String] = [:]
+        for account in undecided {
+            if let owner = remaining.first(where: { $0.secrets.contains(account) }) {
+                kept[account] = "\(owner.displayName) names it"
+            }
+        }
+        undecided.subtract(kept.keys)
+
+        var records: [String: [String]] = [:]
+        for location in remaining where !undecided.isEmpty {
+            switch await reach(location) {
+            case .unknown(let why):
+                for account in undecided { kept[account] = why }
+                undecided.removeAll()
+            case .known(let reachable):
+                for account in undecided.sorted() {
+                    guard let key = SecretKey(account: account), reachable.includes(key) else {
+                        continue
+                    }
+                    kept[account] = "\(location.displayName) can use it"
+                    undecided.remove(account)
+                    // Only an item the resolution spells out: one kept because an identity
+                    // file's tokens could expand to its path is not known to be this
+                    // location's.
+                    if reachable.keys.contains(key) {
+                        records[location.id, default: []].append(account)
+                    }
+                }
+            }
+        }
+        return Plan(
+            deletions: undecided.sorted(),
+            kept: kept.keys.sorted().map { Plan.Kept(item: $0, reason: kept[$0]!) },
+            records: records)
+    }
+
+    // MARK: what a location reaches
+
+    /// `ssh -G` of a location and of every hop it reaches its server through, which are
+    /// the resolutions the askpass broker keys their prompts on. A hop several locations
+    /// share is resolved once. `resolve` is `ssh -G` of one target.
+    public final class Resolver {
+        /// How many `ProxyJump` levels a hop's own host block may add before the chain
+        /// counts as unreadable: a chain that names itself would never end.
+        public static let maximumDepth = 8
+
+        private let resolve: (SSHTarget) throws -> SSHConfigResolution
+        private var hops: [String: Result<SSHConfigResolution, any Error>] = [:]
+
+        public init(resolve: @escaping (SSHTarget) throws -> SSHConfigResolution) {
+            self.resolve = resolve
+        }
+
+        public func reach(of location: Location) -> Reach {
+            // A location on the fake backend runs no `ssh` and asks nothing.
+            guard location.backend == .sftp else { return .known(ReachableSecrets()) }
+            let resolved: SSHConfigResolution
+            do {
+                resolved = try resolve(SSHProcess.target(for: location))
+            } catch {
+                return .unknown(
+                    "ssh -G failed for \(location.displayName), so what it uses is not known")
+            }
+            return reach(of: resolved, name: location.displayName, depth: 0)
+        }
+
+        /// What an `ssh` with this resolution can be answered from, with every hop it goes
+        /// through: for a location, the chain the agent rebuilds from its `proxyjump`
+        /// (docs/design/ssh.md). The first hop of a chain is reached directly, so its own
+        /// host block's `ProxyJump` or `ProxyCommand` applies and `ssh` builds that one
+        /// itself; every later hop is reached through the one before it, which cancels
+        /// its own. `ssh -J` builds a chain the same way.
+        private func reach(of resolved: SSHConfigResolution, name: String, depth: Int) -> Reach {
+            guard let resolution = SSHResolution(resolved) else {
+                return .unknown("ssh -G for \(name) printed no user, hostname or port")
+            }
+            // A hand-written `ProxyCommand` that runs `ssh` starts one whose prompts reach
+            // the askpass with an argv nothing here can know.
+            if ProxyChainBuilder.isHandWrittenSSHProxyCommand(resolved.proxyCommand) {
+                return .unknown("the ProxyCommand of \(name) runs an ssh of its own")
+            }
+            var reachable = ReachableSecrets(resolution)
+            let chain: [JumpHop]
+            do {
+                chain = try resolved.jumpChain()
+            } catch {
+                return .unknown("the ProxyJump of \(name) cannot be read")
+            }
+            guard chain.isEmpty || depth < Self.maximumDepth else {
+                return .unknown("the ProxyJump chain of \(name) does not end")
+            }
+            for (index, hop) in chain.enumerated() {
+                let spec = Self.spec(hop)
+                guard case .success(let hopResolved) = lookUp(hop) else {
+                    return .unknown("ssh -G failed for the hop \(spec) of \(name)")
+                }
+                if index == 0 {
+                    switch reach(of: hopResolved, name: spec, depth: depth + 1) {
+                    case .unknown(let why): return .unknown(why)
+                    case .known(let more): reachable.formUnion(more)
+                    }
+                } else {
+                    guard let hopResolution = SSHResolution(hopResolved) else {
+                        return .unknown("ssh -G for \(spec) printed no user, hostname or port")
+                    }
+                    reachable.formUnion(ReachableSecrets(hopResolution))
+                }
+            }
+            return .known(reachable)
+        }
+
+        /// `ssh -G` of a hop as its command line names it: the chain entry's user and port
+        /// and nothing of the destination's (`ProxyChainBuilder.hopArguments`).
+        private func lookUp(_ hop: JumpHop) -> Result<SSHConfigResolution, any Error> {
+            let spec = Self.spec(hop)
+            if let known = hops[spec] { return known }
+            let result = Result {
+                try resolve(SSHTarget(host: hop.host, user: hop.user, port: hop.port))
+            }
+            hops[spec] = result
+            return result
+        }
+
+        static func spec(_ hop: JumpHop) -> String {
+            var text = hop.host
+            if let user = hop.user { text = "\(user)@\(text)" }
+            if let port = hop.port { text += ":\(port)" }
+            return text
+        }
+    }
+}
+
+extension SSHResolution {
+    /// The values the askpass broker keys a prompt on, from `ssh -G` output the agent has
+    /// already parsed: the three lines `SSHGResolver` requires, and each identity file with
+    /// `~` expanded as that resolver expands it.
+    init?(_ resolved: SSHConfigResolution) {
+        guard let user = resolved.user, let hostname = resolved.hostname,
+            let port = resolved.port
+        else { return nil }
+        self.init(
+            destination: SSHDestination(user: user, hostname: hostname, port: port),
+            identityFiles: resolved.identityFiles.map(SSHGResolver.expandTilde))
+    }
+}
