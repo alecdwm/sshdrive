@@ -443,8 +443,7 @@ public actor RemoteWriter {
 
     /// A temp file carrying this Mac's `<mac8>` that is not in the in-flight set is stale
     /// by definition and is removed as soon as the agent lists its directory, however new
-    /// it is. A temp file from another Mac is left alone until it
-    /// is 30 days old."
+    /// it is. A temp file from another Mac is left alone until it is 30 days old.
     ///
     /// This is the only cleanup there is for an upload that died with a connection or an
     /// agent, and it is why the temp name carries the Mac that made it. Returns the
