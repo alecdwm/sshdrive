@@ -1,9 +1,10 @@
 # Packaging
 
-`cask/sshdrive.rb` is the cask, and the source of truth for every stanza in it.
-`scripts/set-version.sh` stamps its `version` from the repository's `VERSION`
-file; its `sha256` belongs to a built DMG and is the previous release's until a
-release fills it in.
+`cask/sshdrive.rb` is the cask, and the source of truth for every stanza in it
+but the checksum. `scripts/set-version.sh` stamps its `version` from the
+repository's `VERSION` file. Its `sha256` belongs to a built DMG, so here it is
+a placeholder of zeros, and only the tap's copy, which a release writes, carries
+a real one.
 
 The Homebrew tap lives in its own repository, `alecdwm/homebrew-tap`, because
 `brew tap alecdwm/tap` resolves to that name. `.github/workflows/release.yml`
