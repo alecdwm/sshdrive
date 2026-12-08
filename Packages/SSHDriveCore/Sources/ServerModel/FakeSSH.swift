@@ -374,6 +374,19 @@ public final class FakeSSH: @unchecked Sendable {
         }
     }
 
+    /// Every password a server was sent, in order, with the host it was sent to: one per
+    /// password or keyboard-interactive prompt, the empty answer of an askpass with nothing
+    /// stored included. This is what a server counts towards locking an account.
+    public var passwordAttempts: [(host: String, password: String)] {
+        lines("passwords.log").map { line in
+            guard let separator = line.range(of: "\u{1}") else { return (line, "") }
+            return (
+                String(line[line.startIndex ..< separator.lowerBound]),
+                String(line[separator.upperBound...])
+            )
+        }
+    }
+
     /// The pid of every master this stub ended on a **signal** rather than on an exit
     /// request, so a scenario can say which of the three shutdown routes took which
     /// master (`SQ-043`, `SQ-044`).
@@ -639,6 +652,9 @@ public final class FakeSSH: @unchecked Sendable {
               # SQ-060: `<user>@<host>'s password: `, trailing space included.
               __a=$(ask "${session_user:-${USER:-alec}}@$__prompt_host's password: " "")
             fi
+            # What reached the server, an empty answer included: the login a server's
+            # failed-login count (`pam_faillock`, `fail2ban`) would see.
+            printf '%s\\001%s\\n' "$resolved_host" "$__a" >> "$STATE/passwords.log"
             [ "$__a" = "$host_password" ] && __ok=1
           fi
           if [ "$__ok" = 0 ]; then

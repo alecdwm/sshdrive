@@ -22,7 +22,9 @@ import SSHProcess
 /// 2. **A stale stored secret is masked and the pass repeated.** A second location on a
 ///    host whose password has since changed finds the shared
 ///    `password:<user>@<hostname>:<port>` item, `ssh` spends its single prompt on it and is
-///    refused; the retry masks it so every prompt reaches the terminal.
+///    refused; the retry masks it so every prompt reaches the terminal. An item that
+///    `auth` already knows the server refused is masked from the first attempt instead,
+///    and a masked item stays masked in every attempt after it.
 /// 3. **Second pass, with the key agent.** Only if the first pass could not authenticate.
 ///    A location that passes only here is `agentDependent`.
 ///
@@ -168,11 +170,15 @@ public enum AddFlow {
     ///
     /// - Parameter allowKeyAgent: false for `--no-password`-style scripted runs and for a
     ///   caller that has already decided the location may not depend on a key agent.
+    /// - Parameter masked: stored items no attempt may answer from. `sshdrive auth`
+    ///   passes the one the server refused on the location's last attempt, so its prompt
+    ///   reaches the terminal the first time `ssh` asks (docs/design/secrets.md).
     /// - Parameter note: called as each note is produced, so `add` narrates itself in the
     ///   order things happen rather than printing the whole story after the fact.
     public static func run(
         hostKeyChecking: String = "ask",
         allowKeyAgent: Bool = true,
+        masked: Set<String> = [],
         note: (@Sendable (String) -> Void)? = nil,
         runner: some AttemptRunning
     ) async -> Result {
@@ -183,10 +189,13 @@ public enum AddFlow {
             note?(text)
         }
         var notes: [String] { collected }
+        // Grows with every stale item an attempt finds, and every later attempt carries
+        // it: a value the server has refused once is not sent again by this command.
+        var masked = masked
 
         // Pass 1: no key agent, so every passphrase `ssh` needs is seen and stored.
         let first = Attempt(
-            pass: 1, identityAgentNone: true, maskedAccounts: [],
+            pass: 1, identityAgentNone: true, maskedAccounts: masked,
             hostKeyChecking: hostKeyChecking)
         attempts.append(first)
         var result = await runner.run(first)
@@ -204,9 +213,10 @@ public enum AddFlow {
         // A stored item this attempt used and the server refused is stale. Repeat the same
         // pass with it masked, so every prompt reaches the terminal (docs/design/secrets.md).
         if result.classification == .authenticationFailed, !result.accountsAnsweredFromStore.isEmpty {
-            let masked = Set(result.accountsAnsweredFromStore)
+            let stale = Set(result.accountsAnsweredFromStore)
+            masked.formUnion(stale)
             say(
-                "The stored secret for \(masked.sorted().joined(separator: ", ")) did not work; "
+                "The stored secret for \(stale.sorted().joined(separator: ", ")) did not work; "
                     + "asking again.")
             let retry = Attempt(
                 pass: 1, identityAgentNone: true, maskedAccounts: masked,
@@ -236,7 +246,7 @@ public enum AddFlow {
             "Your key files did not authenticate; trying your key agent (1Password, "
                 + "Secretive, ssh-agent).")
         let second = Attempt(
-            pass: 2, identityAgentNone: false, maskedAccounts: [],
+            pass: 2, identityAgentNone: false, maskedAccounts: masked,
             hostKeyChecking: hostKeyChecking)
         attempts.append(second)
         result = await runner.run(second)

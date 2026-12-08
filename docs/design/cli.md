@@ -152,14 +152,17 @@ sshdrive auth <name> [-v]
 
 Runs the collect connection `add` makes, for a location that exists
 ([secrets](secrets.md#sshdrive-auth)): the host-key question and any password or passphrase prompt
-are relayed to the terminal, a stored answer the server refuses is asked for again, and what the
-connection used is stored once it authenticates. If it does not authenticate nothing is stored, and
-the command fails with `ssh`'s words.
+are relayed to the terminal, and what the connection used is stored once it authenticates. A
+stored password the server refused on the location's last attempt is not offered again: its prompt
+is relayed the first time `ssh` asks, after a line saying so. Any other stored answer the server
+refuses is asked for again. If it does not authenticate nothing is stored, and the command fails
+with `ssh`'s words.
 
 - The domain and the cache are left alone.
 - The location records the stored items in its `secrets` and the pass that authenticated in
   `agentDependent`, and connects at once, clearing a stopped breaker.
-- Any other location stopped by a refusal that the stored items answer connects at once too.
+- Any other location stopped by a refusal that the stored items answer connects at once too,
+  unless it was refused a stored password that this `auth` did not replace.
 - Prints nothing on success. `-v` prints what was stored, a change of `agentDependent`, and the
   locations that are reconnecting.
 

@@ -868,7 +868,7 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q10 .. Q13: `sshdrive auth`
+// MARK: - Q10 .. Q14: `sshdrive auth`
 
 extension AgentScenarios.AddFlowScenarios {
 
@@ -1136,6 +1136,305 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             try await bed.locations.map(\.secrets) == [[account], [account]],
             "Q13: and both name the item")
+    }
+
+    /// **Q14** - `auth` never sends the server the stored password it refused.
+    ///
+    /// The stored password a `passwordRefused` stop was refused with is known to be wrong,
+    /// and a server counts every failed login towards locking the account
+    /// (docs/design/offline.md rule 6). The broker records which stored item answered the
+    /// master's last password prompt, the master carries it out with its exit, and the
+    /// location's gate keeps it. `auth` masks it from its first attempt, so the prompt is
+    /// relayed the first time `ssh` asks and the server sees one login, with the new
+    /// password (docs/design/secrets.md).
+    @Test func q14AuthNeverSendsTheServerAPasswordItRefused() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile("old-password")) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        let first = ScriptedTerminal([.init(match: "password", answer: "old-password")])
+        _ = try await bed.add("alec@nas:2201", first, nickname: "nas")
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let location = try #require(try await bed.locations.first)
+
+        // The password changes on the server. The agent's next master answers its prompt
+        // from the keychain and is refused.
+        try bed.stub.setPassword("new-password", forHost: "nas")
+        let refused = try await Self.refusedMaster(bed, location)
+        #expect(refused.classification == .passwordRefused)
+        #expect(refused.refusedSecret == account, "Q14: the master carries the refused item out")
+        #expect(refused.unstoredSecrets.isEmpty, "Q14: and nothing was missing")
+
+        let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).",
+            refusedSecret: refused.refusedSecret)
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+        #expect(await gate.refusedSecret == account, "Q14: the gate keeps it")
+
+        let sent = bed.stub.passwordAttempts.count
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "new-password")])
+        let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
+
+        #expect(
+            bed.stub.passwordAttempts.dropFirst(sent).map(\.password) == ["new-password"],
+            "Q14: the server saw one login, with the new password")
+        #expect(
+            terminal.prompts.map(\.prompt)
+                == [OpenSSHPrompts.password(user: "alec", host: "nas")],
+            "Q14: relayed the first time ssh asked")
+        #expect(terminal.unscripted.isEmpty)
+        #expect(
+            terminal.notes.contains(
+                "The password for alec@nas was refused on the last attempt; asking for it again."),
+            "Q14: and `auth` says why it is asking")
+        #expect(
+            !terminal.notes.contains { $0.contains("did not work") },
+            "Q14: no attempt was refused first")
+        #expect(try bed.store.secret(forKey: account) == "new-password", "Q14: and stores it")
+        #expect(report["reconnecting"] as? Bool == true)
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q14: the location reconnected")
+        #expect(await gate.refusedSecret == nil, "and the connection cleared the record")
+    }
+
+    /// **Q14** on a `ProxyJump` chain: only the item the server refused is masked. The
+    /// hop asked first and accepted its stored password, so `auth` sends it as before and
+    /// only the destination's prompt reaches the terminal.
+    @Test func q14OnAChainOnlyTheRefusedPasswordIsAskedFor() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile("old-password")) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("hop-a-password", forHost: "bastion-a")
+        let first = ScriptedTerminal([
+            .init(match: "alec@bastion-a's password: ", answer: "hop-a-password"),
+            .init(match: "alec@nas's password: ", answer: "old-password"),
+        ])
+        _ = try await bed.add(
+            "alec@nas:2201", first, nickname: "nas", jump: "alec@bastion-a:2301")
+        let hop = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "bastion-a", port: 2301)).account
+        let destination = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let location = try #require(try await bed.locations.first)
+
+        try bed.stub.setPassword("new-password", forHost: "nas")
+        let refused = try await Self.refusedMaster(bed, location)
+        #expect(refused.classification == .passwordRefused)
+        #expect(
+            refused.refusedSecret == destination, "Q14: the destination's item, not the hop's")
+
+        let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).",
+            refusedSecret: refused.refusedSecret)
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+
+        let sent = bed.stub.passwordAttempts.count
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([
+            .init(match: "alec@nas's password: ", answer: "new-password")
+        ])
+        _ = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
+
+        #expect(
+            bed.stub.passwordAttempts.dropFirst(sent).map { "\($0.host) \($0.password)" }
+                == ["bastion-a hop-a-password", "nas new-password"],
+            "Q14: the hop was sent its stored password, the destination only the new one")
+        #expect(
+            terminal.prompts.map(\.prompt)
+                == [OpenSSHPrompts.password(user: "alec", host: "nas")],
+            "Q14: only the destination's prompt reached the terminal")
+        #expect(terminal.unscripted.isEmpty)
+        #expect(try bed.store.secret(forKey: hop) == "hop-a-password")
+        #expect(try bed.store.secret(forKey: destination) == "new-password")
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q14: the location reconnected")
+    }
+
+    /// **Q14**, the other side: a location stopped by anything but a refused stored
+    /// password has nothing masked. Here the passphrase of a key was not stored; `auth`
+    /// asks for it, and sends the stored password, which is right, without asking.
+    @Test func q14AStopThatRefusedNoStoredPasswordMasksNothing() async throws {
+        let passphrasePrompt = "Enter passphrase for key '/Users/alec/.ssh/id_nas': "
+        let bed = try await Bed(profile: Self.passwordProfile(), extraPrompt: passphrasePrompt) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        let first = ScriptedTerminal([
+            .init(match: "passphrase", answer: ""),
+            .init(match: "password", answer: "spike-password"),
+        ])
+        _ = try await bed.add("alec@nas:2201", first, nickname: "nas")
+        let password = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let passphrase = SecretKey.passphrase(path: "/Users/alec/.ssh/id_nas").account
+        let location = try #require(try await bed.locations.first)
+        #expect(location.secrets == [password], "the passphrase was skipped at `add`")
+
+        let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+        bed.harness.launcher.fail(
+            classification: .authenticationFailed, stderr: "Permission denied (publickey).",
+            unstoredSecrets: [passphrase])
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+        #expect(await gate.refusedSecret == nil, "Q14: no stored password was refused")
+
+        let sent = bed.stub.passwordAttempts.count
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([.init(match: "passphrase", answer: "open sesame")])
+        _ = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
+
+        #expect(
+            terminal.prompts.map(\.prompt) == [passphrasePrompt],
+            "Q14: asked for the passphrase and nothing else")
+        #expect(terminal.unscripted.isEmpty)
+        #expect(
+            bed.stub.passwordAttempts.dropFirst(sent).map(\.password) == ["spike-password"],
+            "Q14: the stored password was sent once, without asking")
+        #expect(!terminal.notes.contains { $0.contains("was refused on the last attempt") })
+        #expect(try bed.store.secret(forKey: passphrase) == "open sesame")
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q14: the location reconnected")
+    }
+
+    /// **Q14**, the gate's half: the refused item stays until a connection succeeds or a
+    /// later refusal replaces it. A failure that says nothing about a credential - the
+    /// network gone when `debug breaker --connect` tries - leaves it, so a later `auth`
+    /// still masks it (docs/design/secrets.md).
+    @Test func q14TheRefusedItemOutlivesAFailureThatSaysNothingAboutIt() async throws {
+        let harness = try AgentHarness(clock: VirtualAgentClock())
+        let location = try await harness.addLocation(nickname: "nas")
+        _ = try await harness.manager.runtime(for: location)
+        // The two timers a mounted location carries would call the transport mid-scenario
+        // and connect a dropped gate.
+        await harness.manager.detector(locationID: location.id)?.stop()
+        await harness.manager.evictor(locationID: location.id)?.stop()
+        await harness.quiesceConnects()
+        let gate = try #require(await harness.manager.gate(locationID: location.id))
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+
+        harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).", refusedSecret: account)
+        await gate.drop(reason: "the master was killed")
+        await harness.settle { await gate.stateSentence().contains("stopped") }
+        #expect(await gate.refusedSecret == account)
+
+        harness.launcher.fail(
+            classification: .transient,
+            stderr: "ssh: connect to host nas port 2201: Network is unreachable")
+        await gate.clearStopAndConnect()
+        await harness.settle { await gate.stateSentence().contains("backing off") }
+        #expect(await gate.refusedSecret == account, "Q14: a network failure leaves it")
+
+        // The backoff's own attempt meets a refused key: a refusal with no stored
+        // password behind it.
+        harness.launcher.fail(
+            classification: .authenticationFailed, stderr: "Permission denied (publickey).")
+        await harness.clock.advanceAndSettle(5)
+        await harness.settle { await gate.stateSentence().contains("stopped") }
+        #expect(await gate.refusedSecret == nil, "Q14: a later refusal replaces it")
+
+        harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).", refusedSecret: account)
+        await gate.clearStopAndConnect()
+        await harness.settle { await gate.refusedSecret == account }
+        #expect(await gate.refusedSecret == account)
+        harness.launcher.succeed()
+        await gate.clearStopAndConnect()
+        await harness.settle { await gate.isConnected }
+        #expect(await gate.refusedSecret == nil, "Q14: a connection clears it")
+
+        await harness.manager.dropRuntime(locationID: location.id)
+    }
+
+    /// **Q14** across locations: `auth` reconnects another location only when that cannot
+    /// send a refused password again. `inner` reaches its server through `nas` and was
+    /// refused at its own destination. `auth nas` stores the bastion's item, which `inner`
+    /// uses too, but not the one `inner` was refused with, so `inner` stays stopped until
+    /// its own `auth` asks for its password.
+    @Test func q14AuthLeavesStoppedALocationRefusedAPasswordItDidNotReplace() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile("nas-password")) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("inner-password", forHost: "inner")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "alec@nas's password: ", answer: "nas-password")]),
+            nickname: "nas")
+        _ = try await bed.add(
+            "alec@inner:2202",
+            ScriptedTerminal([
+                .init(match: "alec@inner's password: ", answer: "inner-password")
+            ]),
+            nickname: "inner", jump: "alec@nas:2201")
+        let bastion = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let destination = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "inner", port: 2202)).account
+        let locations = try await bed.locations
+        let inner = try #require(locations.first { $0.displayName == "inner" })
+        #expect(Set(inner.secrets) == [bastion, destination])
+
+        try bed.stub.setPassword("inner-new-password", forHost: "inner")
+        let refused = try await Self.refusedMaster(bed, inner)
+        #expect(refused.refusedSecret == destination)
+        let gate = try #require(await bed.harness.manager.gate(locationID: inner.id))
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).",
+            refusedSecret: refused.refusedSecret)
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+
+        let attempts = bed.harness.launcher.attempts
+        let report = try await bed.harness.control(
+            "auth", ["name": "nas"], relay: ScriptedTerminal())
+        #expect(report["stored"] as? [String] == ["password stored for alec@nas"])
+        #expect(report["alsoReconnecting"] as? [String] == [], "Q14: `inner` was not retried")
+        #expect(bed.harness.launcher.attempts == attempts, "Q14: and made no attempt")
+        #expect(await gate.refusedSecret == destination)
+
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([
+            .init(match: "alec@inner's password: ", answer: "inner-new-password")
+        ])
+        _ = try await bed.harness.control("auth", ["name": "inner"], relay: terminal)
+        #expect(
+            terminal.prompts.map(\.prompt)
+                == [OpenSSHPrompts.password(user: "alec", host: "inner")],
+            "Q14: its own `auth` asks for the refused password")
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q14: and reconnects it")
+    }
+
+    /// The location's own master, run once against the stub with the agent's broker, as
+    /// the agent's next reconnect would run it, and the error it fails with.
+    static func refusedMaster(_ bed: Bed, _ location: Location) async throws -> SSHProcessError {
+        var configuration = try SSHProcess.masterConfiguration(
+            for: location, environment: ProcessInfo.processInfo.environment)
+        configuration.askpassPath = bed.bridge.executablePath
+        configuration.askpass = bed.secrets.broker
+        let master = SSHMaster(configuration: configuration)
+        var refusal: SSHProcessError?
+        do {
+            try await master.connect()
+        } catch let error as SSHProcessError {
+            refusal = error
+        }
+        await master.shutdown()
+        return try #require(refusal, "the master must not authenticate")
     }
 
     /// `status`'s last-error line for one location.

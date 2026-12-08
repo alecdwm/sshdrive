@@ -146,14 +146,15 @@ number.
     would send the same stale password again, and `pam_faillock` (`deny=3` is common) or `fail2ban`
     counts each one towards locking the account or banning the Mac. A password that becomes right on
     its own is rare; a lockout is severe. So nothing retries it: not a timer, and not wake, a path
-    change or an unlock. It waits for `sshdrive auth <name>`, which asks for the password and stores
-    it ([secrets](secrets.md#sshdrive-auth)), `sshdrive debug breaker <name> --connect`, any
-    `sshdrive set` change to the location, or `sshdrive agent restart`, and `status` says so. An
-    empty answer counts: with no stored password the broker answers empty, and `ssh` still sends it;
-    `status` then names the item that is not stored. Locations that share a host and user share the
-    `password:` keychain item, and each of them spends its one attempt before it stops, so N such
-    locations cost the server N failed logins at the first reconnect after the password changed, and
-    none after. `sshdrive auth` for one of them reconnects the others that use the item.
+    change or an unlock. It waits for `sshdrive auth <name>`, which asks for the password without
+    sending the refused one again and stores it ([secrets](secrets.md#sshdrive-auth)),
+    `sshdrive debug breaker <name> --connect`, any `sshdrive set` change to the location, or
+    `sshdrive agent restart`, and `status` says so. An empty answer counts: with no stored
+    password the broker answers empty, and `ssh` still sends it; `status` then names the item that
+    is not stored. Locations that share a host and user share the `password:` keychain item, and
+    each of them spends its one attempt before it stops, so N such locations cost the server N
+    failed logins at the first reconnect after the password changed, and none after.
+    `sshdrive auth` for one of them reconnects the others that use the item.
 
     **A refused key or host key is retried slowly**, because the cause is often temporary - a home
     directory that is not mounted yet refuses every key in it, and a server reached on another

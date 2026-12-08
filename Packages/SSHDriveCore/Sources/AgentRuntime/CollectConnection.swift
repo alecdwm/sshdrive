@@ -120,7 +120,7 @@ final class CollectConnection: AddFlow.AttemptRunning, @unchecked Sendable {
             try await master.connect()
             authenticated = true
         } catch let error as SSHProcessError {
-            if case let .connectionFailed(kind, text, _) = error {
+            if case let .connectionFailed(kind, text, _, _) = error {
                 classification = kind
                 stderr = text
             } else {

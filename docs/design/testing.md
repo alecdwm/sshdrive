@@ -461,7 +461,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 161 ids in the fifteen families A to Q, and 146 of them are named in `Tests/`. The
+There are 162 ids in the fifteen families A to Q, and 147 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -734,6 +734,7 @@ is a stub of ours:
 | Q11 | `auth` replaces a refused password for every location that uses it |
 | Q12 | `auth` updates `agentDependent`, and leaves the domain alone |
 | Q13 | `auth` for one location reconnects every location that found the same item missing |
+| Q14 | `auth` asks for a refused password without sending the stored one again |
 
 ## What stays a manual check
 

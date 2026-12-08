@@ -7,10 +7,14 @@ public enum SSHProcessError: Error, LocalizedError {
     /// `ssh -G` refused the config: usually a keyword only a newer Homebrew OpenSSH has.
     case configurationRejected(String)
     /// The master could not be established, or died. Carries what the agent does next,
-    /// and the stored-answer accounts its prompts found nothing under
-    /// (`AskpassTokenProviding.unstoredSecrets`), which `ssh`'s own words never name.
+    /// the stored-answer accounts its prompts found nothing under
+    /// (`AskpassTokenProviding.unstoredSecrets`), which `ssh`'s own words never name, and
+    /// for a `passwordRefused` exit the stored item its last password prompt was answered
+    /// from (`AskpassTokenProviding.lastPasswordAnsweredFromStore`): the one the server
+    /// refused, which `sshdrive auth` never offers again.
     case connectionFailed(
-        classification: SSHExitClassification, stderr: String, unstoredSecrets: [String] = [])
+        classification: SSHExitClassification, stderr: String, unstoredSecrets: [String] = [],
+        refusedSecret: String? = nil)
     /// A channel could not be opened on an established master.
     case channelFailed(classification: SSHExitClassification, stderr: String)
     /// The key agent's socket is missing or refusing; `ssh` was never run
@@ -34,7 +38,7 @@ public enum SSHProcessError: Error, LocalizedError {
             return "Timed out running \(command)."
         case let .configurationRejected(message):
             return "/usr/bin/ssh rejected the configuration: \(message)"
-        case let .connectionFailed(classification, stderr, _):
+        case let .connectionFailed(classification, stderr, _, _):
             return "ssh failed (\(classification.rawValue)): \(stderr)"
         case let .channelFailed(classification, stderr):
             return "the ssh channel failed (\(classification.rawValue)): \(stderr)"
@@ -52,7 +56,7 @@ public enum SSHProcessError: Error, LocalizedError {
     /// What the agent does about it, where that is defined (docs/design/ssh.md).
     public var classification: SSHExitClassification? {
         switch self {
-        case let .connectionFailed(classification, _, _), let .channelFailed(classification, _):
+        case let .connectionFailed(classification, _, _, _), let .channelFailed(classification, _):
             return classification
         case .keyAgentUnavailable:
             return .keyAgentNotReady
@@ -65,7 +69,13 @@ public enum SSHProcessError: Error, LocalizedError {
 
     /// The accounts a failed master's prompts found nothing stored under, oldest first.
     public var unstoredSecrets: [String] {
-        if case let .connectionFailed(_, _, unstored) = self { return unstored }
+        if case let .connectionFailed(_, _, unstored, _) = self { return unstored }
         return []
+    }
+
+    /// The stored item a refused master's last password prompt was answered from.
+    public var refusedSecret: String? {
+        if case let .connectionFailed(_, _, _, refused) = self { return refused }
+        return nil
     }
 }

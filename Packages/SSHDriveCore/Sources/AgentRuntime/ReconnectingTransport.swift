@@ -257,6 +257,11 @@ public actor ConnectionGate {
     /// The stored-answer accounts the last failed attempt's prompts found nothing under
     /// (`SSHProcessError.unstoredSecrets`). Empty once a connection is up.
     private var lastUnstoredSecrets: [String] = []
+    /// The stored item the server refused on the last refused attempt
+    /// (`SSHProcessError.refusedSecret`), which `sshdrive auth` masks so the refused
+    /// value is never sent again. A later refusal replaces it and a connection clears it;
+    /// any other failure says nothing about the item and leaves it.
+    private var lastRefusedSecret: String?
     /// Counters for `debug breaker`.
     public private(set) var attempts = 0
     public private(set) var failFastCalls = 0
@@ -531,6 +536,7 @@ public actor ConnectionGate {
         lastFailureText = nil
         lastClassification = nil
         lastUnstoredSecrets = []
+        lastRefusedSecret = nil
         if wasDown { reconnects += 1 }
         Log.ssh.notice("\(self.location.id, privacy: .public): connected")
         let report = Connected(
@@ -621,6 +627,12 @@ public actor ConnectionGate {
         lastClassification = classification
         lastFailureText = error.localizedDescription
         lastUnstoredSecrets = (error as? SSHProcessError)?.unstoredSecrets ?? []
+        switch classification {
+        case .passwordRefused, .authenticationFailed:
+            lastRefusedSecret = (error as? SSHProcessError)?.refusedSecret
+        default:
+            break
+        }
         breaker.attemptFailed(classification, now: now)
         rearm.noteStop(classification)
         scheduleRetry()
@@ -1005,6 +1017,7 @@ public actor ConnectionGate {
         if let lastFailureText { report["lastFailure"] = lastFailureText }
         if let lastClassification { report["lastClassification"] = lastClassification.rawValue }
         if !lastUnstoredSecrets.isEmpty { report["unstoredSecrets"] = lastUnstoredSecrets }
+        if let lastRefusedSecret { report["refusedSecret"] = lastRefusedSecret }
         if let advice = lastFailureSentence(), advice != lastFailureText { report["advice"] = advice }
         if includeCounters {
             report["attempts"] = attempts
@@ -1039,18 +1052,26 @@ public actor ConnectionGate {
         return lastFailureText
     }
 
+    /// The stored item the server refused on this location's last refused attempt, until
+    /// a connection succeeds. `sshdrive auth` masks it, so its prompt reaches the terminal
+    /// and the refused value is not sent again (docs/design/secrets.md).
+    public var refusedSecret: String? { lastRefusedSecret }
+
     /// `sshdrive auth` stored `accounts` for another location. When this location is
     /// stopped by a refusal one of them can answer, the stop is cleared and it attempts
     /// at once, as `auth` does for its own location: its last attempt asked for one and
     /// found nothing stored, or one is among `recorded`, the items this location itself
-    /// uses, whose stored value may be what the server refused. Answers whether it
-    /// attempted, and which of `accounts` its last attempt found missing.
+    /// uses, whose stored value may be what the server refused. A location refused a
+    /// stored password that none of `accounts` replaced stays stopped, because the attempt
+    /// would send that password again. Answers whether it attempted, and which of
+    /// `accounts` its last attempt found missing.
     public func retryAfterStoring(_ accounts: Set<String>, recorded: Set<String>) async
         -> (retried: Bool, missing: [String])
     {
         guard connection == nil, breaker.isStopped,
             lastClassification == .authenticationFailed || lastClassification == .passwordRefused
         else { return (false, []) }
+        if let refused = lastRefusedSecret, !accounts.contains(refused) { return (false, []) }
         let missing = lastUnstoredSecrets.filter { accounts.contains($0) }
         guard !missing.isEmpty || !accounts.isDisjoint(with: recorded) else { return (false, []) }
         Log.ssh.notice(
