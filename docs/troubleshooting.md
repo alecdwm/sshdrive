@@ -313,6 +313,8 @@ logins, or bans an address after five, would lock you out or ban your Mac. A one
 server asked for counts as a password here: SSH Drive cannot answer it, and the server still
 sees an empty one. `sshdrive status <name>` says the location is stopped and why. Once the
 password is right on the server, `sshdrive auth <name>` asks for it, stores it and reconnects.
+It does not send the refused password again first, so the server sees one login, with the
+password you type.
 
 A refused key or a host key that did not match stops the ordinary reconnect backoff, and the
 location is retried slowly instead: 5 minutes after the failure, doubling to every 30 minutes,

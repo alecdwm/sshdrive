@@ -69,18 +69,21 @@ public final class FakeHostLauncher: TransportLauncher, @unchecked Sendable {
             // The prompt goes through the agent's own broker, as an askpass invocation
             // would put it there, and the classification reads the broker's record of it.
             var sentPassword = false
+            var fromStore: String?
             if let askpass {
                 let token = askpass.mintToken(locationID: location.id, argv: [])
                 _ = (askpass as? AskpassBroker)?.answer(
                     token: token, promptKind: "", prompt: "\(host.user)@\(host.hostName)'s password: ")
                 askpass.retireToken(token)
                 sentPassword = askpass.servedPasswordPrompt(token: token)
+                fromStore = askpass.lastPasswordAnsweredFromStore(token: token)
             }
+            let classification = SSHExitClassifier.classify(
+                role: .master, exitStatus: 255, stderr: stderr,
+                agentDependent: location.agentDependent, sentPassword: sentPassword)
             throw SSHProcessError.connectionFailed(
-                classification: SSHExitClassifier.classify(
-                    role: .master, exitStatus: 255, stderr: stderr,
-                    agentDependent: location.agentDependent, sentPassword: sentPassword),
-                stderr: stderr)
+                classification: classification, stderr: stderr,
+                refusedSecret: classification == .passwordRefused ? fromStore : nil)
         case .keyAgentNotReady:
             throw SSHProcessError.keyAgentUnavailable(.missing("/private/tmp/agent.sock"))
         case .authenticationDeadline(let after):

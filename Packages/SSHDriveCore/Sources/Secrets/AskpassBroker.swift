@@ -99,6 +99,9 @@ public final class AskpassBroker: @unchecked Sendable {
         var touchRequiredKeys: [String] = []
         /// Password and keyboard-interactive prompts this spawn raised, answered or not.
         var passwordPrompts = 0
+        /// The stored item that answered the last of those prompts, or nil when the last
+        /// one was answered any other way.
+        var lastPasswordFromStore: String?
         /// Accounts a master's prompts found nothing stored under, in the order asked.
         var unstored: [String] = []
 
@@ -257,6 +260,17 @@ public final class AskpassBroker: @unchecked Sendable {
         return sessions[token]?.unstored ?? []
     }
 
+    /// The stored item that answered the last password or keyboard-interactive prompt
+    /// this token's `ssh`, or a hop under it, raised. Nil when that prompt found nothing
+    /// stored, had its item masked, went to the terminal or was refused, and when the
+    /// spawn raised none. Every `ssh` runs `NumberOfPasswordPrompts=1` and a hop whose
+    /// password is refused ends the chain, so after a refusal this is the item the server
+    /// refused: the hops that asked before it accepted theirs.
+    public func lastPasswordAnsweredFromStore(token: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return sessions[token]?.lastPasswordFromStore
+    }
+
     /// Every answer this connection actually used, in the order it used them.
     public func usedAnswers(token: String) -> [(key: SecretKey, value: String)] {
         lock.lock(); defer { lock.unlock() }
@@ -337,6 +351,7 @@ public final class AskpassBroker: @unchecked Sendable {
         case .password, .keyboardInteractivePassword, .keyboardInteractiveChallenge:
             lock.lock()
             session.passwordPrompts += 1
+            session.lastPasswordFromStore = nil
             lock.unlock()
         default:
             break
@@ -446,6 +461,7 @@ public final class AskpassBroker: @unchecked Sendable {
                 if let value = try store.secret(for: key), !value.isEmpty {
                     lock.lock()
                     session.used.append((key: key, value: value))
+                    if case .password = key { session.lastPasswordFromStore = key.account }
                     lock.unlock()
                     return .answer(value)
                 }

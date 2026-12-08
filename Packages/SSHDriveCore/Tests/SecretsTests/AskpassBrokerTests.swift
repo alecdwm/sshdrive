@@ -207,6 +207,66 @@ final class AskpassBrokerTests: XCTestCase {
         XCTAssertEqual(unanswered.info?.passwordPrompts, 1)
     }
 
+    /// The stored item that answered the spawn's last password or keyboard-interactive
+    /// prompt, which a refused master carries out and `sshdrive auth` never offers the
+    /// server again (docs/design/secrets.md). A hop that asked before it accepted its own,
+    /// so only the last prompt counts, and only when the keychain answered it.
+    func testTheStoredPasswordThatAnsweredTheLastPromptIsRecorded() throws {
+        let hop = SSHDestination(user: "hop", hostname: "bastion", port: 2210)
+        let hopArgv = ["/usr/bin/ssh", "-W", "nas.example:2222", "-p", "2210", "hop@bastion"]
+        let masterArgv = ["/usr/bin/ssh", "-N", "alec@nas.example"]
+        let resolver = StaticSSHResolver(fallback: nil)
+        resolver.set(SSHResolution(destination: hop), for: hopArgv)
+        let store = InMemorySecretsStore([
+            SecretKey.password(nas).account: "stale",
+            SecretKey.password(hop).account: "hop-password",
+            "passphrase:/Users/alec/.ssh/id_nas": "open sesame",
+        ])
+        let broker = AskpassBroker(
+            store: store, resolver: resolver, ancestry: StaticProcessAncestry([:]))
+        let destination = SecretKey.password(nas).account
+        func spawn(_ purpose: AskpassPurpose = .master, masking: Set<String> = []) -> String {
+            broker.mint(
+                locationID: "nas", purpose: purpose, resolution: SSHResolution(destination: nas),
+                argv: masterArgv, maskedAccounts: masking)
+        }
+        func ask(_ token: String, _ prompt: String, from argv: [String]) {
+            _ = broker.answer(token: token, promptKind: "", prompt: prompt, parentArguments: argv)
+        }
+
+        // The hop accepted its stored password, and the destination's answered last.
+        let chain = spawn()
+        ask(chain, "hop@bastion's password: ", from: hopArgv)
+        ask(chain, "alec@nas.example's password: ", from: masterArgv)
+        broker.retire(token: chain)
+        XCTAssertEqual(broker.lastPasswordAnsweredFromStore(token: chain), destination)
+
+        // A passphrase never reaches the server.
+        let key = spawn()
+        ask(key, "Enter passphrase for key '/Users/alec/.ssh/id_nas': ", from: masterArgv)
+        XCTAssertNil(broker.lastPasswordAnsweredFromStore(token: key))
+
+        // A one-time code after the stored password is what the server saw last.
+        let code = spawn()
+        ask(code, "(alec@nas.example) Password: ", from: masterArgv)
+        ask(code, "(alec@nas.example) Verification code: ", from: masterArgv)
+        XCTAssertNil(broker.lastPasswordAnsweredFromStore(token: code))
+
+        // A masked item's prompt goes to the terminal.
+        broker.collectResponder = { _ in "typed" }
+        let masked = spawn(.collect, masking: [destination])
+        ask(masked, "alec@nas.example's password: ", from: masterArgv)
+        XCTAssertNil(broker.lastPasswordAnsweredFromStore(token: masked))
+
+        // The hop answered from the keychain and the destination found nothing stored, so
+        // what the server refused was an empty answer.
+        try store.removeSecret(for: .password(nas))
+        let empty = spawn()
+        ask(empty, "hop@bastion's password: ", from: hopArgv)
+        ask(empty, "alec@nas.example's password: ", from: masterArgv)
+        XCTAssertNil(broker.lastPasswordAnsweredFromStore(token: empty))
+    }
+
     /// What `status` names when the key is then refused (docs/design/secrets.md): each
     /// account a master's prompts found nothing stored under, once, in the order asked,
     /// still readable after the token is retired. Each such prompt is logged with its

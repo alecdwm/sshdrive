@@ -110,6 +110,14 @@ public protocol AskpassTokenProviding: AnyObject, Sendable {
     /// refused one, and `status` says which (docs/design/secrets.md). Readable after the
     /// token is retired. Defaulted to none for a test double.
     func unstoredSecrets(token: String) -> [String]
+    /// The stored item (`password:<user>@<host>:<port>`) that answered the last password
+    /// or keyboard-interactive prompt this token's `ssh`, or a hop under it, raised, or
+    /// nil when nothing stored answered that prompt. Each `ssh` of a chain asks once and
+    /// a refused hop ends the chain, so after a `passwordRefused` exit this is the item
+    /// the server refused, which `sshdrive auth` never offers again
+    /// (docs/design/secrets.md). Readable after the token is retired. Defaulted to nil
+    /// for a test double.
+    func lastPasswordAnsweredFromStore(token: String) -> String?
 }
 
 extension AskpassTokenProviding {
@@ -122,4 +130,6 @@ extension AskpassTokenProviding {
     public func servedPasswordPrompt(token: String) -> Bool { false }
 
     public func unstoredSecrets(token: String) -> [String] { [] }
+
+    public func lastPasswordAnsweredFromStore(token: String) -> String? { nil }
 }

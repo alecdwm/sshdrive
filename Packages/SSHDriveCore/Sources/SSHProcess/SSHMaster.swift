@@ -214,9 +214,12 @@ public actor SSHMaster {
                 lastClassification = classification
                 process = nil
                 let unstored = unstoredSecrets()
+                let refused =
+                    classification == .passwordRefused ? passwordAnsweredFromStore() : nil
                 retireToken()
                 throw SSHProcessError.connectionFailed(
-                    classification: classification, stderr: stderr, unstoredSecrets: unstored)
+                    classification: classification, stderr: stderr, unstoredSecrets: unstored,
+                    refusedSecret: refused)
             }
             try? await Task.sleep(nanoseconds: 50_000_000)
         }
@@ -381,6 +384,13 @@ public actor SSHMaster {
     private func unstoredSecrets() -> [String] {
         guard !configuration.isCollectConnection, let token = askpassToken else { return [] }
         return configuration.askpass?.unstoredSecrets(token: token) ?? []
+    }
+
+    /// The stored item that answered this spawn's last password prompt. The collect
+    /// connection is left out with the rest: `add` reads its own refusals.
+    private func passwordAnsweredFromStore() -> String? {
+        guard !configuration.isCollectConnection, let token = askpassToken else { return nil }
+        return configuration.askpass?.lastPasswordAnsweredFromStore(token: token)
     }
 
     /// The environment for the master itself: the location's, plus the askpass variables

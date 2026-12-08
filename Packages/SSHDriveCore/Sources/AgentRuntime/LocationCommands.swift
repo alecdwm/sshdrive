@@ -715,8 +715,11 @@ public enum LocationCommands {
     }
 
     /// The collect connection again, for `set host|user|port|identity` and `auth`. Same
-    /// flow, same relay, same storage rules as `add`.
-    private static func recollect(for location: Location, relay: (any TerminalRelaying)?) async throws
+    /// flow, same relay, same storage rules as `add`. `masked` is what `AddFlow.run` masks
+    /// from the first attempt.
+    private static func recollect(
+        for location: Location, relay: (any TerminalRelaying)?, masked: Set<String> = []
+    ) async throws
         -> (authenticated: Bool, agentDependent: Bool, failure: AddFlow.Failure?, storedKeys: [String])
     {
         let environment = await AgentSSHEnvironment.shared.environment()
@@ -730,7 +733,7 @@ public enum LocationCommands {
                 identityFiles: attribution.resolved.identityFiles),
             broker: AgentCommandContext.manager.secrets.broker, relay: relay)
         let outcome = await AddFlow.run(
-            note: { [weak relay] in relay?.note($0) }, runner: collector)
+            masked: masked, note: { [weak relay] in relay?.note($0) }, runner: collector)
         CapabilityCache.storeServerVersion(
             collector.remoteSoftwareVersion, locationID: location.id)
         return (
@@ -744,9 +747,10 @@ public enum LocationCommands {
     /// `sshdrive auth <name>` (docs/design/cli.md): the collect connection `add` makes, for
     /// a location that already exists, so whatever its prompts ask for now is typed once
     /// and stored. The same two passes and storage rules as `add`: a stored answer the
-    /// server refuses is masked and asked for again, which is how a changed password is
-    /// replaced after `passwordRefused`, and nothing is stored unless the connection
-    /// authenticates.
+    /// server refuses is masked and asked for again, and nothing is stored unless the
+    /// connection authenticates. The stored password the server refused on the location's
+    /// last attempt (`ConnectionGate.refusedSecret`) is masked from the first attempt, so
+    /// after `passwordRefused` the server sees only the password typed at the prompt.
     ///
     /// The domain is not touched. The location records what was stored and whether it
     /// needs the key agent, and reconnects at once. Another location stopped by a refusal
@@ -762,9 +766,19 @@ public enum LocationCommands {
             throw SSHDriveAgentError.notImplemented.asNSError(
                 "\(location.displayName) is not an ssh location; there is nothing to authenticate.")
         }
-        CommandRelay(relay, arguments: arguments).narrate(
+        let commandRelay = CommandRelay(relay, arguments: arguments)
+        commandRelay.narrate(
             "Connecting once to check, with the command SSH Drive will use later.")
-        let outcome = try await recollect(for: location, relay: relay)
+        var masked: Set<String> = []
+        if let gate = await manager.gate(locationID: location.id),
+            let refused = await gate.refusedSecret
+        {
+            masked.insert(refused)
+            let subject = SecretKey(account: refused)?.subject ?? refused
+            let named = subject.prefix(1).uppercased() + String(subject.dropFirst())
+            commandRelay.warn("\(named) was refused on the last attempt; asking for it again.")
+        }
+        let outcome = try await recollect(for: location, relay: relay, masked: masked)
         guard outcome.authenticated else {
             throw SSHDriveAgentError.notAuthenticated.asNSError(
                 outcome.failure?.message(identityHint: nil)

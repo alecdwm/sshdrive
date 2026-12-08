@@ -84,6 +84,43 @@ final class AddFlowTests: XCTestCase {
         XCTAssertTrue(result.notes.contains { $0.contains(account) })
     }
 
+    func testAStaleItemStaysMaskedInTheKeyAgentPass() async {
+        // docs/design/secrets.md: "An item masked once stays masked for every later
+        // attempt of the same command, the key-agent pass included, so a stale value is
+        // sent once at most."
+        let account = "password:pw@192.168.64.1:2201"
+        let runner = ScriptedRunner([
+            AddFlow.AttemptResult(
+                authenticated: false, classification: .authenticationFailed,
+                accountsAnsweredFromStore: [account]),
+            AddFlow.AttemptResult(authenticated: false, classification: .authenticationFailed),
+            AddFlow.AttemptResult(authenticated: true),
+        ])
+        let result = await AddFlow.run(runner: runner)
+        XCTAssertTrue(result.agentDependent)
+        XCTAssertEqual(runner.attempts.map(\.pass), [1, 1, 2])
+        XCTAssertEqual(runner.attempts.map(\.maskedAccounts), [[], [account], [account]])
+    }
+
+    func testAnItemTheServerRefusedIsMaskedFromTheFirstAttempt() async {
+        // docs/design/secrets.md: `sshdrive auth` masks the stored password the server
+        // refused on the location's last attempt, so its prompt reaches the terminal the
+        // first time `ssh` asks. A stale item an attempt finds on the way joins it.
+        let refused = "password:pw@192.168.64.1:2201"
+        let hop = "password:hop@192.168.64.1:2210"
+        let runner = ScriptedRunner([
+            AddFlow.AttemptResult(
+                authenticated: false, classification: .authenticationFailed,
+                accountsAnsweredFromStore: [hop]),
+            AddFlow.AttemptResult(authenticated: false, classification: .authenticationFailed),
+            AddFlow.AttemptResult(authenticated: true),
+        ])
+        _ = await AddFlow.run(masked: [refused], runner: runner)
+        XCTAssertEqual(runner.attempts.map(\.pass), [1, 1, 2])
+        XCTAssertEqual(
+            runner.attempts.map(\.maskedAccounts), [[refused], [refused, hop], [refused, hop]])
+    }
+
     func testATouchRequiredKeyRefusesTheLocationEvenWhenTheConnectionSucceeded() async {
         // docs/design/secrets.md: "Mounting such a location would succeed once and then
         // fail into `.notAuthenticated` on the first unattended reconnect … refusing up

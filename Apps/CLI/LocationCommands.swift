@@ -367,9 +367,11 @@ struct Auth: ParsableCommand {
         discussion: """
             Connects once with the command the agent uses, as add does: any password or
             passphrase prompt appears here, and what the connection used is stored in the
-            keychain. A stored password the server refuses is asked for again. The Finder
-            location and its cache are left alone. The location reconnects at once, and so
-            does any other location that was refused for want of the same stored item.
+            keychain. A stored password the server refused on the last attempt is not sent
+            again; its prompt appears here instead. Any other stored answer the server
+            refuses is asked for again. The Finder location and its cache are left alone.
+            The location reconnects at once, and so does any other location that was
+            refused for want of the same stored item.
             """)
 
     @Argument var name: String

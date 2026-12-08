@@ -214,10 +214,11 @@ A second location on a host whose password has since changed finds the shared
 with no retry of any kind, because every retry would be one more failed login on the server's count
 ([offline behaviour](offline.md) rule 6). `add` then repeats the collect connection with the
 stored items for that host masked, so every prompt reaches the terminal, and on success replaces
-the item for every location that names it.
+the item for every location that names it. An item masked once stays masked for every later
+attempt of the same command, the key-agent pass included, so a stale value is sent once at most.
 
-Replacing a stored secret on purpose is `sshdrive auth <name>`, which does the same for a location
-that exists.
+Replacing a stored secret on purpose is `sshdrive auth <name>`, the same for a location that exists,
+and after a refused password it does not send the refused value at all ([below](#sshdrive-auth)).
 
 ### `sshdrive auth`
 
@@ -227,6 +228,25 @@ the terminal, and nothing stored unless the connection authenticates. It is what
 `status` names an item that is not stored, after a refused password (which nothing else retries,
 [offline behaviour](offline.md) rule 6), and after a password change on the server.
 
+After a refused password it never offers the server the stored password that was refused: that
+would be one more failed login with a password already known to be wrong, which is what the stop
+exists to prevent. The broker records which stored item answered each spawn's last password or
+keyboard-interactive prompt. A master whose exit is `passwordRefused` carries that item out, and
+the location's gate keeps it until a connection succeeds or the server refuses a credential again;
+a failure that says nothing about a credential, such as a network error or a host key, leaves it
+in place. `auth` masks it in every attempt, so its prompt reaches the terminal the first time
+`ssh` asks and the server sees only the new password. Before the prompt it says why: "The
+password for alec@nas was refused on the last attempt; asking for it again."
+
+Only that item is masked:
+
+- A stored passphrase is offered as before: it is checked on the Mac and costs the server nothing.
+- The hops of a `ProxyJump` chain authenticate one after another, and a hop whose password is
+  refused ends the chain, so every hop that asked before the last password prompt accepted its
+  stored answer, and those are offered as before.
+- A location whose last refusal was not of a stored password, a passphrase that was not stored or
+  a refused key, has nothing masked, and its stored password is offered as `add` would offer it.
+
 On success it records the stored items in the location's `secrets` and the pass that authenticated
 in `agentDependent`, and leaves the domain alone: nothing in Finder is re-created and no cached file
 is dropped. A location whose connection is not up clears its stop and connects at once; one whose
@@ -235,6 +255,8 @@ is dropped. A location whose connection is not up clears its stop and connects a
 its last attempt found one of them missing, or it names one in its own `secrets` - clears its stop
 and connects too, and records an item it found missing, so `remove` of either location never deletes
 an item the other uses. Two locations behind one key, or on one account, are fixed by one `auth`.
+A location whose gate holds a refused stored password that this `auth` did not replace stays
+stopped, since connecting would send that password again; it waits for its own `auth`.
 
 ### The terminal's environment versus the agent's
 
