@@ -377,8 +377,9 @@ it appears in the resolved output like one from the config, and it is never hand
     That inner `ssh` is found through `PATH`, reads the config unmodified, attaches to any
     `ControlMaster auto` socket for the bastion, and signs through the key agent during the
     `IdentityAgent=none` collect pass, so a bastion passphrase is never seen and the first reboot
-    fails. `add` detects a resolved `proxycommand` whose first word is `ssh` or ends in `/ssh`, says
-    so, and recommends rewriting it as `ProxyJump`. The location is still created.
+    fails. `add` detects a resolved `proxycommand` whose first word, after an `exec`, is `ssh` or
+    ends in `/ssh`, says so, and recommends rewriting it as `ProxyJump`. The location is still
+    created.
 
 ## Environment: the login shell snapshot
 
