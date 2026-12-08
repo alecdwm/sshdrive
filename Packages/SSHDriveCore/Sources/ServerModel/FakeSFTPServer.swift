@@ -1005,6 +1005,25 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
     /// Set to drop the connection mid-flight, which is what a dying master looks like to
     /// the client (`SQ-079`).
     public var refusesWrites = false
+    /// When set, `SSH_FXP_READDIR` replies are held until this many are waiting and then
+    /// sent together, so a client that pipelines a window of this size has all of it in
+    /// the air when the first page reaches it. Otherwise each reply goes back inside the
+    /// client's own `write`, and how much of a window is outstanding at once is up to
+    /// the scheduler (`SQ-051`).
+    ///
+    /// A window that has not filled within `readdirWindowPatience` is sent as it stands
+    /// and the stream holds nothing after that, so a client with a smaller window is
+    /// answered late rather than never, and an assertion on its window fails instead of
+    /// hanging.
+    public var readdirWindow: Int?
+    /// Real seconds, a quarter of `SFTPClient`'s default 20 s request deadline.
+    static let readdirWindowPatience = 5.0
+    private var heldReaddirReplies = Data()
+    private var heldReaddirCount = 0
+    /// Moves on every release, so the patience timer of a window that has since filled
+    /// cannot release the next one.
+    private var readdirWindowTicket = 0
+    private var stoppedHoldingReaddirReplies = false
 
     init(server: FakeSFTPServer) { self.server = server }
 
@@ -1064,11 +1083,58 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
         // server answers a packet without awaiting anything.
         let packets = try frame(data)
         var replies = Data()
-        for packet in packets { replies.append(server.answer(packet)) }
+        for packet in packets {
+            let reply = server.answer(packet)
+            replies.append(packet.packetType == .readdir ? releasingReaddirWindow(reply) : reply)
+        }
         guard !replies.isEmpty else { return }
         if let (continuation, handoff) = enqueue(replies) {
             continuation.resume(returning: handoff)
         }
+    }
+
+    /// What to send for one `readdir` reply under `readdirWindow`: the reply itself when
+    /// the stream is not holding, nothing while the window fills, and every held reply,
+    /// in the order the requests arrived, when this one fills it.
+    private func releasingReaddirWindow(_ reply: Data) -> Data {
+        let (release, timerTicket) = lock.withLock { () -> (Data, Int?) in
+            guard let window = readdirWindow, !stoppedHoldingReaddirReplies else {
+                return (reply, nil)
+            }
+            heldReaddirReplies.append(reply)
+            heldReaddirCount += 1
+            guard heldReaddirCount >= window else {
+                return (Data(), heldReaddirCount == 1 ? readdirWindowTicket : nil)
+            }
+            return (takeHeldReaddirReplies(), nil)
+        }
+        if let timerTicket {
+            DispatchQueue.global().asyncAfter(deadline: .now() + Self.readdirWindowPatience) {
+                [weak self] in self?.giveUpOnReaddirWindow(ticket: timerTicket)
+            }
+        }
+        return release
+    }
+
+    /// Sends a window that did not fill in time, and stops holding for good.
+    private func giveUpOnReaddirWindow(ticket: Int) {
+        let release = lock.withLock { () -> Data in
+            guard ticket == readdirWindowTicket else { return Data() }
+            stoppedHoldingReaddirReplies = true
+            return takeHeldReaddirReplies()
+        }
+        guard !release.isEmpty, let (continuation, handoff) = enqueue(release) else { return }
+        continuation.resume(returning: handoff)
+    }
+
+    /// Empties the held replies and starts the next window. Called with `lock` held.
+    private func takeHeldReaddirReplies() -> Data {
+        defer {
+            heldReaddirReplies = Data()
+            heldReaddirCount = 0
+            readdirWindowTicket += 1
+        }
+        return heldReaddirReplies
     }
 
     /// Appends to the inbound buffer and splits whole packets out of it.

@@ -291,6 +291,11 @@ protocol, not a mock of it:
 - `ETXTBSY` on a write over a running executable, `mkdir` attributes filtered by the umask, and
   case folding
 
+The server answers each request inside the client's own `write`, so a reply can reach the client
+before the client has sent everything it meant to have in flight. A scenario about pipelining
+depth sets `FakeSFTPStream.readdirWindow`, which holds `readdir` replies until a whole window has
+arrived, as a link with any latency does.
+
 `SFTP.FakeTransport` remains the fast in-memory double for tests that do not care about the wire.
 
 **`FakeExecChannel`** is an exec channel whose remote end is **a real POSIX shell on the box
