@@ -293,11 +293,26 @@ line follows when there is one.
 that suddenly asks for a password it had stored has a keychain problem; see
 [`keychain`](#keychain-fail).
 
+When the last error reads like this, the server asked for a secret SSH Drive has no stored answer
+for, so it sent nothing and was refused:
+
+```
+the passphrase for ~/.ssh/id_lab is not stored; run `sshdrive auth lab`
+```
+
+Run the command it names. `sshdrive auth` connects once the way `add` does, asks you for the secret,
+stores it, and reconnects the location, along with any other location that was waiting for the same
+one; Finder and the downloaded files are left alone. If your own `ssh` never asks for that
+passphrase, it reads it from the login keychain (`UseKeychain yes` in `~/.ssh/config`). SSH Drive
+keeps a copy of its own instead, because with the screen locked `ssh` does not get the passphrase
+from the login keychain.
+
 A refused password stops the location, and nothing tries it again until you act. Every try
 would send the same stale password, and a server that locks an account after three failed
 logins, or bans an address after five, would lock you out or ban your Mac. A one-time code the
 server asked for counts as a password here: SSH Drive cannot answer it, and the server still
-sees an empty one. `sshdrive status <name>` says the location is stopped and why.
+sees an empty one. `sshdrive status <name>` says the location is stopped and why. Once the
+password is right on the server, `sshdrive auth <name>` asks for it, stores it and reconnects.
 
 A refused key or a host key that did not match stops the ordinary reconnect backoff, and the
 location is retried slowly instead: 5 minutes after the failure, doubling to every 30 minutes,
@@ -322,16 +337,12 @@ sshdrive debug breaker <name> --connect
 
 `sshdrive agent restart` also clears it, for every location.
 
-To replace a stored password or passphrase, remove the location and add it again; `add` asks
-for the secret and stores it:
+To replace a stored password or passphrase, run `auth`; it asks for each secret the server wants
+and stores it:
 
 ```sh
-sshdrive remove nas
-sshdrive add nas alec@nas.local
+sshdrive auth nas
 ```
-
-`remove` asks first unless you pass `-y`. It refuses while uploads are pending unless you pass
-`--force`, which discards them. The location's downloaded files go with it.
 
 ### The host key changed
 

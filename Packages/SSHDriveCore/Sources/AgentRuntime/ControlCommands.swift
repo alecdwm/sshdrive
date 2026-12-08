@@ -23,9 +23,9 @@ public enum ControlCommands {
         let manager = AgentCommandContext.manager
         let environment = manager.environment
         switch command {
-        case "add", "show", "remove", "set", "mount", "unmount", "status":
-            // The user-facing half. `add` and a `set` that re-keys the secrets are the two
-            // that need a terminal, which is what `relay` is.
+        case "add", "show", "remove", "set", "auth", "mount", "unmount", "status":
+            // The user-facing half. `add`, a `set` that re-keys the secrets and `auth` are
+            // the three that need a terminal, which is what `relay` is.
             return try await LocationCommands.run(
                 command: command, arguments: arguments, relay: relay)
 

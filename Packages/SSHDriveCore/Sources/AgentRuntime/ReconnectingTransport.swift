@@ -254,6 +254,9 @@ public actor ConnectionGate {
     private var shutdownRequested = false
     private var lastFailureText: String?
     private var lastClassification: SSHExitClassification?
+    /// The stored-answer accounts the last failed attempt's prompts found nothing under
+    /// (`SSHProcessError.unstoredSecrets`). Empty once a connection is up.
+    private var lastUnstoredSecrets: [String] = []
     /// Counters for `debug breaker`.
     public private(set) var attempts = 0
     public private(set) var failFastCalls = 0
@@ -527,6 +530,7 @@ public actor ConnectionGate {
         consecutiveDeadlineMisses = 0
         lastFailureText = nil
         lastClassification = nil
+        lastUnstoredSecrets = []
         if wasDown { reconnects += 1 }
         Log.ssh.notice("\(self.location.id, privacy: .public): connected")
         let report = Connected(
@@ -616,6 +620,7 @@ public actor ConnectionGate {
         let classification = (error as? SSHProcessError)?.classification ?? .transient
         lastClassification = classification
         lastFailureText = error.localizedDescription
+        lastUnstoredSecrets = (error as? SSHProcessError)?.unstoredSecrets ?? []
         breaker.attemptFailed(classification, now: now)
         rearm.noteStop(classification)
         scheduleRetry()
@@ -870,9 +875,10 @@ public actor ConnectionGate {
         await connectInBackground(trigger: "a present-user request")
     }
 
-    /// Clears a refusal and attempts once: `sshdrive debug breaker <name> --connect`. A
-    /// gate built anew, by `sshdrive agent restart` or by a `set` that drops the runtime,
-    /// starts with no stop at all.
+    /// Clears a refusal and attempts once: `sshdrive auth <name>` once it has stored what
+    /// the prompts asked for, and `sshdrive debug breaker <name> --connect`. A gate built
+    /// anew, by `sshdrive agent restart` or by a `set` that drops the runtime, starts with
+    /// no stop at all.
     public func clearStopAndConnect() async {
         breaker.clearStop()
         rearm.clear()
@@ -983,6 +989,8 @@ public actor ConnectionGate {
         }
         if let lastFailureText { report["lastFailure"] = lastFailureText }
         if let lastClassification { report["lastClassification"] = lastClassification.rawValue }
+        if !lastUnstoredSecrets.isEmpty { report["unstoredSecrets"] = lastUnstoredSecrets }
+        if let advice = lastFailureSentence(), advice != lastFailureText { report["advice"] = advice }
         if includeCounters {
             report["attempts"] = attempts
             report["reconnects"] = reconnects
@@ -999,6 +1007,41 @@ public actor ConnectionGate {
     public func stateSentence() -> String {
         if connection != nil { return "connected" }
         return breaker.description(now: now)
+    }
+
+    /// What the last failed attempt comes to, for `status`'s last-error line: the secret
+    /// that was not stored and the command that stores it when an authentication refusal
+    /// followed a prompt answered empty (`UnstoredSecretAdvice`), and `ssh`'s own words
+    /// otherwise. Nil while connected and before any attempt has failed.
+    public func lastFailureSentence() -> String? {
+        guard connection == nil, let lastClassification else { return nil }
+        if let advice = UnstoredSecretAdvice.sentence(
+            classification: lastClassification, unstoredSecrets: lastUnstoredSecrets,
+            locationName: location.displayName)
+        {
+            return advice
+        }
+        return lastFailureText
+    }
+
+    /// `sshdrive auth` stored `accounts` for another location. When this location is
+    /// stopped by a refusal one of them can answer, the stop is cleared and it attempts
+    /// at once, as `auth` does for its own location: its last attempt asked for one and
+    /// found nothing stored, or one is among `recorded`, the items this location itself
+    /// uses, whose stored value may be what the server refused. Answers whether it
+    /// attempted, and which of `accounts` its last attempt found missing.
+    public func retryAfterStoring(_ accounts: Set<String>, recorded: Set<String>) async
+        -> (retried: Bool, missing: [String])
+    {
+        guard connection == nil, breaker.isStopped,
+            lastClassification == .authenticationFailed || lastClassification == .passwordRefused
+        else { return (false, []) }
+        let missing = lastUnstoredSecrets.filter { accounts.contains($0) }
+        guard !missing.isEmpty || !accounts.isDisjoint(with: recorded) else { return (false, []) }
+        Log.ssh.notice(
+            "\(self.location.id, privacy: .public): \(accounts.sorted().joined(separator: ", "), privacy: .public) stored for another location; reconnecting")
+        await clearStopAndConnect()
+        return (true, missing)
     }
 
     public var isConnected: Bool { connection != nil }

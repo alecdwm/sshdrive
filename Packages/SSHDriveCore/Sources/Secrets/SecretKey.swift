@@ -79,6 +79,17 @@ public enum SecretKey: Hashable, Sendable, CustomStringConvertible {
         }
     }
 
+    /// What the item answers, for a sentence about one that is missing ("the password
+    /// for alec@nas", "the passphrase for ~/.ssh/id_nas").
+    public var subject: String {
+        switch self {
+        case .password(let destination):
+            return "the password for \(destination.user)@\(destination.hostname)"
+        case .passphrase(let path):
+            return "the passphrase for \(SecretKey.abbreviate(path))"
+        }
+    }
+
     /// `$HOME`-relative spelling for display only; the key itself always carries the
     /// absolute path `ssh` printed.
     static func abbreviate(_ path: String) -> String {

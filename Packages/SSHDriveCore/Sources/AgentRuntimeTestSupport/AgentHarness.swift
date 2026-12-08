@@ -158,8 +158,8 @@ public final class AgentHarness: @unchecked Sendable {
         return (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
     }
 
-    /// The same call with a terminal attached: `add` and a re-keying `set` are the two
-    /// commands that relay a prompt to the CLI (docs/design/secrets.md), and
+    /// The same call with a terminal attached: `add`, a re-keying `set` and `auth` are the
+    /// three commands that relay a prompt to the CLI (docs/design/secrets.md), and
     /// `TerminalRelaying` is the seam they reach it through.
     public func control(
         _ command: String, _ arguments: [String: String], relay: any TerminalRelaying

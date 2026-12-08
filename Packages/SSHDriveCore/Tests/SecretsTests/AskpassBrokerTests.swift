@@ -1,3 +1,4 @@
+import Logging
 import XCTest
 
 @testable import Secrets
@@ -204,6 +205,116 @@ final class AskpassBrokerTests: XCTestCase {
         XCTAssertEqual(unanswered.prompt("(alec@nas.example) Password: "), .empty)
         XCTAssertTrue(empty.servedPasswordPrompt(token: unanswered.token))
         XCTAssertEqual(unanswered.info?.passwordPrompts, 1)
+    }
+
+    /// What `status` names when the key is then refused (docs/design/secrets.md): each
+    /// account a master's prompts found nothing stored under, once, in the order asked,
+    /// still readable after the token is retired. Each such prompt is logged with its
+    /// kind and its key or account, and never with an answer.
+    func testAMastersPromptThatFindsNothingStoredIsRecordedAndLogged() {
+        let (broker, _) = makeBroker(secrets: [SecretKey.password(nas).account: "hunter2"])
+        let harness = AskpassHarness(
+            broker: broker, locationID: "talisapp", resolution: SSHResolution(destination: nas))
+        let capture = LogCapture()
+        capture.install()
+        defer { capture.uninstall() }
+
+        XCTAssertEqual(
+            harness.prompt("Enter passphrase for key '/Users/alec/.ssh/id_lab': "), .empty)
+        XCTAssertEqual(harness.prompt("alec@nas.example's password: "), .answer("hunter2"))
+        XCTAssertEqual(
+            harness.prompt("Enter passphrase for key '/Users/alec/.ssh/id_old': "), .empty)
+        XCTAssertEqual(
+            harness.prompt("Enter passphrase for key '/Users/alec/.ssh/id_lab': "), .empty)
+        broker.retire(token: harness.token)
+
+        XCTAssertEqual(
+            broker.unstoredSecrets(token: harness.token),
+            ["passphrase:/Users/alec/.ssh/id_lab", "passphrase:/Users/alec/.ssh/id_old"])
+        #if !canImport(os)
+            // On Darwin `Log.ssh` is os.Logger and a LogCapture never sees it.
+            let notices = capture.messages(category: Log.Category.ssh, level: .notice)
+                .filter { $0.contains("found nothing stored") }
+            XCTAssertEqual(notices, [
+                "talisapp: a passphrase prompt for /Users/alec/.ssh/id_lab found nothing stored; answered empty",
+                "talisapp: a passphrase prompt for /Users/alec/.ssh/id_old found nothing stored; answered empty",
+                "talisapp: a passphrase prompt for /Users/alec/.ssh/id_lab found nothing stored; answered empty",
+            ])
+            XCTAssertFalse(capture.messages().contains { $0.contains("hunter2") })
+        #endif
+    }
+
+    func testAPasswordPromptThatFindsNothingStoredNamesTheAccount() {
+        let (broker, _) = makeBroker()
+        let harness = AskpassHarness(
+            broker: broker, locationID: "nas", resolution: SSHResolution(destination: nas))
+        let capture = LogCapture()
+        capture.install()
+        defer { capture.uninstall() }
+        XCTAssertEqual(harness.prompt("(alec@nas.example) Password: "), .empty)
+        XCTAssertEqual(broker.unstoredSecrets(token: harness.token), [SecretKey.password(nas).account])
+        #if !canImport(os)
+            XCTAssertEqual(
+                capture.messages(category: Log.Category.ssh, level: .notice)
+                    .filter { $0.contains("found nothing stored") },
+                ["nas: a keyboard-interactive password prompt for alec@nas.example:2222 found nothing stored; answered empty"])
+        #endif
+    }
+
+    /// A lookup the keychain refused says nothing about whether the item exists, so the
+    /// prompt is answered empty and is not one `status` blames on a missing secret.
+    func testALookupTheKeychainRefusedIsNotCountedAsNothingStored() {
+        let broker = AskpassBroker(
+            store: RefusingStore(), resolver: StaticSSHResolver(fallback: nil),
+            ancestry: StaticProcessAncestry([:]), now: { Date() })
+        let harness = AskpassHarness(broker: broker, resolution: SSHResolution(destination: nas))
+        XCTAssertEqual(
+            harness.prompt("Enter passphrase for key '/Users/alec/.ssh/id_lab': "), .empty)
+        XCTAssertEqual(harness.misses.count, 1)
+        XCTAssertTrue(broker.unstoredSecrets(token: harness.token).isEmpty)
+    }
+
+    /// The collect connection's prompts go to the terminal, so an empty answer there is
+    /// the user's and nothing is counted.
+    func testACollectConnectionCountsNothingAsNothingStored() {
+        let (broker, _) = makeBroker()
+        broker.collectResponder = { _ in "" }
+        let harness = AskpassHarness(
+            broker: broker, purpose: .collect, resolution: SSHResolution(destination: nas))
+        XCTAssertEqual(harness.prompt("Enter passphrase for key '/k': "), .empty)
+        XCTAssertTrue(broker.unstoredSecrets(token: harness.token).isEmpty)
+    }
+
+    /// Two locations that use one key share its item: nothing in the lookup is
+    /// per-location, so a passphrase one location's collect connection stored answers
+    /// the other location's master as well (docs/design/secrets.md).
+    func testAPassphraseStoredForOneLocationAnswersEveryLocationThatUsesTheKey() throws {
+        let (broker, store) = makeBroker()
+        broker.collectResponder = { _ in "open sesame" }
+        let collect = AskpassHarness(
+            broker: broker, locationID: "talisapp", purpose: .collect,
+            resolution: SSHResolution(destination: nas))
+        XCTAssertEqual(
+            collect.prompt("Enter passphrase for key '/Users/alec/.ssh/id_lab': "),
+            .answer("open sesame"))
+        XCTAssertEqual(try broker.commit(token: collect.token), [.passphrase(path: "/Users/alec/.ssh/id_lab")])
+        XCTAssertEqual(try store.accounts(), ["passphrase:/Users/alec/.ssh/id_lab"])
+
+        let lab = SSHDestination(user: "root", hostname: "labcfg.example", port: 22)
+        let other = AskpassHarness(
+            broker: broker, locationID: "labcfg", resolution: SSHResolution(destination: lab))
+        XCTAssertEqual(
+            other.prompt("Enter passphrase for key '/Users/alec/.ssh/id_lab': "),
+            .answer("open sesame"))
+        XCTAssertTrue(broker.unstoredSecrets(token: other.token).isEmpty)
+    }
+
+    private final class RefusingStore: SecretsStore, @unchecked Sendable {
+        struct Refused: Error {}
+        func secret(forKey key: String) throws -> String? { throw Refused() }
+        func setSecret(_ value: String, forKey key: String) throws { throw Refused() }
+        func removeSecret(forKey key: String) throws { throw Refused() }
+        func accounts() throws -> [String] { throw Refused() }
     }
 
     func testTheHostKeyQuestionIsRefusedOutsideAdd() {

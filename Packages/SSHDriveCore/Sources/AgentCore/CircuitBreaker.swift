@@ -87,9 +87,9 @@ public struct CircuitBreaker: Sendable {
             case let .stopped(classification):
                 switch classification {
                 case .authenticationFailed:
-                    return "authentication failed; retried every few minutes, or at once with `sshdrive debug breaker <name> --connect`"
+                    return "authentication failed; retried every few minutes, or at once with `sshdrive auth <name>` or `sshdrive debug breaker <name> --connect`"
                 case .passwordRefused:
-                    return "the server refused the password; not retried until `sshdrive debug breaker <name> --connect`, a `set` or `sshdrive agent restart`"
+                    return "the server refused the password; not retried until `sshdrive auth <name>`, `sshdrive debug breaker <name> --connect`, a `set` or `sshdrive agent restart`"
                 case .hostKeyFailed:
                     return "the server's host key did not match `known_hosts`; retried every few minutes against `known_hosts`"
                 case .authenticationDeadline:
@@ -335,7 +335,7 @@ public struct CircuitBreaker: Sendable {
     }
 
     /// The only thing that clears a refusal on a live gate (docs/design/ssh.md), called by
-    /// `sshdrive debug breaker <name> --connect`.
+    /// `sshdrive auth <name>` and `sshdrive debug breaker <name> --connect`.
     public mutating func clearStop() {
         if case .stopped = state { state = .idle }
         consecutiveFailures = 0

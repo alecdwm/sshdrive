@@ -73,7 +73,7 @@ public struct SSHTarget: Sendable, Equatable {
 /// Assembles every `ssh` command line the agent runs (docs/design/ssh.md).
 ///
 /// Nothing here spawns anything: it is pure so the option set can be asserted in a unit
-/// test, which is the only way to keep a twenty-option override list honest.
+/// test, which is the only way to keep a twenty-one-option override list honest.
 public enum SSHCommandBuilder {
 
     /// The keywords the agent forces on the master and on every `ProxyJump` hop,
@@ -96,7 +96,8 @@ public enum SSHCommandBuilder {
 
         public static var all: [String] {
             connectionSharing + timeouts + hostKeys + sessionShape
-                + ["NumberOfPasswordPrompts", "LogLevel", "IdentityAgent", "ProxyJump", "ProxyCommand"]
+                + ["NumberOfPasswordPrompts", "UseKeychain", "LogLevel", "IdentityAgent",
+                   "ProxyJump", "ProxyCommand"]
         }
     }
 
@@ -114,6 +115,16 @@ public enum SSHCommandBuilder {
     /// read it: a mux client speaks to the master's socket rather than to the server
     /// (docs/design/ssh.md, docs/design/cli.md). The debug lines are stripped again
     /// before anything looks at that connection's stderr.
+    ///
+    /// `UseKeychain=no` keeps Apple's `ssh` from reading a key's passphrase out of the
+    /// login keychain, or offering to store one there. With `UseKeychain yes` in the
+    /// user's config that read answers while the screen is unlocked and not while it is
+    /// locked (MQ-083), so the askpass is asked for a passphrase the collect connection
+    /// never saw and so never stored, and the key fails. With it off, every passphrase
+    /// reaches the askpass, at `add` and on every reconnect, and the agent's own keychain
+    /// item answers it locked or not (docs/design/secrets.md). The keyword is Apple's and
+    /// any other OpenSSH rejects it; the agent runs only `/usr/bin/ssh`. Mux clients read
+    /// no config and never authenticate, so they do not carry it.
     static func commonOptions(
         hostKeyChecking: String = "yes", logLevel: String = "ERROR"
     ) -> [(String, String)] {
@@ -124,6 +135,7 @@ public enum SSHCommandBuilder {
             ("ServerAliveInterval", "15"),
             ("ServerAliveCountMax", "2"),
             ("NumberOfPasswordPrompts", "1"),
+            ("UseKeychain", "no"),
             ("LogLevel", logLevel),
             ("RemoteCommand", "none"),
             ("RequestTTY", "no"),

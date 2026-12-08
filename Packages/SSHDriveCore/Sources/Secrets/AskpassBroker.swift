@@ -99,6 +99,8 @@ public final class AskpassBroker: @unchecked Sendable {
         var touchRequiredKeys: [String] = []
         /// Password and keyboard-interactive prompts this spawn raised, answered or not.
         var passwordPrompts = 0
+        /// Accounts a master's prompts found nothing stored under, in the order asked.
+        var unstored: [String] = []
 
         init(
             token: String, locationID: String, purpose: AskpassPurpose,
@@ -247,6 +249,14 @@ public final class AskpassBroker: @unchecked Sendable {
         return sessions[token]?.misses ?? []
     }
 
+    /// The accounts this master token's prompts found nothing stored under, each answered
+    /// empty. A lookup the keychain refused is not one of them: the item may well exist.
+    /// A collect token has none, since its prompts go to the terminal.
+    public func unstoredSecrets(token: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return sessions[token]?.unstored ?? []
+    }
+
     /// Every answer this connection actually used, in the order it used them.
     public func usedAnswers(token: String) -> [(key: SecretKey, value: String)] {
         lock.lock(); defer { lock.unlock() }
@@ -255,7 +265,7 @@ public final class AskpassBroker: @unchecked Sendable {
 
     /// When the connection succeeds, every answer that was actually used is written to
     /// the keychain; a wrong password is never stored (docs/design/secrets.md). Called by
-    /// `add` and `set` only after the verification connection has authenticated.
+    /// `add`, `set` and `auth` only after the verification connection has authenticated.
     @discardableResult
     public func commit(token: String) throws -> [SecretKey] {
         let answers = usedAnswers(token: token)
@@ -430,6 +440,7 @@ public final class AskpassBroker: @unchecked Sendable {
         let purpose = session.purpose
         lock.unlock()
 
+        var lookupFailed = false
         if !masked {
             do {
                 if let value = try store.secret(for: key), !value.isEmpty {
@@ -439,6 +450,7 @@ public final class AskpassBroker: @unchecked Sendable {
                     return .answer(value)
                 }
             } catch {
+                lookupFailed = true
                 Log.ssh.error("the keychain refused a lookup: \(String(describing: error), privacy: .public)")
             }
         }
@@ -465,8 +477,38 @@ public final class AskpassBroker: @unchecked Sendable {
 
         // No stored item and nobody to ask: answer empty. ssh gives up on that identity
         // after its single attempt and moves on; if nothing else works the "Permission
-        // denied" that follows is classified on exit like any other.
+        // denied" that follows is classified on exit like any other. Nothing in `ssh`'s
+        // own words says a prompt went unanswered, so it is said here, and the master
+        // carries the account out with its exit for `status`.
+        if purpose == .master, !masked, !lookupFailed {
+            lock.lock()
+            if !session.unstored.contains(key.account) { session.unstored.append(key.account) }
+            let locationID = session.locationID
+            lock.unlock()
+            Log.ssh.notice(
+                "\(locationID, privacy: .public): \(Self.kind(of: prompt), privacy: .public) for \(Self.target(of: key), privacy: .public) found nothing stored; answered empty"
+            )
+        }
         return .empty
+    }
+
+    /// The prompt's kind, as the notice names it.
+    static func kind(of prompt: AskpassPrompt) -> String {
+        switch prompt {
+        case .passphrase: return "a passphrase prompt"
+        case .password: return "a password prompt"
+        case .keyboardInteractivePassword: return "a keyboard-interactive password prompt"
+        default: return "a prompt"
+        }
+    }
+
+    /// What the prompt asked about, as the notice names it: the key file, or the
+    /// `user@hostname:port` the password is for.
+    static func target(of key: SecretKey) -> String {
+        switch key {
+        case .password(let destination): return destination.description
+        case .passphrase(let path): return path
+        }
     }
 
     // MARK: helpers

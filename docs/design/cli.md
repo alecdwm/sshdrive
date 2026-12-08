@@ -41,6 +41,7 @@ sshdrive <command> [args] [-v|--verbose]
 | `remove <name>` / `remove --all` | Remove the domain, config and the keychain items only it names |
 | `mount <name>` / `unmount <name>` | Add or remove the File Provider domain without forgetting the location |
 | `set <name> <key> <value>` | Change one setting |
+| `auth <name>` | Ask for the password or passphrase a location needs, store it and reconnect |
 | `status [<name>]` | Per-location state and the capability report |
 | `evict <name> [path]` | Drop cached content |
 | `accept-deletions <name> [path]` | Apply deletions the mass-deletion guard is holding |
@@ -120,7 +121,7 @@ sshdrive remove --all
   kept in a folder the system chooses.
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
 
-Replacing a stored password or passphrase is `remove`, then `add`.
+Replacing a stored password or passphrase is [`auth`](#auth).
 
 ### `set`
 
@@ -143,6 +144,29 @@ Every change restarts the location's connection, which also clears a stopped bre
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
 
+### `auth`
+
+```
+sshdrive auth <name> [-v]
+```
+
+Runs the collect connection `add` makes, for a location that exists
+([secrets](secrets.md#sshdrive-auth)): the host-key question and any password or passphrase prompt
+are relayed to the terminal, a stored answer the server refuses is asked for again, and what the
+connection used is stored once it authenticates. If it does not authenticate nothing is stored, and
+the command fails with `ssh`'s words.
+
+- The domain and the cache are left alone.
+- The location records the stored items in its `secrets` and the pass that authenticated in
+  `agentDependent`, and connects at once, clearing a stopped breaker.
+- Any other location stopped by a refusal that the stored items answer connects at once too.
+- Prints nothing on success. `-v` prints what was stored, a change of `agentDependent`, and the
+  locations that are reconnecting.
+
+It is the fix `status` names when a prompt found nothing stored ("the passphrase for ~/.ssh/id_lab
+is not stored; run `sshdrive auth talisapp`"), and the one for a refused password, which nothing
+retries on its own ([offline](offline.md) rule 6).
+
 ### `mount`, `unmount`
 
 `mount <name>` / `unmount <name>` add or remove the File Provider domain without forgetting the
@@ -155,8 +179,10 @@ sshdrive status [<name>] [--json] [--probe]
 ```
 
 Per-location state, the last connection error, held deletions, hidden names and the
-[capability report](#capability-report). `--probe` re-runs the server probe instead of using the
-cached result. Upload and sync errors are not listed. How it is built is under
+[capability report](#capability-report). After a refusal that followed a prompt with nothing
+stored, the last error names the item and the `sshdrive auth` that stores it
+([secrets](secrets.md#prompts-with-no-stored-answer)). `--probe` re-runs the server probe instead
+of using the cached result. Upload and sync errors are not listed. How it is built is under
 [How `status` is built](#how-status-is-built).
 
 ### `evict`, `accept-deletions`

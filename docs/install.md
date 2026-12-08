@@ -144,6 +144,7 @@ sshdrive evict nas --all          # drop the cache now
 sshdrive set nas cache-ttl 12h    # 15m | 1h | 12h | 1d | 1w | 1mo | never
 sshdrive set nas nickname media   # rename the Finder entry in place, cache and uploads kept
 sshdrive set nas helper off       # on | off: the change-detection helper on the server
+sshdrive auth nas                 # store the password or passphrase the server asks for
 sshdrive logs -f nas              # our log and the system's, live
 sshdrive doctor                   # check the install and say what to fix
 ```

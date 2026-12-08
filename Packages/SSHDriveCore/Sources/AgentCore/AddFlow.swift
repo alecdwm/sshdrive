@@ -14,9 +14,11 @@ import SSHProcess
 ///
 /// The order the section fixes:
 ///
-/// 1. **First pass, `IdentityAgent=none`.** `ssh` can use only key files, passphrases
-///    Apple's `UseKeychain` finds, and passwords, so every passphrase it needs is seen and
-///    stored. A location that passes here runs `IdentityAgent=none` for good.
+/// 1. **First pass, `IdentityAgent=none`.** `ssh` can use only key files and passwords,
+///    and with `UseKeychain=no` every passphrase a key file needs reaches the askpass
+///    rather than Apple's login keychain, so it is seen and stored. A location that passes
+///    here runs `IdentityAgent=none` for good. `sshdrive auth` runs the same flow for a
+///    location that exists, to store what its prompts ask for now.
 /// 2. **A stale stored secret is masked and the pass repeated.** A second location on a
 ///    host whose password has since changed finds the shared
 ///    `password:<user>@<hostname>:<port>` item, `ssh` spends its single prompt on it and is

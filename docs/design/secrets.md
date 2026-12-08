@@ -116,15 +116,34 @@ is stopped:
   classified on exit like any other.
 
 A password prompt with no stored item is answered the same way. `ssh` gets one password attempt and
-sends the empty answer, so the exit that follows is a refused password with the prompt text in
-`status`: the location stops and nothing retries it until the user acts ([offline
-behaviour](offline.md) rule 6), which is the right outcome for a server that has started asking for
-a credential the location does not have.
+sends the empty answer, so the exit that follows is a refused password: the location stops and
+nothing retries it until the user acts ([offline behaviour](offline.md) rule 6), which is the right
+outcome for a server that has started asking for a credential the location does not have.
+
+`ssh` says `Permission denied (publickey)` or `Permission denied (publickey,password)` after either,
+which reads as a server refusing a credential it was offered, when the server never saw this one.
+For a location's master (never the collect connection, whose prompts go to the terminal) the broker
+records each item a prompt found nothing stored under, and logs a notice with the location's
+identifier, the kind of prompt and the key file or `user@hostname:port`, never an answer:
+
+```
+8C6DC2B4-9EF5-451A-8012-58DC9CCDDED3: a passphrase prompt for /Users/alec/.ssh/id_lab found nothing stored; answered empty
+```
+
+A lookup the keychain refused is not recorded, since the item may exist. The master carries the
+recorded items out with its exit, and when that exit is `authenticationFailed` or `passwordRefused`,
+the last-error line of `status` and `show` names them and the command that stores them in place of
+`ssh`'s words:
+
+```
+the passphrase for ~/.ssh/id_lab is not stored; run `sshdrive auth talisapp`
+```
 
 ## Collecting secrets at `add`
 
-Collection happens in `sshdrive add`, and again when `sshdrive set` changes the host, user, port or
-identity. The CLI does not run `ssh`.
+Collection happens in `sshdrive add`, again when `sshdrive set` changes the host, user, port or
+identity, and in `sshdrive auth` for a location that exists ([below](#sshdrive-auth)). The CLI does
+not run `ssh`.
 
 1. The CLI asks the agent to make the verification connection (the **collect connection**).
 2. The agent runs the exact command it will use later, in its own environment
@@ -156,7 +175,7 @@ connection runs at most twice.
 
 | Pass | Runs with | Can use |
 |---|---|---|
-| 1 | `-o IdentityAgent=none` | key files, passphrases Apple's `UseKeychain` finds in the login keychain, and passwords; every passphrase needed is seen and stored |
+| 1 | `-o IdentityAgent=none` | key files and passwords; every passphrase needed is seen and stored |
 | 2, only if pass 1 fails to authenticate | the key-agent socket | agent-only keys too (1Password, Secretive, a FIDO key loaded into `ssh-agent`) |
 
 - When pass 1 falls through to a password prompt, the CLI says so: "your key files did not
@@ -177,6 +196,16 @@ connection runs at most twice.
 
 The collect connection of `set host|user|port|identity` repeats the same two passes.
 
+Pass 1 sees every passphrase because every `ssh` the agent authenticates with runs
+`-o UseKeychain=no` ([SSH process management](ssh.md)). With `UseKeychain yes` in the user's config,
+Apple's `ssh` takes a key's passphrase from the login keychain instead of asking for it, so the
+collect connection never sees it and stores nothing. That read answers while the screen is unlocked
+and not while it is locked (MQ-083), and then `ssh` asks the askpass for a passphrase nobody
+stored and the key is refused: every reconnect behind a locked screen fails, and every one in front
+of it succeeds. With the option off, the passphrase reaches the askpass at `add` and on every
+reconnect, and the agent's own item, readable after the first unlock since boot, answers it whether
+the screen is locked or not.
+
 ### A stale stored answer
 
 A second location on a host whose password has since changed finds the shared
@@ -187,8 +216,25 @@ with no retry of any kind, because every retry would be one more failed login on
 stored items for that host masked, so every prompt reaches the terminal, and on success replaces
 the item for every location that names it.
 
-Replacing a stored secret on purpose is `sshdrive remove` then `sshdrive add`: `remove` deletes
-each item no other location names, and the new `add` collects it again.
+Replacing a stored secret on purpose is `sshdrive auth <name>`, which does the same for a location
+that exists.
+
+### `sshdrive auth`
+
+`sshdrive auth <name>` is the collect connection `add` makes, for a location that already exists:
+the same two passes, the same masking of a stored answer the server refuses, the prompts relayed to
+the terminal, and nothing stored unless the connection authenticates. It is what the user runs when
+`status` names an item that is not stored, after a refused password (which nothing else retries,
+[offline behaviour](offline.md) rule 6), and after a password change on the server.
+
+On success it records the stored items in the location's `secrets` and the pass that authenticated
+in `agentDependent`, and leaves the domain alone: nothing in Finder is re-created and no cached file
+is dropped. A location whose connection is not up clears its stop and connects at once; one whose
+`agentDependent` changed starts its connection again from the saved location, because the master's
+`IdentityAgent` follows it. Every other location stopped by a refusal that the stored items answer -
+its last attempt found one of them missing, or it names one in its own `secrets` - clears its stop
+and connects too, and records an item it found missing, so `remove` of either location never deletes
+an item the other uses. Two locations behind one key, or on one account, are fixed by one `auth`.
 
 ### The terminal's environment versus the agent's
 

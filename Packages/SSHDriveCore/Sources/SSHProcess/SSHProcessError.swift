@@ -6,8 +6,11 @@ public enum SSHProcessError: Error, LocalizedError {
     case timedOut(command: String, stdout: Data, stderr: Data)
     /// `ssh -G` refused the config: usually a keyword only a newer Homebrew OpenSSH has.
     case configurationRejected(String)
-    /// The master could not be established, or died. Carries what the agent does next.
-    case connectionFailed(classification: SSHExitClassification, stderr: String)
+    /// The master could not be established, or died. Carries what the agent does next,
+    /// and the stored-answer accounts its prompts found nothing under
+    /// (`AskpassTokenProviding.unstoredSecrets`), which `ssh`'s own words never name.
+    case connectionFailed(
+        classification: SSHExitClassification, stderr: String, unstoredSecrets: [String] = [])
     /// A channel could not be opened on an established master.
     case channelFailed(classification: SSHExitClassification, stderr: String)
     /// The key agent's socket is missing or refusing; `ssh` was never run
@@ -31,7 +34,7 @@ public enum SSHProcessError: Error, LocalizedError {
             return "Timed out running \(command)."
         case let .configurationRejected(message):
             return "/usr/bin/ssh rejected the configuration: \(message)"
-        case let .connectionFailed(classification, stderr):
+        case let .connectionFailed(classification, stderr, _):
             return "ssh failed (\(classification.rawValue)): \(stderr)"
         case let .channelFailed(classification, stderr):
             return "the ssh channel failed (\(classification.rawValue)): \(stderr)"
@@ -49,7 +52,7 @@ public enum SSHProcessError: Error, LocalizedError {
     /// What the agent does about it, where that is defined (docs/design/ssh.md).
     public var classification: SSHExitClassification? {
         switch self {
-        case let .connectionFailed(classification, _), let .channelFailed(classification, _):
+        case let .connectionFailed(classification, _, _), let .channelFailed(classification, _):
             return classification
         case .keyAgentUnavailable:
             return .keyAgentNotReady
@@ -58,5 +61,11 @@ public enum SSHProcessError: Error, LocalizedError {
         default:
             return nil
         }
+    }
+
+    /// The accounts a failed master's prompts found nothing stored under, oldest first.
+    public var unstoredSecrets: [String] {
+        if case let .connectionFailed(_, _, unstored) = self { return unstored }
+        return []
     }
 }

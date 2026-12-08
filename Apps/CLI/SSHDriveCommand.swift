@@ -24,7 +24,7 @@ struct SSHDrive: ParsableCommand {
             """,
         version: SSHDriveVersion.string,
         subcommands: [
-            Add.self, ListCommand.self, Show.self, Status.self, SetCommand.self,
+            Add.self, ListCommand.self, Show.self, Status.self, SetCommand.self, Auth.self,
             Mount.self, Unmount.self, Remove.self, AcceptDeletions.self,
             Evict.self, Pin.self, Unpin.self, Pins.self,
             Logs.self, Doctor.self, Agent.self, Debug.self,

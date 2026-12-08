@@ -452,7 +452,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 146 ids in the fifteen families A to Q, and 131 of them are named in `Tests/`. The
+There are 150 ids in the fifteen families A to Q, and 135 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -710,6 +710,10 @@ is a stub of ours:
 | Q7 | A bad remote path rolls back |
 | Q8 | The askpass token lifecycle and prompt classification |
 | Q9 | The two-step collect connection |
+| Q10 | `auth` stores what a prompt found missing, and reconnects in place |
+| Q11 | `auth` replaces a refused password for every location that uses it |
+| Q12 | `auth` updates `agentDependent`, and leaves the domain alone |
+| Q13 | `auth` for one location reconnects every location that found the same item missing |
 
 ## What stays a manual check
 
@@ -722,7 +726,7 @@ of them.
 | Code signing, Gatekeeper, AMFI, notarization | that a provisioning profile must name the certificate the bundle is signed with; that an ad-hoc signature carrying `keychain-access-groups` is killed at exec; that `com.apple.application-identifier` on the agent makes launchd refuse it; that a stapled but unsigned DMG is rejected on the download path; that `notarytool store-credentials` cannot be run over ssh |
 | LaunchServices, PlugInKit, `SMAppService`, launchd | the model reproduces the state machine, because that is what our code reasons about. Whether LaunchServices really declines to register a quarantined bundle's plugins, and whether a fresh user really needs no visit to System Settings, are measurements |
 | TCC | that an agent's `stat` of its own domain's mount is allowed as `kTCCServiceFileProviderDomain` and draws no prompt |
-| The real keychain and key agents | the data-protection keychain under an access group, 1Password and Secretive behind `IdentityAgent`, Apple's `UseKeychain`, a FIDO key's user-presence notice and PIN prompt, and the 60 s deadline firing against a touch |
+| The real keychain and key agents | the data-protection keychain under an access group, 1Password and Secretive behind `IdentityAgent`, that `UseKeychain=no` sends a passphrase the login keychain holds to the askpass with the screen locked or not, a FIDO key's user-presence notice and PIN prompt, and the 60 s deadline firing against a touch |
 | Local Network privacy | the prompt itself |
 | Timing, throughput and scale | the model reproduces the shape - that the rotation bounds a cycle, that `-cmin` costs a `stat` per entry - never the milliseconds |
 | The system's own schedulers | that the background-download scheduler takes 8-90 s to start an eager fetch on an idle headless Mac, and that a headless Mac throttles the working-set fetch at all. The model runs them instantly; a latency claim needs a Mac somebody is using |

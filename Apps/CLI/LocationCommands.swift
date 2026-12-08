@@ -359,6 +359,48 @@ struct SetCommand: ParsableCommand {
     }
 }
 
+// MARK: auth
+
+struct Auth: ParsableCommand {
+    static let configuration = CommandConfiguration(
+        abstract: "Store the password or passphrase a location's server asks for, and reconnect.",
+        discussion: """
+            Connects once with the command the agent uses, as add does: any password or
+            passphrase prompt appears here, and what the connection used is stored in the
+            keychain. A stored password the server refuses is asked for again. The Finder
+            location and its cache are left alone. The location reconnects at once, and so
+            does any other location that was refused for want of the same stored item.
+            """)
+
+    @Argument var name: String
+    @OptionGroup var global: GlobalOptions
+
+    func run() throws {
+        var arguments = ["name": name]
+        if global.verbose { arguments["verbose"] = "true" }
+        let report = AgentClient.object(
+            try AgentClient.send(
+                command: "auth", arguments: arguments,
+                timeout: AgentClient.interactiveTimeoutSeconds))
+        let shown = report["name"] as? String ?? name
+        let stored = report["stored"] as? [String] ?? []
+        global.detail(
+            stored.isEmpty
+                ? "\(shown): authenticated; nothing needed storing"
+                : "\(shown): \(stored.joined(separator: ", "))")
+        if report["agentDependentChanged"] as? Bool == true {
+            global.detail(
+                report["agentDependent"] as? Bool == true
+                    ? "\(shown): authenticates through the key agent only"
+                    : "\(shown): no longer needs the key agent")
+        }
+        if report["reconnecting"] as? Bool == true { global.detail("\(shown): reconnecting") }
+        for other in report["alsoReconnecting"] as? [String] ?? [] {
+            global.detail("\(other): reconnecting, with the same stored item")
+        }
+    }
+}
+
 // MARK: mount / unmount
 
 struct Mount: ParsableCommand {

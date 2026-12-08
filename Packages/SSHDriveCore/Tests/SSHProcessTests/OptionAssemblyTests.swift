@@ -2,7 +2,7 @@ import XCTest
 @testable import SSHProcess
 
 /// The ssh command lines (docs/design/ssh.md), option by option. The override set is
-/// twenty keywords long and every one of them is there for a named failure, so it is
+/// twenty-one keywords long and every one of them is there for a named failure, so it is
 /// asserted rather than eyeballed.
 final class OptionAssemblyTests: XCTestCase {
 
@@ -23,6 +23,7 @@ final class OptionAssemblyTests: XCTestCase {
             "ServerAliveInterval": "15",
             "ServerAliveCountMax": "2",
             "NumberOfPasswordPrompts": "1",
+            "UseKeychain": "no",
             "LogLevel": "ERROR",
             "RemoteCommand": "none",
             "RequestTTY": "no",
@@ -41,6 +42,35 @@ final class OptionAssemblyTests: XCTestCase {
         XCTAssertEqual(invocation.arguments.last, "nas")
         XCTAssertEqual(invocation.argv0, "/usr/bin/ssh")
         XCTAssertEqual(invocation.executable, "/usr/bin/ssh")
+    }
+
+    /// Apple's `UseKeychain` answers a key's passphrase from the login keychain, which
+    /// finds nothing while the screen is locked, so a passphrase it answers at `add` is
+    /// one the askpass never sees and the agent never stores. Every `ssh` that
+    /// authenticates runs without it: the runtime master, the collect connection's master
+    /// and every hop of the chain the agent builds. A mux client never authenticates
+    /// and reads no config, and carries nothing (docs/design/ssh.md).
+    func testEveryAuthenticatingSSHRunsWithoutApplesKeychain() {
+        let target = SSHTarget(host: "inner", identityFile: "~/.ssh/id_lab")
+        let runtime = SSHCommandBuilder.master(target: target, controlPath: socket)
+        let collect = SSHCommandBuilder.master(
+            target: target, controlPath: socket, hostKeyChecking: "ask", logLevel: "DEBUG1")
+        XCTAssertEqual(runtime.option("UseKeychain"), "no")
+        XCTAssertEqual(collect.option("UseKeychain"), "no")
+        for identityAgentNone in [true, false] {
+            let hop = ProxyChainBuilder.hopArguments(
+                JumpHop(host: "bastion"), identityAgentNone: identityAgentNone,
+                innerProxyCommand: nil)
+            XCTAssertTrue(hop.contains("UseKeychain=no"), "hop: \(hop)")
+        }
+        for mux in [
+            SSHCommandBuilder.sftpChannel(controlPath: socket, host: "inner"),
+            SSHCommandBuilder.execChannel(controlPath: socket, host: "inner"),
+            SSHCommandBuilder.control("check", controlPath: socket, host: "inner"),
+        ] {
+            XCTAssertNil(mux.option("UseKeychain"), "a mux client: \(mux.arguments)")
+        }
+        XCTAssertTrue(SSHProcess.alwaysOverriddenKeywords.contains("UseKeychain"))
     }
 
     func testAgentDependentLocationKeepsTheConfigsIdentityAgent() {

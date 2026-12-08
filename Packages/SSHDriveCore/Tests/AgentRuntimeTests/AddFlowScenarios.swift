@@ -425,6 +425,9 @@ extension AgentScenarios.AddFlowScenarios {
                 "Q3: the hop's own `-p` is on the hop's own argv")
             #expect(!request.promptText.contains(port ?? "?"),
                     "Q3: and nowhere in the prompt text")
+            #expect(
+                request.parentArguments.contains("UseKeychain=no"),
+                "Q3: a hop authenticates, so it reads nothing out of Apple's keychain either")
         }
     }
 
@@ -844,6 +847,9 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             masters.allSatisfy { $0.contains("StrictHostKeyChecking=ask") },
             "docs/design/secrets.md: the collect connection runs `ask` so the question can be relayed")
+        #expect(
+            masters.allSatisfy { $0.contains("UseKeychain=no") },
+            "docs/design/ssh.md: every passphrase reaches the askpass, never Apple's keychain")
 
         // K10: 300 s while a human is typing, and 60 s for the master that follows.
         let session = try #require(bed.bridge.records.first?.session)
@@ -859,6 +865,280 @@ extension AgentScenarios.AddFlowScenarios {
             configuration.authenticationDeadline == 60,
             "K10: the master `add` brings up afterwards is the unattended one, at 60 s")
         #expect(configuration.agentDependent, "and it is the location that waits for the agent")
+    }
+}
+
+// MARK: - Q10 .. Q13: `sshdrive auth`
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// Whether the replica was asked to add or remove a domain in `calls`.
+    static func touchesADomain(_ calls: some Sequence<FakeReplica.Call>) -> Bool {
+        calls.contains { call in
+            switch call {
+            case .addDomain, .removeDomain: return true
+            default: return false
+            }
+        }
+    }
+
+    /// **Q10** - a prompt the keychain had no answer for is named, and `sshdrive auth`
+    /// stores the answer and reconnects without touching the domain.
+    ///
+    /// When a master's askpass finds nothing stored it answers empty, and `ssh` says only
+    /// `Permission denied`, which reads as a server refusing something it never saw. The
+    /// broker records the account, the real master carries it out with its exit, and
+    /// `status` names the item and the command that stores it (docs/design/secrets.md).
+    /// `auth` is the collect connection `add` makes: the prompt reaches the terminal, the
+    /// answer is stored once the connection authenticates, the stop is cleared and the
+    /// location connects at once - a refused password has no schedule to wait for - and
+    /// no domain is added or removed, so nothing in Finder is re-created.
+    @Test func q10AuthStoresWhatAPromptFoundMissingAndReconnectsInPlace() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        let first = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        _ = try await bed.add("alec@nas:2201", first, nickname: "nas")
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let location = try #require(try await bed.locations.first)
+        #expect(location.secrets == [account])
+
+        // The item goes. The agent's next master asks for it, finds nothing, answers
+        // empty, and is refused.
+        try bed.store.removeSecret(forKey: account)
+        var configuration = try SSHProcess.masterConfiguration(
+            for: location, environment: ProcessInfo.processInfo.environment)
+        configuration.askpassPath = bed.bridge.executablePath
+        configuration.askpass = bed.secrets.broker
+        let master = SSHMaster(configuration: configuration)
+        var refusal: SSHProcessError?
+        do {
+            try await master.connect()
+            Issue.record("Q10: a master with nothing stored must not authenticate")
+        } catch let error as SSHProcessError {
+            refusal = error
+        }
+        await master.shutdown()
+        let refused = try #require(refusal)
+        #expect(refused.classification == .passwordRefused, "the server saw an empty password")
+        #expect(refused.unstoredSecrets == [account], "Q10: the master carries the account out")
+        #expect(
+            bed.masterInvocations.last?.contains("UseKeychain=no") == true,
+            "the master reads no passphrase out of Apple's keychain")
+
+        // The location's own connection is refused the same way, and `status` says what
+        // to run.
+        let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).",
+            unstoredSecrets: refused.unstoredSecrets)
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+        let advice = "the password for alec@nas is not stored; run `sshdrive auth nas`"
+        #expect(try await Self.lastError(bed, "nas") == advice)
+        #expect(
+            try await bed.harness.control("show", ["name": "nas"])["lastError"] as? String
+                == advice)
+
+        let callsBefore = bed.harness.replica.calls.count
+        let attemptsBefore = bed.harness.launcher.attempts
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
+
+        #expect(
+            terminal.prompts.map(\.prompt)
+                == [OpenSSHPrompts.password(user: "alec", host: "nas")],
+            "Q10: the prompt reached the terminal")
+        #expect(terminal.unscripted.isEmpty)
+        #expect(try bed.store.secret(forKey: account) == "spike-password", "Q10: and is stored")
+        #expect(try await bed.locations.first?.secrets == [account])
+        #expect(report["stored"] as? [String] == ["password stored for alec@nas"])
+        #expect(report["agentDependentChanged"] as? Bool == false)
+        #expect(report["reconnecting"] as? Bool == true)
+
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q10: connected at once")
+        #expect(bed.harness.launcher.attempts == attemptsBefore + 1, "with one attempt")
+        #expect(try await Self.lastError(bed, "nas") == "none")
+        #expect(
+            !Self.touchesADomain(bed.harness.replica.calls.dropFirst(callsBefore)),
+            "Q10: no domain was added or removed")
+        #expect(try await bed.harness.replica.domains().count == 1)
+        #expect(
+            !terminal.notes.contains { $0.contains("Connecting once to check") },
+            "a plain `auth` narrates nothing")
+    }
+
+    /// **Q11** - `auth` replaces a refused password, for every location that uses it.
+    ///
+    /// `passwordRefused` is never retried on its own, because a stale stored password
+    /// tried on a schedule locks the account (docs/design/offline.md); `auth` is the user
+    /// acting. Its first pass offers the stored password, is refused, masks it and asks
+    /// the terminal, as `add` does for a second location on a host whose password has
+    /// changed (docs/design/secrets.md). Two locations on one account share the item, so
+    /// the second one, stopped the same way, reconnects with the new password too.
+    @Test func q11AuthReplacesARefusedPasswordForEveryLocationThatUsesIt() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile("old-password")) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        let first = ScriptedTerminal([.init(match: "password", answer: "old-password")])
+        _ = try await bed.add("alec@nas:2201", first, nickname: "nas")
+        _ = try await bed.add("alec@nas:2201", ScriptedTerminal(), nickname: "nas2")
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let locations = try await bed.locations
+        #expect(locations.map(\.secrets) == [[account], [account]])
+
+        // The password changes on the server, and both locations are refused with the
+        // old one.
+        try bed.stub.setPassword("new-password", forHost: "nas")
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).")
+        var gates: [ConnectionGate] = []
+        for location in locations {
+            let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+            await gate.drop(reason: "the master was killed")
+            gates.append(gate)
+        }
+        for gate in gates {
+            await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+        }
+        let lastError = try await Self.lastError(bed, "nas")
+        #expect(
+            lastError.contains("Permission denied") && !lastError.contains("sshdrive auth"),
+            "Q11: nothing was missing, so the server's own words: \(lastError)")
+
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "new-password")])
+        let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
+
+        #expect(terminal.prompts.count == 1, "Q11: asked once, after the stored one was refused")
+        #expect(
+            terminal.notes.contains { $0.contains("did not work; asking again") },
+            "Q11: and `auth` says why it is asking")
+        #expect(try bed.store.secret(forKey: account) == "new-password")
+        #expect(report["alsoReconnecting"] as? [String] == ["nas2"])
+        for gate in gates {
+            await bed.harness.settle { await gate.isConnected }
+            #expect(await gate.isConnected, "Q11: both locations connected again")
+        }
+    }
+
+    /// **Q12** - `auth` updates `agentDependent`, and still leaves the domain alone.
+    ///
+    /// A location added through the key agent alone (Q9) keeps the config's
+    /// `IdentityAgent` and waits for the agent after login. Answering the password prompt
+    /// the first pass of `auth` raises makes it a location that authenticates without the
+    /// agent: `agentDependent` is cleared in `config.json`, and the location's connection
+    /// is started again from the saved location, because a gate keeps the location it
+    /// was built with. No domain is added or removed.
+    @Test func q12AuthClearsAgentDependentWithoutTouchingTheDomain() async throws {
+        let bed = try await Bed(
+            profile: ServerProfile.debian.with(auth: .keyOrPassword("spike-password")),
+            agentOnlyKey: true
+        ) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201", ScriptedTerminal([.init(match: "password", answer: "")]),
+            nickname: "nas")
+        let location = try #require(try await bed.locations.first)
+        #expect(location.agentDependent, "Q12: added through the key agent alone")
+        let before = try #require(await bed.harness.manager.gate(locationID: location.id))
+        let callsBefore = bed.harness.replica.calls.count
+
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let report = try await bed.harness.control(
+            "auth", ["name": "nas", "verbose": "true"], relay: terminal)
+
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        #expect(report["agentDependent"] as? Bool == false)
+        #expect(report["agentDependentChanged"] as? Bool == true)
+        let saved = try #require(try await bed.locations.first)
+        #expect(!saved.agentDependent, "Q12: config.json says so")
+        #expect(saved.secrets == [account])
+        #expect(try bed.store.secret(forKey: account) == "spike-password")
+        let configuration = try SSHProcess.masterConfiguration(
+            for: saved, environment: ProcessInfo.processInfo.environment)
+        #expect(!configuration.agentDependent, "the next master runs `IdentityAgent=none`")
+
+        let after = try #require(await bed.harness.manager.gate(locationID: location.id))
+        #expect(after !== before, "Q12: the connection was started again from the saved location")
+        await bed.harness.settle { await after.isConnected }
+        #expect(await after.isConnected)
+        #expect(
+            !Self.touchesADomain(bed.harness.replica.calls.dropFirst(callsBefore)),
+            "Q12: no domain was added or removed")
+        #expect(
+            terminal.notes.contains { $0.contains("Connecting once to check") },
+            "`auth -v` narrates")
+    }
+
+    /// **Q13** - two locations that need one item neither has stored, as two locations
+    /// behind one key whose passphrase only Apple's login keychain held: both masters ask
+    /// for it, find nothing, and are refused. `auth` for either one stores it once,
+    /// reconnects both, and records the item in the other's `secrets` as well, so `remove`
+    /// of one never deletes an item the other uses (docs/design/secrets.md). The
+    /// password stands in for the passphrase: the keychain item is shared the same way.
+    @Test func q13AuthForOneLocationReconnectsEveryLocationMissingTheSameItem() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        let first = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        _ = try await bed.add("alec@nas:2201", first, nickname: "talisapp")
+        _ = try await bed.add("alec@nas:2201", ScriptedTerminal(), nickname: "labcfg")
+        let account = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+
+        // The item is not in the keychain, and `labcfg` does not name it, so only what its
+        // own prompt found missing can tie it to the item `auth` stores.
+        try bed.store.removeSecret(forKey: account)
+        try await bed.harness.manager.mutateConfiguration { file in
+            if let index = file.locations.firstIndex(where: { $0.displayName == "labcfg" }) {
+                file.locations[index].secrets = []
+            }
+        }
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).",
+            unstoredSecrets: [account])
+        var gates: [ConnectionGate] = []
+        for location in try await bed.locations {
+            let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
+            await gate.drop(reason: "the master was killed")
+            gates.append(gate)
+        }
+        for gate in gates {
+            await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+        }
+        #expect(
+            try await Self.lastError(bed, "labcfg")
+                == "the password for alec@nas is not stored; run `sshdrive auth labcfg`")
+
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let report = try await bed.harness.control("auth", ["name": "talisapp"], relay: terminal)
+
+        #expect(terminal.prompts.count == 1, "Q13: asked once, for both")
+        #expect(try bed.store.secret(forKey: account) == "spike-password")
+        #expect(report["alsoReconnecting"] as? [String] == ["labcfg"])
+        for gate in gates {
+            await bed.harness.settle { await gate.isConnected }
+            #expect(await gate.isConnected, "Q13: both locations connected again")
+        }
+        #expect(
+            try await bed.locations.map(\.secrets) == [[account], [account]],
+            "Q13: and both name the item")
+    }
+
+    /// `status`'s last-error line for one location.
+    static func lastError(_ bed: Bed, _ name: String) async throws -> String {
+        let rows = try await bed.harness.control("status", ["name": name])
+        let row = (rows["locations"] as? [[String: Any]])?.first
+        return row?["lastError"] as? String ?? ""
     }
 }
 
