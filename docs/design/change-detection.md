@@ -254,11 +254,24 @@ The stdin script ([security](security.md)):
 1. starts the command in the background with stdin from `/dev/null`, so the child cannot consume
    the heartbeat lines;
 2. loops reading stdin, where the agent writes a heartbeat line every **15 s**;
-3. kills its child and exits when no line has arrived for **60 s**, or stdin hits EOF.
+3. kills what is left and exits when no line has arrived for **60 s**, stdin hits EOF, or the
+   child has exited.
 
 The same wrapper runs the sweep and the helper, so nothing we start outlives the connection by
 more than a minute. The helper also stops on its own when its pings stop, so for it the wrapper is
 the second line of defence.
+
+The child is checked with `kill -0` once per heartbeat: after every line in the `read -t` branch,
+after every tick of the watchdog. Without the check a child that exits early - a sweep that
+cannot `cd` to its root, a helper that crashes - leaves the wrapper reading heartbeats with the
+channel open, and the agent waits out its whole deadline for output that never comes. The channel
+closes within one heartbeat interval of the child's exit instead, plus the 2 s the kill below
+waits. In the `read -t` branch the check comes before the line is relayed: a write into the FIFO
+of a child that has gone raises `SIGPIPE`, which ends the wrapper before its kill. A zombie still
+answers `kill -0`, so the check relies on the shell having reaped the child: bash and zsh have
+reaped it by the time the next heartbeat line is read, dash by the time the watchdog's `sleep`
+returns (`SQ-087`). busybox ash has not been measured; where it leaves the zombie, the wrapper
+ends on EOF or silence, as it would without the check.
 
 `read -t` is used where `sh` supports it (bash, zsh, ksh, busybox) and a `sleep`-and-mtime
 watchdog where it does not (dash). The script chooses for itself, in a subshell so that dash's
@@ -287,6 +300,8 @@ When the wrapper gives up it signals, in order:
 
 - the child, by pid;
 - the child's direct children, with `pkill -P` where there is one;
+- the watchdog's heartbeat reader, by pid: it holds the channel's stdout, and while it lives the
+  channel does not close;
 - the process group it leads, spelled `-$$`, which catches anything the child left behind (a
   `( sleep 300 & )`).
 
@@ -298,7 +313,8 @@ dropping the master once a sweep cycle.
 
 `-$$` is the same group wherever sshd gave us one, because a process group's id is its leader's
 pid; where it did not, our pid leads no group and the kill is a harmless `ESRCH`. The child is
-signalled by pid on both passes, so the helper does not survive on either kind of server.
+signalled by pid on both passes, so the helper does not survive on either kind of server, and the
+reader is signalled by pid too, so the channel closes on either.
 
 ## Tier 2: remote helper
 

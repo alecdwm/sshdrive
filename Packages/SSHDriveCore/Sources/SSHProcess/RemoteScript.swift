@@ -95,8 +95,19 @@ public struct RemoteScript: Sendable, Equatable {
 
     /// The heartbeat wrapper (docs/design/change-detection.md): start the child in the
     /// background with its stdin from `/dev/null`, so it cannot swallow the heartbeat
-    /// lines, then read stdin; when no
-    /// line has arrived for the timeout, or stdin hits EOF, kill the child and exit.
+    /// lines, then read stdin; when no line has arrived for the timeout, stdin hits EOF,
+    /// or the child has exited, kill what is left and exit.
+    ///
+    /// The child is checked with `kill -0` once per heartbeat: after every line in the
+    /// `read -t` branch, after every tick in the watchdog. Without it the wrapper outlives
+    /// a child that exited early - a sweep that could not `cd` to its root, a helper that
+    /// crashed - and holds the channel open for as long as the agent keeps writing
+    /// heartbeats, so the agent waits out its whole deadline for output that is never
+    /// coming. A zombie still answers `kill -0`, so the check relies on the shell having
+    /// reaped the child: bash and zsh have by the time the next line is read, dash by the
+    /// time the watchdog's `sleep` returns (SQ-087: dash 0.5.12, bash 5.2.21, zsh 5.9).
+    /// busybox ash, which takes the `read -t` branch, has not been measured; where it
+    /// leaves the zombie the wrapper ends on EOF or silence, as it would without the check.
     ///
     /// Two branches because `read -t` exists in bash, zsh, ksh and busybox and not in
     /// dash. Which one is taken is decided by the script itself rather than by the probe,
@@ -157,13 +168,17 @@ public struct RemoteScript: Sendable, Equatable {
         ]
         lines += relayOpen()
         lines += [
+            "__sd_reader=",
             "__sd_readt=0",
             "if ( trap - EXIT; exec 2>/dev/null; read -t 1 __sd_probe </dev/null; [ $? -le 1 ] ); then __sd_readt=1; fi",
             "if [ \"$__sd_readt\" = 1 ]; then",
             // `relayWrite` already ends in its own `;`, so there is none after it here:
             // `…>&8 2>/dev/null;; done` is a syntax error and the channel dies on the
             // spot with `Syntax error: ";;" unexpected` (measured on `deb`, 2026-09-05).
-            "  while :; do IFS= read -r -t \(settings.timeoutSeconds) __sd_line || break; \(relayWrite) done",
+            // The child is checked before the relay write: writing into the FIFO of a
+            // child that has gone raises SIGPIPE, which would end the wrapper without
+            // the kill below.
+            "  while :; do IFS= read -r -t \(settings.timeoutSeconds) __sd_line || break; kill -0 \"$__sd_child\" 2>/dev/null || break; \(relayWrite) done",
             "else",
             // The heartbeat reader has to be handed the channel's stdin on a descriptor
             // of its own. With job control off - which it always is for a script on stdin
@@ -176,10 +191,12 @@ public struct RemoteScript: Sendable, Equatable {
             // is what survives the fork. Measured against `deb`, 2026-09-04.
             "  exec 7<&0",
             "  ( trap - EXIT; while IFS= read -r __sd_line; do touch \"$__sd_stamp\" 2>/dev/null; \(relayWrite) done <&7; rm -f \"$__sd_stamp\" ) &",
+            "  __sd_reader=$!",
             "  __sd_misses=0",
             "  while :; do",
             "    sleep \(settings.intervalSeconds)",
             "    [ -e \"$__sd_stamp\" ] || break",
+            "    kill -0 \"$__sd_child\" 2>/dev/null || break",
             "    if [ ! -e \"$__sd_mark\" ] || [ \"$__sd_stamp\" -nt \"$__sd_mark\" ]; then",
             "      __sd_misses=0",
             "    else",
@@ -198,6 +215,9 @@ public struct RemoteScript: Sendable, Equatable {
             // one child that must never be left behind - the helper - is `exec`ed, so it
             // *is* `$__sd_child`.
             "pkill -TERM -P \"$__sd_child\" 2>/dev/null || true",
+            // The watchdog's heartbeat reader, by pid for the same reason. It holds the
+            // channel's stdout, and while it lives the channel does not close.
+            "[ -n \"$__sd_reader\" ] && kill -TERM \"$__sd_reader\" 2>/dev/null",
             "kill -TERM -$$ 2>/dev/null",
             "sleep 2",
             "rm -f \"$__sd_stamp\" \"$__sd_mark\" \"$__sd_relay\" 2>/dev/null",

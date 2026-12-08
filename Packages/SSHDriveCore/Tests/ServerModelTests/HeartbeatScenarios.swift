@@ -243,4 +243,231 @@ final class HeartbeatScenarios: XCTestCase {
                     + "SQ-008/SQ-009 - the server does not clean up after us")
         }
     }
+
+    // MARK: - J15: the wrapper ends with its child
+
+    /// A channel whose `sh` is `shell`, spawned here and opened with the shipping opening
+    /// read. `FakeSSHD` runs every profile's script on dash (`SQ-017`) or busybox ash, so
+    /// bash - the `sh` that takes the `read -t` branch on this box - is spawned directly.
+    /// `text` is the whole script, so a control can run an altered wrapper beside the
+    /// shipping one; `group` puts the shell in a shared process group (`SQ-010`).
+    private func openDirectly(
+        on shell: ScriptShell, text: String, sentinel: Sentinel, joining group: pid_t? = nil
+    ) async throws -> (stream: PipeByteStream, process: SpawnedProcess) {
+        guard let path = shell.executablePath else { throw XCTSkip(shell.skipReason) }
+        let process = try Spawn.run(
+            executable: path, argv: [path] + shell.stdinScriptArguments,
+            environment: ProcessInfo.processInfo.environment,
+            wantsStdin: true, wantsStdout: true,
+            newProcessGroup: group == nil, joinProcessGroup: group)
+        let stream = PipeByteStream(
+            readFD: process.stdoutFD, writeFD: process.stdinFD, label: "j15-\(shell.rawValue)")
+        try await stream.write(Data(text.utf8))
+        let opening = await ExecChannelOpening.read(
+            from: stream, sentinel: sentinel, deadline: Date().addingTimeInterval(10))
+        guard opening.opened else {
+            stream.close()
+            Spawn.terminate(process, grace: 1)
+            throw opening.failure
+        }
+        return (stream, process)
+    }
+
+    /// The agent's half of the channel: a heartbeat every half second, a closed channel
+    /// ignored. That is twelve per timeout, so silence can never be what ends a wrapper
+    /// in these rows.
+    private func heartbeats(on stream: PipeByteStream) -> Task<Void, Never> {
+        Task {
+            while !Task.isCancelled {
+                try? await stream.write(RemoteScript.heartbeatLine)
+                try? await Task.sleep(nanoseconds: 500_000_000)
+            }
+        }
+    }
+
+    /// Seconds from `start` to the channel's EOF, or nil when it has not come by `limit`.
+    private func secondsToEOF(
+        on stream: PipeByteStream, from start: Date, limit: TimeInterval
+    ) async -> TimeInterval? {
+        let deadline = start.addingTimeInterval(limit)
+        while true {
+            guard let chunk = try? await stream.read(upTo: 4096, deadline: deadline) else {
+                return nil
+            }
+            if chunk.isEmpty { return Date().timeIntervalSince(start) }
+        }
+    }
+
+    private func relayPath() -> String {
+        URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sshdrive-j15-\(UUID().uuidString.prefix(8)).fifo").path
+    }
+
+    /// The shipping wrapper with both `kill -0` checks taken out: the control that shows
+    /// what the check is worth.
+    private func withoutTheChildCheck(_ text: String) -> String {
+        let control = text
+            .replacingOccurrences(of: "kill -0 \"$__sd_child\" 2>/dev/null || break; ", with: "")
+            .replacingOccurrences(of: "    kill -0 \"$__sd_child\" 2>/dev/null || break\n", with: "")
+        XCTAssertFalse(control.contains("kill -0"), "both checks are out of the control")
+        return control
+    }
+
+    /// **J15**: the wrapper ends when its child has, while the agent is still writing
+    /// heartbeats. A child that exits early - a sweep that cannot `cd` to its root, a
+    /// helper that crashes - otherwise leaves the wrapper reading heartbeats with the
+    /// channel open, and the agent waits out its whole deadline for output that is never
+    /// coming.
+    ///
+    /// Both branches: dash takes the watchdog and bash takes `read -t`, each with and
+    /// without the relay FIFO the helper is fed through. The control is the same wrapper
+    /// with the check taken out, under the same heartbeats: its channel is still open
+    /// well after the shipping one's has closed.
+    func testJ15_theWrapperEndsWithItsChildWhileTheAgentKeepsWriting() async throws {
+        let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
+        let body = "printf '%s\\000' started; sleep 1; exit 3"
+        // The child's second, one interval, the kill's 2 s grace, and slack for a busy box.
+        let bound = 1 + Double(settings.intervalSeconds) + 2 + 3
+        var ran: [String] = []
+        for shell in [ScriptShell.dash, .bash] {
+            guard shell.isAvailable else {
+                print("J15 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
+                continue
+            }
+            for relay in [nil, relayPath()] {
+                defer { if let relay { unlink(relay) } }
+                let name = shell.rawValue + (relay == nil ? "" : " with the relay")
+                let script = RemoteScript(body: body, heartbeat: settings, stdinRelay: relay)
+                let (stream, process) = try await openDirectly(
+                    on: shell, text: script.text, sentinel: script.sentinel)
+                let beating = heartbeats(on: stream)
+                let eof = await secondsToEOF(on: stream, from: Date(), limit: 3 * bound)
+                beating.cancel()
+                stream.close()
+                Spawn.terminate(process, grace: 1)
+                let seconds = try XCTUnwrap(
+                    eof, "\(name): the channel must close once the child has exited")
+                print("J15 \(name): EOF \(String(format: "%.1f", seconds)) s after the channel opened")
+                XCTAssertLessThan(
+                    seconds, bound, "\(name): within one heartbeat interval and the kill's grace")
+                ran.append(name)
+            }
+
+            let script = RemoteScript(body: body, heartbeat: settings)
+            let (stream, process) = try await openDirectly(
+                on: shell, text: withoutTheChildCheck(script.text), sentinel: script.sentinel)
+            let beating = heartbeats(on: stream)
+            let eof = await secondsToEOF(on: stream, from: Date(), limit: bound)
+            beating.cancel()
+            stream.close()
+            Spawn.terminate(process, grace: 1)
+            XCTAssertNil(
+                eof,
+                "\(shell.rawValue): the control - without the check, heartbeats alone keep the channel open")
+        }
+        XCTAssertTrue(ran.contains("dash"), "dash is /bin/sh on this box and must have run")
+    }
+
+    /// **J15**: the check leaves a healthy child alone, and the relay still feeds it.
+    /// Heartbeats keep coming past the timeout, the child - `cat` on the relay FIFO, as
+    /// the helper is - keeps running, and a line the agent writes comes back through
+    /// it, on both branches. `J6` is the healthy-child row for dash without a relay.
+    func testJ15_aHealthyChildIsLeftAloneAndStillFedOnBothBranches() async throws {
+        let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
+        let ping = "{\"op\":\"ping\",\"path\":\"a b\"}"
+        var ran = 0
+        for shell in [ScriptShell.dash, .bash] {
+            guard shell.isAvailable else {
+                print("J15 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
+                continue
+            }
+            let relay = relayPath()
+            defer { unlink(relay) }
+            let script = RemoteScript(body: "exec cat", heartbeat: settings, stdinRelay: relay)
+            let (stream, process) = try await openDirectly(
+                on: shell, text: script.text, sentinel: script.sentinel)
+            let beating = heartbeats(on: stream)
+            try await Task.sleep(nanoseconds: UInt64(settings.timeoutSeconds + 2) * 1_000_000_000)
+            XCTAssertNil(process.poll(), "\(shell.rawValue): the wrapper is still there past the timeout")
+
+            try await stream.write(Data((ping + "\n").utf8))
+            var seen = Data()
+            let deadline = Date().addingTimeInterval(10)
+            while !String(decoding: seen, as: UTF8.self).contains(ping) {
+                guard let chunk = try? await stream.read(upTo: 4096, deadline: deadline),
+                    !chunk.isEmpty
+                else { break }
+                seen.append(chunk)
+            }
+            XCTAssertTrue(
+                String(decoding: seen, as: UTF8.self).contains(ping),
+                "\(shell.rawValue): the relay reached the child and the child answered")
+
+            beating.cancel()
+            stream.closeWrite()
+            let eof = await secondsToEOF(on: stream, from: Date(), limit: 15)
+            XCTAssertNotNil(eof, "\(shell.rawValue): EOF on stdin still ends it")
+            stream.close()
+            Spawn.terminate(process, grace: 1)
+            ran += 1
+        }
+        XCTAssertGreaterThanOrEqual(ran, 1, "dash must have run: it is /bin/sh here")
+    }
+
+    /// **J15** (`SQ-010`): on a server that puts every session in one shared process
+    /// group, the wrapper's group kill is an `ESRCH`, and the watchdog's heartbeat reader
+    /// - which holds the channel's stdout - is reached only by its pid. The control takes
+    /// that kill out: the wrapper exits, and the channel still does not close. The
+    /// sibling session survives either way.
+    func testJ15_onASharedProcessGroupTheChannelStillClosesWithTheChild() async throws {
+        let server = try sshd(.tailscaleSSH)
+        let bystander = try server.openBystander(sleepSeconds: 120)
+        defer {
+            kill(bystander.pid, SIGKILL)
+            _ = Spawn.wait(pid: bystander.pid)
+        }
+        guard let group = ProcessTable.processGroup(of: bystander.pid), group != bystander.pid
+        else {
+            throw XCTSkip(
+                "the bystander is not in a foreign shared group on this box; SQ-010 cannot be "
+                    + "staged here and is skipped rather than faked")
+        }
+        let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
+        let script = RemoteScript(
+            body: "printf '%s\\000' started; sleep 1; exit 3", heartbeat: settings)
+        let readerKill = "[ -n \"$__sd_reader\" ] && kill -TERM \"$__sd_reader\" 2>/dev/null\n"
+        XCTAssertTrue(script.text.contains(readerKill))
+        let bound = 1 + Double(settings.intervalSeconds) + 2 + 3
+
+        for (name, text, closes) in [
+            ("the shipping wrapper", script.text, true),
+            ("the control", script.text.replacingOccurrences(of: readerKill, with: ""), false),
+        ] {
+            let (stream, process) = try await openDirectly(
+                on: .dash, text: text, sentinel: script.sentinel, joining: group)
+            guard ProcessTable.shareAForeignProcessGroup(process.pid, bystander.pid) else {
+                stream.close()
+                Spawn.terminate(process, grace: 1)
+                throw XCTSkip(
+                    "this box's posix_spawn would not put the session into the shared group; "
+                        + "SQ-010 cannot be staged here and is skipped rather than faked")
+            }
+            let beating = heartbeats(on: stream)
+            let eof = await secondsToEOF(on: stream, from: Date(), limit: closes ? 3 * bound : bound)
+            beating.cancel()
+            let wrapperExit = process.poll()
+            // Closing our end is EOF to a reader that is still there, which then exits.
+            stream.close()
+            Spawn.terminate(process, grace: 1)
+            if closes {
+                let seconds = try XCTUnwrap(eof, "\(name): the channel must close with the child")
+                print("J15 shared group, \(name): EOF \(String(format: "%.1f", seconds)) s after the channel opened")
+                XCTAssertLessThan(seconds, bound, name)
+            } else {
+                XCTAssertNotNil(wrapperExit, "\(name): the wrapper itself has exited")
+                XCTAssertNil(eof, "\(name): the reader outlives the wrapper and holds the channel open")
+            }
+        }
+        XCTAssertTrue(FakeSSHD.isAlive(bystander.pid), "SQ-010: and the sibling session survives")
+    }
 }

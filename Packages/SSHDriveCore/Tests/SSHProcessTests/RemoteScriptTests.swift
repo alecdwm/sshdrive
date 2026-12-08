@@ -172,6 +172,32 @@ final class RemoteScriptTests: XCTestCase {
         XCTAssertTrue(script.text.contains("IFS= read -r"), script.text)
     }
 
+    /// The wrapper ends when its child has: `kill -0` once per heartbeat in both
+    /// branches, ahead of the relay write in the `read -t` one, and the watchdog's
+    /// heartbeat reader is killed by pid, since on a shared process group the group kill
+    /// does not reach it and it holds the channel's stdout. `J15` runs it on real shells.
+    func testTheWrapperEndsWhenItsChildHas() {
+        let script = RemoteScript(
+            sentinel: sentinel, body: "exec helper", heartbeat: .standard, stdinRelay: "/tmp/r")
+        let text = script.text
+        XCTAssertEqual(
+            text.components(separatedBy: "kill -0 \"$__sd_child\" 2>/dev/null || break").count - 1,
+            2, text)
+        XCTAssertTrue(
+            text.contains(
+                "read -r -t 60 __sd_line || break; kill -0 \"$__sd_child\" 2>/dev/null || break; "
+                    + "[ \"$__sd_haverelay\" = 1 ] && printf"),
+            "the child is checked before the relay write: \(text)")
+        XCTAssertFalse(text.contains(";;"), "gotcha 84: the relay fragment ends in its own `;`")
+        XCTAssertTrue(text.contains("__sd_reader=$!"), text)
+        XCTAssertTrue(
+            text.contains("[ -n \"$__sd_reader\" ] && kill -TERM \"$__sd_reader\" 2>/dev/null"), text)
+        // Empty in the `read -t` branch, which has no reader.
+        let defined = text.range(of: "__sd_reader=\n")!
+        let branch = text.range(of: "if [ \"$__sd_readt\" = 1 ]; then")!
+        XCTAssertTrue(defined.upperBound <= branch.lowerBound, text)
+    }
+
     /// The relay FIFO is cleaned up on every exit path, like the stamp files.
     func testTheRelayIsRemovedOnTheWayOut() {
         let script = RemoteScript(
