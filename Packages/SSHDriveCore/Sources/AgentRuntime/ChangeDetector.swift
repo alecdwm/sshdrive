@@ -871,7 +871,8 @@ public actor ChangeDetector {
         let root = try await runtime.canonicalRoot()
         let outcome = try await RemoteSweep.run(
             master: master, canonicalRoot: root, plan: plan,
-            timeout: full ? 900 : 300, clock: environment.clock)
+            timeout: full ? 900 : 300, clock: environment.clock,
+            locationID: locationID, full: full)
 
         var application = await runtime.applySweepHits(outcome.hits)
         // The server time is stored once the sweep's results have been applied to the

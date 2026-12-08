@@ -53,7 +53,7 @@ final class SentinelParserTests: XCTestCase {
     /// The closing sentinel is what ends the read: EOF never arrives from an account whose
     /// rc file left a background child holding stdout (`deb-shells`' bashbg).
     func testClosingSentinelEndsTheRead() {
-        var parser = SentinelParser(sentinel: sentinel)
+        var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
         parser.append(Data([0]) + marker)
         parser.append(bytes("PATH=/opt/homebrew/bin:/usr/bin") + Data([0]))
         parser.append(bytes("SSH_AUTH_SOCK=/tmp/agent.sock") + Data([0]))
@@ -66,8 +66,20 @@ final class SentinelParserTests: XCTestCase {
         XCTAssertEqual(parser.nulRecords.count, 2, "nothing after the closing sentinel is kept")
     }
 
-    func testEnvironmentValuesMayContainEquals() {
+    /// An exec channel's opening read expects no closing sentinel: the sweep prints the
+    /// same marker at the end of its output and reads it with its own reader, so
+    /// everything after the opening marker stays in the payload, byte for byte.
+    func testWithoutAClosingSentinelEverythingAfterTheOpeningMarkerIsPayload() {
         var parser = SentinelParser(sentinel: sentinel)
+        let after = bytes("1764806400") + Data([0]) + bytes("./a") + Data([0]) + marker
+        parser.append(bytes("noise") + marker + after)
+        XCTAssertTrue(parser.sawOpeningSentinel)
+        XCTAssertFalse(parser.sawClosingSentinel)
+        XCTAssertEqual(parser.payload, after)
+    }
+
+    func testEnvironmentValuesMayContainEquals() {
+        var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
         parser.append(marker + bytes("LS_COLORS=di=1;34:ln=35") + Data([0]) + marker)
         XCTAssertEqual(parser.environment["LS_COLORS"], "di=1;34:ln=35")
     }

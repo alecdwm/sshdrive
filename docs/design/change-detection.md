@@ -63,9 +63,10 @@ re-check.
 A sweep is never what costs a tier. `find` runs as `find … || true`, so a `find` that is missing
 or rejects an option produces an empty, complete sweep, and whether the server has a usable
 `find` is the probe's answer. A sweep that times out (an NFS stall, a Mac that slept through
-the deadline) or meets a dying channel costs the cycle it ran in: the cycle polls instead, and
-the cycle's duration paces the next one. A sweep standing in for a helper that is being
-restarted never costs the helper tier, whatever it met.
+the deadline) or whose channel ends before its closing marker (a root the script cannot `cd`
+into, a connection that went) costs the cycle it ran in: the cycle polls instead, nothing from
+the partial output is applied, and the cycle's duration paces the next one. A sweep standing in
+for a helper that is being restarted never costs the helper tier, whatever it met.
 
 Sweeps that keep timing out back off, still without a verdict. A `find` stuck on a hung mount
 below a root times out on every cycle and holds an exec channel and a process on the server for
@@ -202,6 +203,20 @@ Timed on the Mac's clock, a server running a few minutes behind would miss every
 - **The output ends with the channel's sentinel printed a second time**, as the login-shell
   snapshot does ([ssh](ssh.md)). The agent stops reading on that closing marker rather than on
   EOF, which an account whose rc file leaves a background child holding stdout never sends.
+- **Only the sweep's reader may consume the closing marker.** It is the same bytes as the
+  opening one, and a short sweep's whole output - opening marker, records, closing marker -
+  arrives in the read that opens the channel whenever the agent gets to the channel after the
+  sweep has finished. That read takes the opening marker and nothing after it, and hands the
+  rest back to the channel byte for byte ([security](security.md)); an opening read that also
+  took the closing marker would leave the sweep's reader waiting out its whole deadline for a
+  marker that had already come.
+
+Every sweep logs one `sweep:` line: the location, the hits, the duration, the batches and the
+bytes, then the plan's shape - shallow and recursive roots, the window in minutes or
+`unbounded`, full or incremental. A truncated sweep's line also says how the read ended (EOF
+without the closing marker, a read error, or the deadline), how many seconds in the last byte
+arrived, and the last 500 characters of the channel's stderr, which between them tell a script
+that died on the server from a channel that stalled.
 
 ### `-printf` and cost
 

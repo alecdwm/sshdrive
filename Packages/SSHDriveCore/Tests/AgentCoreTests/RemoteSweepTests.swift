@@ -1,0 +1,237 @@
+import Foundation
+import XCTest
+
+@testable import AgentCore
+import SSHProcess
+
+/// The sweep's reader and the exec channel's opening read share one marker: the sweep
+/// prints the channel's sentinel a second time as its closing marker
+/// (docs/design/change-detection.md), so only the sweep's reader may consume that second
+/// copy (docs/design/security.md).
+final class RemoteSweepTests: XCTestCase {
+
+    private let sentinel = Sentinel(hex: "5f3c0e9a1b2d4c6e8f0a1b2c3d4e5f60")
+    private var writeEnds: [Int32] = []
+
+    override func tearDown() {
+        for fd in writeEnds { close(fd) }
+        writeEnds = []
+    }
+
+    /// A channel's stdout holding `bytes`, whose first read returns all of them: they
+    /// are in the pipe before the stream's reader thread starts, and one `read(2)` takes
+    /// everything a pipe holds. The write end stays open until tear-down, as a channel's
+    /// does while anything on the server still holds it.
+    private func channel(holding bytes: Data) throws -> PipeByteStream {
+        var fds: [Int32] = [-1, -1]
+        XCTAssertEqual(pipe(&fds), 0, "pipe failed, errno \(errno)")
+        let written = bytes.withUnsafeBytes { write(fds[1], $0.baseAddress, $0.count) }
+        XCTAssertEqual(written, bytes.count)
+        writeEnds.append(fds[1])
+        return PipeByteStream(readFD: fds[0], writeFD: -1, label: "remote-sweep-tests")
+    }
+
+    private func record(_ text: String) -> Data { Data(text.utf8) + Data([0]) }
+
+    /// What a channel carries once a short sweep has finished: the account's rc noise,
+    /// the opening marker, the server's clock, one record per hit, and the closing
+    /// marker, which is the opening marker again.
+    private var finishedSweep: (noise: Data, afterOpening: Data, all: Data) {
+        let noise = Data("Welcome to Ubuntu 24.04 LTS\n".utf8)
+        let afterOpening = record("1764806400") + record("./docs/a.txt")
+            + record("./docs/b.txt") + Data(sentinel.marker)
+        return (noise, afterOpening, noise + Data(sentinel.marker) + afterOpening)
+    }
+
+    /// The whole of a sweep's output arrives in the read that carries the opening marker
+    /// whenever the agent gets to the channel after the sweep has finished. The opening
+    /// read takes the opening marker and nothing after it, so the sweep's reader still
+    /// finds its closing marker, and the sweep is complete.
+    func testTheWholeSweepInTheOpeningReadIsStillACompleteSweep() async throws {
+        let sweep = finishedSweep
+        let stream = try channel(holding: sweep.all)
+        defer { stream.close() }
+
+        let opening = await ExecChannelOpening.read(
+            from: stream, sentinel: sentinel, deadline: Date().addingTimeInterval(5))
+        XCTAssertTrue(opening.opened)
+        XCTAssertEqual(opening.prefix, sweep.noise)
+        XCTAssertEqual(
+            opening.remainder, sweep.afterOpening,
+            "every byte after the opening marker, closing marker included, goes back to the stream")
+
+        let started = Date()
+        let outcome = await RemoteSweep.collect(
+            stream: stream, sentinel: sentinel, usesPrintf: false,
+            started: started, deadline: started.addingTimeInterval(5))
+        XCTAssertEqual(outcome.ending, .closingMarker)
+        XCTAssertFalse(outcome.truncated)
+        XCTAssertEqual(outcome.serverTime, 1_764_806_400)
+        XCTAssertEqual(
+            outcome.hits.map { String(decoding: $0.path, as: UTF8.self) },
+            ["./docs/a.txt", "./docs/b.txt"])
+        XCTAssertEqual(outcome.bytes, sweep.afterOpening.count - sentinel.marker.count)
+        XCTAssertLessThan(
+            Date().timeIntervalSince(started), 2,
+            "the closing marker ended the read; the channel is still open and would not have")
+    }
+
+    /// The control: an opening read that also looks for a closing marker - a
+    /// `SentinelParser` built with `expectsAClosingSentinel`, its payload handed back to
+    /// the stream - on the output of a sweep with no hits. It takes the closing marker and
+    /// the NUL in front of it, and the sweep's reader waits out its deadline holding ten
+    /// bytes: the server's clock without its NUL, which is the line
+    /// `sweep: 0 hit(s) in 900.18s over 1 batch(es), 10 bytes (TRUNCATED)` where a
+    /// complete sweep with no hits reads 11.
+    func testTheControlAnOpeningReadThatTakesTheClosingMarkerStrandsTheSweep() async throws {
+        let afterOpening = record("1764806400") + Data(sentinel.marker)
+        let stream = try channel(holding: Data(sentinel.marker) + afterOpening)
+        defer { stream.close() }
+
+        var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
+        try await stream.drain(deadline: Date().addingTimeInterval(5)) { chunk in
+            parser.append(chunk)
+            return parser.sawOpeningSentinel
+        }
+        XCTAssertTrue(parser.sawClosingSentinel, "the closing marker went with the opening read")
+        stream.pushBack(parser.payload)
+
+        let started = Date()
+        let outcome = await RemoteSweep.collect(
+            stream: stream, sentinel: sentinel, usesPrintf: false,
+            started: started, deadline: started.addingTimeInterval(1))
+        XCTAssertEqual(outcome.ending, .deadline)
+        XCTAssertEqual(outcome.bytes, 10)
+        XCTAssertNil(outcome.serverTime)
+        XCTAssertTrue(outcome.hits.isEmpty)
+    }
+
+    /// The opening read on its own: whatever follows the marker in the same read is
+    /// handed back byte for byte, including a second copy of the marker and the NUL in
+    /// front of it, which the login-shell snapshot's parser would strip.
+    func testTheOpeningReadHandsBackEveryByteAfterTheMarker() async throws {
+        let after = record("x") + Data(sentinel.marker) + Data("tail".utf8)
+        let stream = try channel(holding: Data(sentinel.marker) + after)
+        defer { stream.close() }
+
+        let opening = await ExecChannelOpening.read(
+            from: stream, sentinel: sentinel, deadline: Date().addingTimeInterval(5))
+        XCTAssertTrue(opening.opened)
+        XCTAssertEqual(opening.remainder, after)
+        let reread = try await stream.read(upTo: 4096, deadline: Date().addingTimeInterval(5))
+        XCTAssertEqual(reread, after, "and it is the stream's next read")
+    }
+
+    /// The parser the opening read uses never looks for a closing marker; the login-shell
+    /// snapshot's still stops at one.
+    func testOnlyAParserThatExpectsAClosingSentinelStopsAtOne() {
+        let output = Data(sentinel.marker) + record("PATH=/usr/bin") + Data(sentinel.marker)
+
+        var opening = SentinelParser(sentinel: sentinel)
+        opening.append(output)
+        XCTAssertFalse(opening.sawClosingSentinel)
+        XCTAssertEqual(opening.payload, record("PATH=/usr/bin") + Data(sentinel.marker))
+
+        var snapshot = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
+        snapshot.append(output)
+        XCTAssertTrue(snapshot.sawClosingSentinel)
+        XCTAssertEqual(snapshot.environment["PATH"], "/usr/bin")
+    }
+
+    /// A channel that ends without the closing marker is a truncated sweep that ended on
+    /// EOF, and says when its last byte came.
+    func testAChannelThatEndsWithoutTheClosingMarkerIsTruncatedAtEOF() async throws {
+        let stream = try channel(holding: record("1764806400") + record("./docs/a.txt"))
+        defer { stream.close() }
+        for fd in writeEnds { close(fd) }
+        writeEnds = []
+
+        let started = Date()
+        let outcome = await RemoteSweep.collect(
+            stream: stream, sentinel: sentinel, usesPrintf: false,
+            started: started, deadline: started.addingTimeInterval(5))
+        XCTAssertEqual(outcome.ending, .endOfStream)
+        XCTAssertTrue(outcome.truncated)
+        XCTAssertNil(outcome.serverTime, "a truncated sweep stores no server time")
+        XCTAssertEqual(outcome.hits.count, 1)
+        XCTAssertNotNil(outcome.lastByteAfter)
+    }
+
+    /// A channel that says nothing at all is truncated at the deadline, with no last byte.
+    func testAChannelThatSaysNothingIsTruncatedAtTheDeadline() async throws {
+        let stream = try channel(holding: Data())
+        defer { stream.close() }
+
+        let started = Date()
+        let outcome = await RemoteSweep.collect(
+            stream: stream, sentinel: sentinel, usesPrintf: false,
+            started: started, deadline: started.addingTimeInterval(0.5))
+        XCTAssertEqual(outcome.ending, .deadline)
+        XCTAssertNil(outcome.lastByteAfter)
+        XCTAssertEqual(outcome.bytes, 0)
+    }
+
+    // MARK: The log line
+
+    private func outcome(
+        ending: RemoteSweep.Ending, bytes: Int, lastByteAfter: TimeInterval?
+    ) -> RemoteSweep.Outcome {
+        RemoteSweep.Outcome(
+            serverTime: ending == .closingMarker ? 1_764_806_400 : nil,
+            hits: [SweepHit(path: Data("./a".utf8))], duration: 900.18, bytes: bytes,
+            ending: ending, lastByteAfter: lastByteAfter)
+    }
+
+    func testTheLogLineCarriesTheLocationAndThePlanShape() {
+        let plan = SweepPlan(
+            shallowRoots: ["./a", "./b", "./c"], recursiveRoots: ["./pinned"],
+            flavour: .gnu, takesCmin: true, takesPrintf: true, windowMinutes: 61)
+        let context = RemoteSweep.LogContext(plan: plan, locationID: "LOC-1", full: false)
+        XCTAssertEqual(context.shallowRoots, 3)
+        XCTAssertEqual(context.recursiveRoots, 1)
+        let line = RemoteSweep.logLine(
+            outcome(ending: .closingMarker, bytes: 11, lastByteAfter: 0.2),
+            batches: plan.batches.count, context: context, stderr: "ignored when complete")
+        XCTAssertEqual(
+            line,
+            "sweep: LOC-1: 1 hit(s) in 900.18s over 2 batch(es), 11 bytes; "
+                + "roots 3 shallow, 1 recursive; window 61 min; incremental")
+    }
+
+    func testTheLogLineOfATruncatedSweepSaysHowItEnded() {
+        let context = RemoteSweep.LogContext(
+            locationID: "LOC-1", shallowRoots: 1, recursiveRoots: 0, windowMinutes: nil,
+            full: true)
+        let eof = RemoteSweep.logLine(
+            outcome(ending: .endOfStream, bytes: 0, lastByteAfter: nil), batches: 1,
+            context: context, stderr: "sh: 1: cd: can't cd to /srv/gone\n")
+        XCTAssertEqual(
+            eof,
+            "sweep: LOC-1: 1 hit(s) in 900.18s over 1 batch(es), 0 bytes (TRUNCATED: ended on "
+                + "EOF without the closing marker; no byte arrived; stderr: sh: 1: cd: can't cd "
+                + "to /srv/gone); roots 1 shallow, 0 recursive; window unbounded; full")
+
+        let deadline = RemoteSweep.logLine(
+            outcome(ending: .deadline, bytes: 10, lastByteAfter: 0.42), batches: 1,
+            context: context, stderr: "")
+        XCTAssertTrue(deadline.contains("ended on the deadline, without the closing marker"), deadline)
+        XCTAssertTrue(deadline.contains("last byte at 0.42s"), deadline)
+        XCTAssertTrue(deadline.contains("nothing on stderr"), deadline)
+
+        let failed = RemoteSweep.logLine(
+            outcome(ending: .readFailed("ssh channel I/O failed"), bytes: 0, lastByteAfter: nil),
+            batches: 1, context: nil, stderr: "")
+        XCTAssertTrue(failed.hasPrefix("sweep: 1 hit(s)"), "no context, no location: \(failed)")
+        XCTAssertTrue(failed.contains("a read error (ssh channel I/O failed)"), failed)
+    }
+
+    /// The stderr in the line is the tail, bounded as an exec channel's death is.
+    func testTheLogLineCarriesOnlyTheTailOfStderr() {
+        let noise = String(repeating: "find: './x': Permission denied\n", count: 200) + "the end"
+        let line = RemoteSweep.logLine(
+            outcome(ending: .endOfStream, bytes: 0, lastByteAfter: nil), batches: 1,
+            context: nil, stderr: noise)
+        XCTAssertTrue(line.contains("the end)"), line)
+        XCTAssertLessThan(line.count, 400 + ExecChannelDeath.stderrTailLimit)
+    }
+}

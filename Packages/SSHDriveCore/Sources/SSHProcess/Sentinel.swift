@@ -1,9 +1,10 @@
 import Foundation
 
 /// A random 128-bit value printed by a script before its own output, so the agent can
-/// discard whatever the account's rc files wrote first (docs/design/security.md), and by
-/// the login-shell snapshot for the same reason plus a closing marker
-/// (docs/design/ssh.md).
+/// discard whatever the account's rc files wrote first (docs/design/security.md). The
+/// login-shell snapshot (docs/design/ssh.md) and the sweep
+/// (docs/design/change-detection.md) print it a second time after their output, as the
+/// marker that says the output is complete.
 ///
 /// One per channel, per run. It is never derived from anything: a predictable sentinel
 /// could be printed by the server.
@@ -42,6 +43,13 @@ public struct Sentinel: Sendable, Equatable, CustomStringConvertible {
 /// the marker a second time at the end. `sawClosingSentinel` is what lets the reader
 /// stop without waiting for EOF, which an rc file that leaves a background child holding
 /// stdout never delivers (`deb-shells`' `bashbg` account).
+///
+/// Only a parser built with `expectsAClosingSentinel` looks for that second marker. The
+/// opening read of an exec channel does not: the closing marker is the opening marker,
+/// and a script that prints it at the end of its output - the sweep does - reads it with
+/// a reader of its own. A read that carries the opening marker can carry the whole
+/// output with it, so everything after the opening marker stays in `payload` byte for
+/// byte, closing marker and all (`ExecChannelOpening`).
 public struct SentinelParser: Sendable {
     public let sentinel: Sentinel
     /// How much of the pre-sentinel noise to keep for diagnostics.
@@ -56,6 +64,8 @@ public struct SentinelParser: Sendable {
     /// The login-shell snapshot's command opens with a `printf '\000'` of its own before
     /// the sentinel (docs/design/ssh.md); an exec channel's script does not.
     private let expectsALeadingNUL: Bool
+    /// True for a reader that ends at a second marker. See the type's comment.
+    private let expectsAClosingSentinel: Bool
     private var settledAnyPrefixBytes = false
 
     /// - Parameter expectsALeadingNUL: true for the login-shell snapshot, whose command is
@@ -70,22 +80,32 @@ public struct SentinelParser: Sendable {
     ///   first byte of an exec channel's answer: a `ForceCommand internal-sftp` account
     ///   replies with an `SSH_FXP_VERSION` packet, whose first byte is `0`, and
     ///   `looksLikeSFTPVersion` reads exactly those bytes (`SQ-013`).
-    public init(sentinel: Sentinel, prefixLimit: Int = 4096, expectsALeadingNUL: Bool = false) {
+    /// - Parameter expectsAClosingSentinel: true for a reader whose output ends at a
+    ///   second copy of the marker: the login-shell snapshot. The payload then stops in
+    ///   front of that marker and anything after it is dropped. False, the payload is
+    ///   every byte after the opening marker, unscanned.
+    public init(
+        sentinel: Sentinel, prefixLimit: Int = 4096, expectsALeadingNUL: Bool = false,
+        expectsAClosingSentinel: Bool = false
+    ) {
         self.sentinel = sentinel
         self.prefixLimit = prefixLimit
         self.marker = sentinel.marker
         self.expectsALeadingNUL = expectsALeadingNUL
+        self.expectsAClosingSentinel = expectsAClosingSentinel
     }
 
     /// True once the opening sentinel has been seen; everything in `payload` is the
     /// script's own output.
     public var sawOpeningSentinel: Bool { opened }
-    /// True once the closing sentinel has been seen.
+    /// True once the closing sentinel has been seen. Never true for a parser that does not
+    /// expect one.
     public var sawClosingSentinel: Bool { closed }
     /// The bytes received before the sentinel, for `status`.
     public var prefix: Data { Data(prefixBytes) }
     public var prefixText: String { String(decoding: prefixBytes, as: UTF8.self) }
-    /// The script's own output, sentinels removed.
+    /// The script's own output: everything after the opening marker, and with
+    /// `expectsAClosingSentinel` everything up to the closing one.
     public var payload: Data { Data(payloadBytes) }
 
     /// True when the first bytes are an SFTP `SSH_FXP_VERSION` packet rather than our
@@ -101,7 +121,7 @@ public struct SentinelParser: Sendable {
         return bytes[4] == 2 && length >= 5 && length < 4096
     }
 
-    /// Feeds more raw stdout. Bytes after the closing sentinel are dropped.
+    /// Feeds more raw stdout. Bytes after an expected closing sentinel are dropped.
     public mutating func append(_ data: Data) {
         append(bytes: [UInt8](data))
     }
@@ -156,6 +176,10 @@ public struct SentinelParser: Sendable {
 
     private mutating func appendPayload(_ data: [UInt8]) {
         guard !closed, !data.isEmpty else { return }
+        guard expectsAClosingSentinel else {
+            payloadBytes.append(contentsOf: data)
+            return
+        }
         let rescanFrom = max(0, payloadBytes.count - (marker.count - 1))
         payloadBytes.append(contentsOf: data)
         guard let index = Self.find(marker, in: payloadBytes, from: rescanFrom) else { return }

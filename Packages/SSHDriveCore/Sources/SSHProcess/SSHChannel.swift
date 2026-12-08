@@ -45,6 +45,83 @@ final class StderrCollector: @unchecked Sendable {
     }
 }
 
+/// The read that opens an exec channel (docs/design/security.md): everything up to and
+/// including the opening sentinel is the account's rc noise, and everything after it
+/// belongs to whoever reads the channel next.
+///
+/// `SSHMaster` and the server model's `FakeSSHD` both open their channels with it, so a
+/// scenario exercises the read that ships.
+///
+/// The opening marker is the only marker this read looks for, and it consumes nothing
+/// after it. The closing marker is the same bytes, and the reader that wants it - the
+/// sweep's - is the only one that may consume it. When the whole output of a short script
+/// arrives in the read that carries the opening marker, as it does whenever the agent is
+/// slow to get to the channel, the rest of that read goes back to the stream byte for
+/// byte, closing marker included.
+public struct ExecChannelOpening: Sendable {
+
+    public enum Ending: Sendable, Equatable {
+        /// The opening marker arrived.
+        case opened
+        /// The stream ended before it.
+        case endOfStream
+        /// The deadline passed before it.
+        case deadline
+        /// The read failed.
+        case readFailed(String)
+    }
+
+    public let ending: Ending
+    /// What the account printed before the sentinel, capped as `SentinelParser` caps it.
+    public let prefix: Data
+    /// The bytes that followed the marker in the read that carried it, already handed
+    /// back to the stream. Empty unless the channel opened.
+    public let remainder: Data
+    /// SFTP framing or the `ForceCommand` sentence where the sentinel should have been.
+    public let looksLikeForceCommandRefusal: Bool
+
+    public var opened: Bool { ending == .opened }
+
+    /// The error a channel that did not open reports: no shell access for a
+    /// `ForceCommand internal-sftp` account, shell output unusable for anything else.
+    /// A caller that can tell a channel that never opened at all uses its own error.
+    public var failure: SSHProcessError {
+        looksLikeForceCommandRefusal
+            ? .noShellAccess(prefix: prefix) : .shellOutputUnusable(prefix: prefix)
+    }
+
+    /// Reads up to and including the opening marker, and returns whatever followed it in
+    /// the same read to the front of `stream`.
+    public static func read(
+        from stream: PipeByteStream, sentinel: Sentinel, deadline: Date
+    ) async -> ExecChannelOpening {
+        var parser = SentinelParser(sentinel: sentinel)
+        var ending = Ending.endOfStream
+        do {
+            try await stream.drain(deadline: deadline) { chunk in
+                parser.append(chunk)
+                return parser.sawOpeningSentinel
+            }
+            if parser.sawOpeningSentinel { ending = .opened }
+        } catch ByteStreamError.readTimedOut {
+            ending = .deadline
+        } catch {
+            ending = .readFailed(error.localizedDescription)
+        }
+        guard ending == .opened else {
+            parser.finish()
+            return ExecChannelOpening(
+                ending: ending, prefix: parser.prefix, remainder: Data(),
+                looksLikeForceCommandRefusal: parser.looksLikeForceCommandRefusal)
+        }
+        let remainder = parser.payload
+        stream.pushBack(remainder)
+        return ExecChannelOpening(
+            ending: .opened, prefix: parser.prefix, remainder: remainder,
+            looksLikeForceCommandRefusal: false)
+    }
+}
+
 /// An exec channel: a mux client running `ssh $MUX <host> sh -s` with a script on stdin
 /// (docs/design/security.md).
 ///
