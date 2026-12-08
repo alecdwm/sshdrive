@@ -130,6 +130,12 @@ final class SFTPWireScenarios: XCTestCase {
     /// and 51 round trips; depth 16 gives 16 and 7. The price is the over-issue at the end
     /// - the window is filled before EOF can come back - and it is bounded by one window
     /// per listing, not by one wasted request per page.
+    ///
+    /// The fake server answers a request inside the client's own `write`, so the first
+    /// page of a window can come back before the last request of that window is made,
+    /// and the peak would then measure the scheduler. The stream holds each window's
+    /// pages until the whole window has arrived (`FakeSFTPStream.readdirWindow`), which
+    /// is what a link with any latency does.
     func testSQ051_theReaddirWindowIsWhatBoundsATenThousandEntryListing() async throws {
         struct Listing {
             var names: [String]
@@ -154,8 +160,10 @@ final class SFTPWireScenarios: XCTestCase {
             }
             var configuration = SFTPClient.Configuration()
             configuration.readdirPipelineDepth = depth
+            let stream = server.makeStream()
+            stream.readdirWindow = depth
             let transport = try await RealSFTPTransport.connect(
-                stream: server.makeStream(), root: server.root, configuration: configuration)
+                stream: stream, root: server.root, configuration: configuration)
             // The handshake and the `realpath` are not part of the measurement.
             await transport.client.takePeakOutstandingRequests()
             let listed = try await transport.readdir(try RelativePath(string: "many"))
