@@ -389,8 +389,10 @@ the helper stopped while the Mac slept, and a full sweep covers what the stream 
 connection still up a cycle runs at once: it starts the helper again on that connection, then
 sweeps. With the connection gone as well - the channel exits 255 with its master - the reconnect
 starts the helper, as it does for every stream that ends with its connection
-([Reconnect](#reconnect)). Any other death of the stream with the connection up is a transient
-failure of the tier, held for the ladder's backoff.
+([Reconnect](#reconnect)). The same wake runs the wake path from the agent's look at its clocks
+([offline](offline.md#a-sleep-with-no-power-message)), so a connection the sleep left half-open is
+checked and replaced at the wake, not when a request or keepalive finds it. Any other death of the
+stream with the connection up is a transient failure of the tier, held for the ladder's backoff.
 
 ## Tier 2: remote helper
 

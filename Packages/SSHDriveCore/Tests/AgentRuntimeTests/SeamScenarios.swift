@@ -92,6 +92,30 @@ extension AgentScenarios {
             #expect(clock.uptime() == uptime + 30)
         }
 
+        /// A sleep that counts sleep goes off at the wake from a sleep that passed its
+        /// deadline - the first move of the clock after it - while a sleep on uptime still
+        /// waits for its time awake. It is no part of the schedule `requestedSleeps` holds.
+        @Test func aSleepThatCountsSleepGoesOffAtTheWake() async throws {
+            let clock = VirtualAgentClock()
+            let start = clock.uptime()
+            let look = Task { await clock.sleep(continuousSeconds: 15) }
+            let heartbeat = Task { await clock.sleep(seconds: 15) }
+            try await Self.waitFor { clock.sleeperCount == 2 }
+            #expect(clock.nextDeadline == start + 15)
+
+            clock.advanceAsleep(600)
+            #expect(clock.sleeperCount == 2, "nothing goes off while the Mac sleeps")
+            #expect(clock.nextDeadline == start + 15 - 600, "the look is due at the wake")
+            #expect(await clock.advanceToNextDeadline())
+            await look.value
+            #expect(clock.uptime() == start, "with no time awake")
+            #expect(clock.sleeperCount == 1, "the heartbeat still owes its 15 s awake")
+
+            clock.advance(15)
+            await heartbeat.value
+            #expect(clock.requestedSleeps == [15])
+        }
+
         // MARK: The detector's loop
 
         /// The loop's sleep is on the agent's clock: advancing it past the idle interval

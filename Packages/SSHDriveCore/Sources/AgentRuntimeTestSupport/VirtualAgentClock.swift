@@ -8,9 +8,10 @@ import Foundation
 /// time awake or asleep, and they move only when a test says so: `advance` is time awake
 /// and moves all three, `advanceAsleep` is a sleep and moves the wall clock and
 /// `continuousTime()`, and `jumpWallClock` is a step of the wall clock and moves it alone.
-/// A `sleep` parks until uptime has passed its deadline, so the eviction loop's doubling
-/// backoff, the breaker's reconnect backoff and the ladder's climb-back hold are all
-/// exercised at their real numbers and none of them costs a second.
+/// A `sleep` parks until uptime has passed its deadline, and `sleep(continuousSeconds:)`
+/// until `continuousTime()` has, so the eviction loop's doubling backoff, the breaker's
+/// reconnect backoff and the ladder's climb-back hold are all exercised at their real
+/// numbers and none of them costs a second.
 ///
 /// A sleep whose task is cancelled returns at once and leaves nothing parked, as
 /// `SystemAgentClock`'s `try? await Task.sleep` does: `ChangeDetector.nudge()` and
@@ -25,10 +26,18 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     private var wall: Double
     private var monotonic: Double
     private var continuous: Double
-    private var waiters: [(id: Int, deadline: Double, continuation: CheckedContinuation<Void, Never>)] = []
+    /// A parked sleep. Its deadline is on uptime, or on `continuousTime()` for a sleep
+    /// that counts sleep.
+    private struct Waiter {
+        let id: Int
+        let deadline: Double
+        let countsSleep: Bool
+        let continuation: CheckedContinuation<Void, Never>
+    }
+    private var waiters: [Waiter] = []
     private var nextID = 0
-    /// Every sleep asked for, in order, for a test that wants to assert the schedule
-    /// rather than live through it.
+    /// Every sleep on uptime asked for, in order, for a test that wants to assert the
+    /// schedule rather than live through it.
     public private(set) var requestedSleeps: [Double] = []
     private var auto: Bool
     private var _activity = 0
@@ -76,17 +85,39 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
             advanceNow(seconds)
             return
         }
+        await park(id: id, deadline: deadline, countsSleep: false)
+    }
+
+    /// Parks until `continuousTime()` has moved `seconds` on. It is not recorded in
+    /// `requestedSleeps` and `autoAdvance` never moves the clock for it: the agent's look at
+    /// its clocks re-arms one of these for as long as it runs, which no schedule a test
+    /// asserts includes and which under `autoAdvance` would run the clock at the speed of
+    /// the CPU.
+    public func sleep(continuousSeconds seconds: Double) async {
+        guard seconds > 0 else { return }
+        let (id, deadline) = lock.withLock { () -> (Int, Double) in
+            _activity += 1
+            nextID += 1
+            return (nextID, continuous + seconds)
+        }
+        await park(id: id, deadline: deadline, countsSleep: true)
+    }
+
+    private func park(id: Int, deadline: Double, countsSleep: Bool) async {
         await withTaskCancellationHandler {
             await withCheckedContinuation { (continuation: CheckedContinuation<Void, Never>) in
                 lock.lock()
+                let waiter = Waiter(
+                    id: id, deadline: deadline, countsSleep: countsSleep,
+                    continuation: continuation)
                 // A task cancelled before it got here has already run its handler, which
                 // found nothing to resume; checking under the lock closes that window.
-                if monotonic >= deadline || Task.isCancelled {
+                if isDue(waiter) || Task.isCancelled {
                     lock.unlock()
                     continuation.resume()
                     return
                 }
-                waiters.append((id, deadline, continuation))
+                waiters.append(waiter)
                 lock.unlock()
             }
         } onCancel: {
@@ -111,11 +142,22 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
         wall += seconds
         monotonic += seconds
         continuous += seconds
-        let due = waiters.filter { $0.deadline <= monotonic }
-        waiters.removeAll { $0.deadline <= monotonic }
+        let due = waiters.filter { isDue($0) }
+        waiters.removeAll { isDue($0) }
         _activity += due.count
         lock.unlock()
         for waiter in due { waiter.continuation.resume() }
+    }
+
+    /// Whether `waiter`'s clock has reached its deadline. Called with the lock held.
+    private func isDue(_ waiter: Waiter) -> Bool {
+        waiter.deadline <= (waiter.countsSleep ? continuous : monotonic)
+    }
+
+    /// `waiter`'s deadline on uptime, as the clocks stand. Called with the lock held. A
+    /// sleep that counts sleep and whose deadline a sleep has passed is due now.
+    private func uptimeDeadline(_ waiter: Waiter) -> Double {
+        waiter.countsSleep ? waiter.deadline - (continuous - monotonic) : waiter.deadline
     }
 
     /// `advance`, then a handful of scheduler turns, which is what "and returns when
@@ -126,8 +168,9 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     }
 
     /// A sleep of `seconds`: the wall clock and `continuousTime()` run on while uptime
-    /// stops, as macOS's do. Every sleeper is on uptime and stays parked, to go off when
-    /// time awake has passed its deadline.
+    /// stops, as macOS's do. Nothing goes off while the Mac sleeps: a sleeper on uptime
+    /// waits for time awake, and one on `continuousTime()` whose deadline the sleep passed
+    /// goes off at the next `advance`, which is the wake.
     public func advanceAsleep(_ seconds: Double) {
         lock.lock()
         wall += seconds
@@ -161,14 +204,16 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     /// on this.
     public var nextDeadline: Double? {
         lock.lock(); defer { lock.unlock() }
-        return waiters.map(\.deadline).min()
+        return waiters.map { uptimeDeadline($0) }.min()
     }
 
     /// Advances exactly to `nextDeadline` and settles. Returns false, and moves nothing,
     /// when nothing is parked.
     @discardableResult
     public func advanceToNextDeadline(settleTurns: Int = 20) async -> Bool {
-        let (target, current) = lock.withLock { (waiters.map(\.deadline).min(), monotonic) }
+        let (target, current) = lock.withLock {
+            (waiters.map { uptimeDeadline($0) }.min(), monotonic)
+        }
         guard let target else { return false }
         await advanceAndSettle(max(0, target - current), settleTurns: settleTurns)
         return true

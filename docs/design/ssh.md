@@ -306,7 +306,9 @@ connection is detected three ways:
    still held on wake - the message never came - is checked rather than trusted: its master must
    still be running and one `lstat` of the root must come back within 10 s, or it is dropped and
    reconnected. A half-open connection has a live master process and nothing at the far end, so
-   only the round trip can tell.
+   only the round trip can tell. A dark wake delivers neither message (MQ-084), so the agent also
+   notices a sleep on its own clocks and runs the same check at the wake
+   ([offline](offline.md#a-sleep-with-no-power-message)).
 
 Sleep and wake come from IOKit (`IORegisterForSystemPower`, `kIOMessageSystemWillSleep`,
 `kIOMessageSystemHasPoweredOn`), not `NSWorkspace`, since the agent runs no `NSApplication`. The

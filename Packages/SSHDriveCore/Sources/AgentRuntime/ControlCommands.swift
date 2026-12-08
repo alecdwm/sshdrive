@@ -491,23 +491,32 @@ public enum ControlCommands {
 
         case "debug.power":
             // `pmset sleepnow` is the real path; this is what a machine that will not
-            // honour it uses instead, and it drives the same two handlers.
+            // honour it uses instead, and it drives the same two handlers. `wake` is the
+            // wake path's own count, which a sleep the clocks saw moves with no message.
+            let manager = AgentCommandContext.manager
             switch arguments["event"] ?? "" {
             case "will-sleep":
-                await AgentCommandContext.manager.willSleep()
-                return try json(["event": "will-sleep", "power": environment.power.report])
+                await manager.willSleep()
+                return try json([
+                    "event": "will-sleep", "power": environment.power.report,
+                    "wake": await manager.wakeReport(),
+                ])
             case "did-wake":
-                await AgentCommandContext.manager.didWake(trigger: "a debug hook")
-                return try json(["event": "did-wake", "power": environment.power.report])
+                await manager.didWake(trigger: "a debug hook")
+                return try json([
+                    "event": "did-wake", "power": environment.power.report,
+                    "wake": await manager.wakeReport(),
+                ])
             case "path-down":
-                await AgentCommandContext.manager.networkPathChanged(available: false)
+                await manager.networkPathChanged(available: false)
                 return try json(["event": "path-down", "path": environment.network.report])
             case "path-up":
-                await AgentCommandContext.manager.networkPathChanged(available: true)
+                await manager.networkPathChanged(available: true)
                 return try json(["event": "path-up", "path": environment.network.report])
             default:
                 return try json([
                     "power": environment.power.report,
+                    "wake": await manager.wakeReport(),
                     "path": environment.network.report,
                     "screen": environment.screenLock.report,
                 ])

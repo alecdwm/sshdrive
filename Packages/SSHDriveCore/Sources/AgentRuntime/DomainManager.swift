@@ -65,6 +65,15 @@ public actor DomainManager {
     private var rechecks: [String: Task<Void, Never>] = [:]
     private var started = false
 
+    /// The agent's own look at its clocks, for a sleep no power message announced, and the
+    /// timer that takes it (`WakeWatch`). Both exist once the system observers do.
+    private var wakeWatch: WakeWatch?
+    private var wakeWatchTimer: Task<Void, Never>?
+    /// How often the wake path has run, and the last time it did and why, for
+    /// `sshdrive debug power`.
+    private var wakePathRuns = 0
+    private var lastWake: (trigger: String, at: Double)?
+
     public init(
         environment: AgentEnvironment, secrets: AgentSecrets? = nil,
         config: ConfigAccess? = nil
@@ -233,7 +242,7 @@ public actor DomainManager {
     public func installSystemObservers() {
         environment.power.start(
             willSleep: { [weak self] in await self?.willSleep() },
-            didWake: { [weak self] in await self?.didWake(trigger: "wake from sleep") })
+            didWake: { [weak self] in await self?.poweredOn() })
         environment.network.start(
             changed: { [weak self] available in
                 await self?.networkPathChanged(available: available)
@@ -241,6 +250,7 @@ public actor DomainManager {
         environment.screenLock.start(
             unlocked: { [weak self] in await self?.screenUnlocked() },
             locked: {})
+        startWakeWatch()
     }
 
     public func configuration() async throws -> ConfigFile {
@@ -488,6 +498,8 @@ public actor DomainManager {
         self.runtimes.removeAll()
         for recheck in rechecks.values { recheck.cancel() }
         rechecks.removeAll()
+        wakeWatchTimer?.cancel()
+        wakeWatchTimer = nil
 
         await withTaskGroup(of: Void.self) { group in
             for detector in detectors { group.addTask { await detector.stop() } }
@@ -532,19 +544,96 @@ public actor DomainManager {
     /// connection. Runs them together, because the acknowledgement the system is waiting
     /// for cannot be serialised behind eight `ssh` shutdowns.
     public func willSleep() async {
+        wakeWatch?.willSleep(at: clockReading())
         let all = Array(gates.values)
         await withTaskGroup(of: Void.self) { group in
             for gate in all { group.addTask { await gate.willSleep() } }
         }
     }
 
-    /// `kIOMessageSystemHasPoweredOn`. The same path a returning network path takes,
-    /// because the masters were already dropped at the will-sleep message.
+    /// `kIOMessageSystemHasPoweredOn`: the wake path, unless a look at the clocks has
+    /// already run it for this sleep (`WakeWatch`).
+    public func poweredOn() async {
+        if var watch = wakeWatch {
+            let runs = watch.didWake(at: clockReading())
+            wakeWatch = watch
+            guard runs else {
+                Log.agent.notice(
+                    "wake from sleep: the wake path has already run for this sleep, which the clocks saw first")
+                return
+            }
+        }
+        await runWakePath(trigger: "wake from sleep")
+    }
+
+    /// The wake path, run by hand (`sshdrive debug power did-wake`). It runs whatever the
+    /// clocks say, and counts as the run for the sleep they last saw.
     public func didWake(trigger: String) async {
+        wakeWatch?.wakePathRan(at: clockReading())
+        await runWakePath(trigger: trigger)
+    }
+
+    /// The same path a returning network path takes: every gate resets its breaker and
+    /// checks or restores its connection - the masters were dropped at the will-sleep
+    /// message, if there was one - and every location sweeps.
+    private func runWakePath(trigger: String) async {
+        wakePathRuns += 1
+        lastWake = (trigger, environment.clock.now())
         for gate in gates.values { await gate.didWake(trigger: trigger) }
         // A full sweep on the way back from any outage, so changes made while the Mac was
         // asleep are caught rather than waiting for a file to be touched.
-        for detector in detectors.values { await detector.requestFullSweep(reason: "wake") }
+        for detector in detectors.values { await detector.requestFullSweep(reason: trigger) }
+    }
+
+    /// Starts the look at the clocks, once. The timer counts sleep, so the look a sleep
+    /// made due goes off as soon as the Mac wakes, dark wake included; one on uptime would
+    /// still owe the rest of its interval.
+    private func startWakeWatch() {
+        guard wakeWatchTimer == nil else { return }
+        let watch = WakeWatch(at: clockReading())
+        wakeWatch = watch
+        let clock = environment.clock
+        let interval = watch.lookSeconds
+        wakeWatchTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                await clock.sleep(continuousSeconds: interval)
+                guard !Task.isCancelled, let self else { return }
+                await self.lookAtTheClocks()
+            }
+        }
+    }
+
+    /// One look: a sleep long enough to matter runs the wake path, whether or not a power
+    /// message announced it. A dark wake delivers none (MQ-084).
+    private func lookAtTheClocks() async {
+        guard var watch = wakeWatch else { return }
+        let asleep = watch.look(at: clockReading())
+        wakeWatch = watch
+        guard let asleep else { return }
+        let trigger = "wake from a \(Int(asleep.rounded())) s sleep, seen on the clocks"
+        Log.agent.notice("\(trigger, privacy: .public)")
+        await runWakePath(trigger: trigger)
+    }
+
+    private func clockReading() -> ChangeDetectionLadder.ClockReading {
+        ChangeDetectionLadder.ClockReading(
+            continuous: environment.clock.continuousTime(), uptime: environment.clock.uptime())
+    }
+
+    /// What the wake path has done, for `sshdrive debug power`: how often it ran, how
+    /// many sleeps the clocks saw, how many did-wake messages found it already run, and
+    /// the last run's trigger and wall-clock time.
+    public func wakeReport() -> [String: Any] {
+        var report: [String: Any] = [
+            "runs": wakePathRuns,
+            "sleepsSeenOnClocks": wakeWatch?.sleepsSeen ?? 0,
+            "messagesAlreadyAnswered": wakeWatch?.messagesAlreadyAnswered ?? 0,
+        ]
+        if let lastWake {
+            report["lastTrigger"] = lastWake.trigger
+            report["lastAt"] = lastWake.at
+        }
+        return report
     }
 
     /// `NWPathMonitor` reported a change: every gate learns the path, a lost path drops

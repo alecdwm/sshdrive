@@ -422,6 +422,10 @@ public protocol AgentClock: TimeSource {
     /// Monotonic seconds that run on while the Mac sleeps. Less `uptime()`, they are how
     /// long it has slept, which no step of the wall clock can move.
     func continuousTime() -> Double
+    /// Returns once `continuousTime()` has moved `seconds` on, or early when the calling
+    /// task is cancelled. A deadline that passes while the Mac sleeps goes off as soon as
+    /// it wakes, where `sleep(seconds:)`, on uptime, still owes the rest of its interval.
+    func sleep(continuousSeconds seconds: Double) async
 }
 
 /// The system clock, and the only implementation that ships. Its two monotonic readings
@@ -434,6 +438,12 @@ public struct SystemAgentClock: AgentClock {
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+    /// `ContinuousClock` is the clock `continuousTime()` reads: `CLOCK_MONOTONIC_RAW` on
+    /// Darwin and `CLOCK_BOOTTIME` on Linux.
+    public func sleep(continuousSeconds seconds: Double) async {
+        guard seconds > 0 else { return }
+        try? await Task.sleep(for: .seconds(seconds), clock: .continuous)
     }
 }
 

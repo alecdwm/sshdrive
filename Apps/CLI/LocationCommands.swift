@@ -561,8 +561,12 @@ struct Status: ParsableCommand {
                 }
                 if let last = watch["lastCycle"] as? [String: Any] {
                     let seconds = last["seconds"] as? Double ?? 0
-                    print("         last \((last["full"] as? Bool == true) ? "full sweep" : "cycle") "
-                        + "\(CapabilityRendering.age(last["at"] as? Double ?? 0)): "
+                    let full = last["full"] as? Bool == true
+                    // A full sweep names what asked for it: a reconnect, a wake, the
+                    // 30-minute insurance pass.
+                    let why = full ? ((last["reason"] as? String).map { " (\($0))" } ?? "") : ""
+                    print("         last \(full ? "full sweep" : "cycle") "
+                        + "\(CapabilityRendering.age(last["at"] as? Double ?? 0))\(why): "
                         + "\(last["changed"] as? Int ?? 0) changed, "
                         + "\(last["deleted"] as? Int ?? 0) deleted, "
                         + "\(last["held"] as? Int ?? 0) held, "
