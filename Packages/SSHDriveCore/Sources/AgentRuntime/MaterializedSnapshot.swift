@@ -17,6 +17,10 @@ import Foundation
 ///
 /// A lock rather than an actor: it is read from off every actor - that is the point - and
 /// it holds two fields.
+///
+/// Its times are readings of the clock that counts sleep (`AgentClock.continuousTime()`),
+/// so an entry taken before the Mac slept is as old as the sleep made it, and no step of
+/// the wall clock makes an old entry look fresh.
 public final class MaterializedSnapshot: @unchecked Sendable {
     /// How old an entry `status` will still use. One TTL pass (five minutes) is the
     /// natural bound: past it the pass has been round again and recorded a newer one, so
@@ -49,7 +53,7 @@ public final class MaterializedSnapshot: @unchecked Sendable {
     ) -> [String]? {
         lock.lock()
         defer { lock.unlock() }
-        guard everRecorded, now - takenAt <= seconds, now >= takenAt else { return nil }
+        guard everRecorded, now - takenAt <= seconds else { return nil }
         return identifiers
     }
 

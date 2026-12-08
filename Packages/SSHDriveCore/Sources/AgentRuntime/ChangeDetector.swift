@@ -14,6 +14,14 @@ import SSHProcess
 /// three-minute sweep of a large tree in front of every `item(for:)` fallback and every
 /// fetch. This actor holds the schedule and the tier, calls into the runtime for the parts
 /// that touch the index, and holds nothing while it waits.
+///
+/// The schedule - the cadence, the touch window, the insurance pass, the sweep's timeout
+/// backoff - and the ladder's holds are measured on the clock that counts sleep
+/// (`AgentClock.continuousTime()`): the time the Mac slept has passed for the server and
+/// for the user, and a step of the wall clock, by NTP or by hand, moves none of them. What
+/// measures time awake - how long a tier has run, how long a cycle took, how long `add`
+/// waits for the helper - is on uptime. The wall clock is read only for what is stored in
+/// the index or shown as a time of day.
 public actor ChangeDetector {
     /// How often `settleHelper` looks again while `add` is waiting. On the injected
     /// clock, so the wait is bounded in model time and costs a scenario nothing (`P9`).
@@ -30,9 +38,14 @@ public actor ChangeDetector {
     private var sleeper: Task<Void, Never>?
     /// The cadence: every 60 s while the user has touched the domain in the last 10
     /// minutes, every 10 min otherwise. A touch is a File Provider request that was not a
-    /// system request, or a CLI command naming the location.
+    /// system request, or a CLI command naming the location. Both times are on the clock
+    /// that counts sleep.
     private var lastTouch: Double?
     private var lastCycle: Double = 0
+    /// When this detector last ran a full pass, on the clock that counts sleep: what the
+    /// 30-minute insurance pass is measured from. Nil until the first cycle, which is
+    /// always a full one. The index keeps the wall-clock time as well, for `status`.
+    private var lastFullSweepAt: Double?
     private var cycles = 0
     /// What has asked for a full sweep since the last one, in the order it asked and each
     /// reason once (`requestFullSweep`). On reconnect after any outage every tier first
@@ -94,16 +107,18 @@ public actor ChangeDetector {
 
     public init(locationID: String, runtime: LocationRuntime, location: Location,
          capabilities: ChangeDetectionLadder.ServerCapabilities,
-         environment: AgentEnvironment = .unconfigured,
-         now: Double? = nil) {
+         environment: AgentEnvironment = .unconfigured) {
         self.locationID = locationID
         self.runtime = runtime
         self.environment = environment
         self.watchMode = location.watchMode
         self.ladder = ChangeDetectionLadder(
             watchMode: location.watchMode, capabilities: capabilities,
-            now: now ?? environment.clock.now())
+            now: environment.clock.continuousTime())
     }
+
+    /// The clock the schedule and the ladder are measured on.
+    private var continuousNow: Double { environment.clock.continuousTime() }
 
     // MARK: Lifecycle
 
@@ -180,10 +195,13 @@ public actor ChangeDetector {
         nudge()
     }
 
-    private func secondsUntilNextCycle(now: Double? = nil) -> Double {
+    /// On the clock that counts sleep, and slept on uptime, which runs with it while the
+    /// Mac is awake: a cycle that fell due while it slept runs within one turn of the
+    /// loop after the wake.
+    private func secondsUntilNextCycle() -> Double {
         guard !paused else { return 5 }
         if cycleRequested { return 0 }
-        let now = now ?? environment.clock.now()
+        let now = continuousNow
         var due = PollSchedule.nextFire(
             lastCycle: lastCycle, lastTouch: lastTouch, now: now,
             lastCycleSeconds: lastCycleSeconds)
@@ -197,8 +215,11 @@ public actor ChangeDetector {
 
     // MARK: Triggers
 
-    /// Records a touch, which is what paces the poll cadence.
-    public func noteTouch(now: Double? = nil) { lastTouch = now ?? environment.clock.now() }
+    /// Records a touch, which is what paces the poll cadence. `continuousNow` is a reading
+    /// of the clock that counts sleep, for a scenario that places the touch itself.
+    public func noteTouch(continuousNow: Double? = nil) {
+        lastTouch = continuousNow ?? self.continuousNow
+    }
 
     /// A reconnect, a returning network path, a wake, the extension handing out a fresh
     /// working-set anchor, or the helper's stream starting, ending or losing events. Every
@@ -219,8 +240,7 @@ public actor ChangeDetector {
     /// touched location and up to 10 min on an idle one, and on a location a transient
     /// failure had dropped to sweep, never.
     public func connectionCameUp() async {
-        let now = environment.clock.now()
-        if ladder.noteConnected(now: now) {
+        if ladder.noteConnected(now: continuousNow) {
             Log.agent.notice(
                 "\(self.locationID, privacy: .public): the connection is back; climbing to \(self.ladder.tier.rawValue, privacy: .public)"
             )
@@ -264,12 +284,10 @@ public actor ChangeDetector {
     /// A new connection may be a different server: a NAS that came back with a busybox
     /// `find` where there was GNU, or an account that lost its shell.
     public func applyCapabilities(
-        _ capabilities: ChangeDetectionLadder.ServerCapabilities, watchMode: WatchMode,
-        now: Double? = nil
+        _ capabilities: ChangeDetectionLadder.ServerCapabilities, watchMode: WatchMode
     ) {
         self.watchMode = watchMode
-        ladder.applyCapabilities(
-            capabilities, watchMode: watchMode, now: now ?? environment.clock.now())
+        ladder.applyCapabilities(capabilities, watchMode: watchMode, now: continuousNow)
     }
 
     /// `materializedItemsDidChange` from the extension. The root set's `materialized`
@@ -287,7 +305,7 @@ public actor ChangeDetector {
     public func materializedChanged(identifiers: [String]?) async {
         // Published for `sshdrive status`, which needs the same set for its Cache and Pins
         // lines and has no business draining the replica a third time.
-        runtime.materialized.record(identifiers, at: environment.clock.now())
+        runtime.materialized.record(identifiers, at: continuousNow)
         _ = try? await runtime.refreshRootSet(materializedIdentifiers: identifiers)
     }
 
@@ -299,31 +317,35 @@ public actor ChangeDetector {
 
     // MARK: One cycle
 
+    /// One cycle. The wall-clock time goes only on what the cycle stores in the index -
+    /// root rows, held deletions and their re-checks, the last full sweep - because what
+    /// is stored outlives the agent; the schedule and the ladder are read from the clock
+    /// that counts sleep.
     @discardableResult
-    public func runCycle(forceFull: Bool = false, now: Double? = nil) async
-        -> LocationRuntime.ChangeApplication
-    {
+    public func runCycle(forceFull: Bool = false) async -> LocationRuntime.ChangeApplication {
         guard !cycleInProgress else { return LocationRuntime.ChangeApplication() }
         cycleInProgress = true
         cycleRequested = false
         let clock = environment.clock
-        defer { cycleInProgress = false; lastCycle = clock.now() }
-        let now = now ?? clock.now()
+        defer { cycleInProgress = false; lastCycle = clock.continuousTime() }
+        let now = clock.now()
+        let elapsedNow = continuousNow
 
         // A transient failure holds the tier down for a bounded backoff and not beyond
         // it; the cycle is where the hold is noticed to have expired.
-        if ladder.climbBack(now: now) {
+        if ladder.climbBack(now: elapsedNow) {
             Log.agent.notice(
                 "\(self.locationID, privacy: .public): the transient failure has expired; climbing back to \(self.ladder.tier.rawValue, privacy: .public)"
             )
             await runtime.setWatchTier(ladder.tier.rawValue)
         }
         // A tier that has been running long enough to be believed forgets the failures
-        // that preceded it, so the next backoff starts at 2 s again.
-        if let started = await helper?.startedAt,
-            now - started >= ChangeDetectionLadder.stabilitySeconds
+        // that preceded it, so the next backoff starts at 2 s again. Running is time awake:
+        // a helper the Mac slept through may already be gone on the server.
+        if let running = await helper?.runningSinceUptime,
+            clock.uptime() - running >= ChangeDetectionLadder.stabilitySeconds
         {
-            ladder.noteTierHealthy(now: now)
+            ladder.noteTierHealthy(now: elapsedNow)
         }
 
         // The cycle's own stopwatch, on the agent's clock like every other time here: a
@@ -338,7 +360,7 @@ public actor ChangeDetector {
         let pending = await environment.replica.pendingItems(locationID: locationID)
         let materialized = await environment.replica.materializedIdentifiers(
             locationID: locationID)
-        runtime.materialized.record(materialized, at: environment.clock.now())
+        runtime.materialized.record(materialized, at: elapsedNow)
         // A download does not hold a deletion. The pending set lists one that has not
         // finished as well as an edit (`MQ-086`), and one under a directory deleted on the
         // server never finishes while the row is there, so a hold for it would last for
@@ -367,7 +389,7 @@ public actor ChangeDetector {
         }
         // "a sweep still runs every 30 min as insurance against missed events."
         if reasons.isEmpty,
-            PollSchedule.insuranceDue(lastFullSweep: await runtime.lastFullSweep(), now: now)
+            PollSchedule.insuranceDue(lastFullSweep: lastFullSweepAt ?? -.infinity, now: elapsedNow)
         {
             reasons = ["30-minute insurance sweep"]
         }
@@ -402,9 +424,9 @@ public actor ChangeDetector {
         // starting it is a minute with no change detection at all, which is worse than the
         // tier it is nominally running.
         if !handledByHelper, ladder.tier >= .sweep, ladder.capabilities.hasFind,
-            sweepBackoff.skipsSweep(now: now)
+            sweepBackoff.skipsSweep(now: elapsedNow)
         {
-            let until = Int(((sweepBackoff.skipUntil ?? now) - now).rounded(.up))
+            let until = Int(((sweepBackoff.skipUntil ?? elapsedNow) - elapsedNow).rounded(.up))
             sweepNote =
                 "\(sweepBackoff.consecutiveTimeouts) sweep(s) in a row timed out; polling for another \(until) s"
             application = await runtime.runPollCycle(fullSweep: full, now: now)
@@ -417,16 +439,17 @@ public actor ChangeDetector {
             } catch {
                 if case RemoteSweep.Failure.timedOut = error {
                     sweepBackoff.sweepTimedOut(
-                        now: environment.clock.now(),
+                        now: continuousNow,
                         interval: PollSchedule.interval(
-                            lastTouch: lastTouch, now: now,
+                            lastTouch: lastTouch, now: elapsedNow,
                             lastCycleSeconds: environment.clock.uptime() - started))
                 }
                 let text = (error as? LocalizedError)?.errorDescription ?? "\(error)"
                 if !standingIn, ChangeDetector.permanence(of: error) == .permanent {
                     // The account has no shell after all: a fact about the server, held for
                     // this connection.
-                    ladder.recordRuntimeFailure(reason: text, permanence: .permanent, now: now)
+                    ladder.recordRuntimeFailure(
+                        reason: text, permanence: .permanent, now: continuousNow)
                     await runtime.setWatchTier(ladder.tier.rawValue)
                     Log.agent.error(
                         "\(self.locationID, privacy: .public): the sweep failed (\(text, privacy: .public)); dropping to \(self.ladder.tier.rawValue, privacy: .public) for this connection"
@@ -456,7 +479,10 @@ public actor ChangeDetector {
         application.released += rechecks.released
         application.listedDirectories += rechecks.listedDirectories
 
-        if full { await runtime.setLastFullSweep(now) }
+        if full {
+            lastFullSweepAt = elapsedNow
+            await runtime.setLastFullSweep(now)
+        }
         cycles += 1
 
         if !application.isEmpty {
@@ -658,8 +684,7 @@ public actor ChangeDetector {
             return
         }
         helperNote = reason
-        ladder.recordRuntimeFailure(
-            reason: reason, permanence: .permanent, now: environment.clock.now())
+        ladder.recordRuntimeFailure(reason: reason, permanence: .permanent, now: continuousNow)
         await runtime.setWatchTier(ladder.tier.rawValue)
         // The loop has to be awake when the 30 minutes are up.
         nudge()
@@ -672,9 +697,7 @@ public actor ChangeDetector {
     /// loop is woken so the retry happens when the hold ends.
     private func holdHelper(reason: String) async {
         helperNote = reason
-        if ladder.recordRuntimeFailure(
-            reason: reason, permanence: .transient, now: environment.clock.now())
-        {
+        if ladder.recordRuntimeFailure(reason: reason, permanence: .transient, now: continuousNow) {
             await runtime.setWatchTier(ladder.tier.rawValue)
         }
         nudge()
@@ -704,17 +727,18 @@ public actor ChangeDetector {
     /// The elapsed time and the poll interval are both the injected clock's (`P9`), so
     /// the bound is a value a scenario can drive rather than six real seconds in a test
     /// suite: `SQ-077` says the deployment and its stream end with the connection, which
-    /// is precisely the case where nothing settles and this has to give up.
+    /// is precisely the case where nothing settles and this has to give up. Both are on
+    /// uptime, the clock the poll interval sleeps on.
     @discardableResult
     public func settleHelper(timeout: TimeInterval = HelperSettle.addSeconds) async -> Bool {
         let clock = environment.clock
-        let started = clock.now()
+        let started = clock.uptime()
         while true {
             var running = false
             if let helper { running = await helper.state == .running }
             let step = HelperSettle.step(
                 tierIsHelper: ladder.tier == .helper, streamRunning: running,
-                refusal: helperNote, elapsed: clock.now() - started,
+                refusal: helperNote, elapsed: clock.uptime() - started,
                 timeout: timeout)
             switch step {
             case .done: return running
@@ -826,8 +850,7 @@ public actor ChangeDetector {
         // channel that was killed, a helper that was reaped, a stream that went silent or
         // a wrapper whose heartbeat lapsed says nothing about whether the server can run
         // one.
-        let now = environment.clock.now()
-        if ladder.recordRuntimeFailure(reason: reason, permanence: .transient, now: now) {
+        if ladder.recordRuntimeFailure(reason: reason, permanence: .transient, now: continuousNow) {
             await runtime.setWatchTier(ladder.tier.rawValue)
             requestFullSweep(reason: "the helper stream died")
             nudge()
@@ -934,12 +957,13 @@ public actor ChangeDetector {
         // never the Mac's wall clock measured against a server timestamp: the second form
         // folds the whole clock difference into the window, and a server a few minutes
         // behind would then be swept with a window of nothing. The
-        // arithmetic is `SweepWindow.forCycle`'s, where `H4` exercises it.
+        // arithmetic is `SweepWindow.forCycle`'s, where `H4` exercises it, and the clock
+        // is `sweepServerTimeTaken()`'s.
         let stored = await runtime.sweepServerTime()
-        let takenAt = await runtime.sweepServerTimeTakenAt()
+        let taken = await runtime.sweepServerTimeTaken()
         let window = SweepWindow.forCycle(
-            lastAppliedServerTime: stored, takenAt: takenAt,
-            now: environment.clock.now(),
+            lastAppliedServerTime: stored, takenAt: taken?.at,
+            now: taken?.now ?? environment.clock.now(),
             clockSkewSeconds: clockSkewSeconds, full: full)
 
         let flavour: FindFlavour
@@ -982,11 +1006,17 @@ public actor ChangeDetector {
 
     // MARK: Status
 
-    /// `now` is a parameter so a scenario can ask what the schedule says at a moment of
-    /// its choosing - eleven minutes after the last touch, say - rather than living
-    /// through it (`H9`, `H10`). Every caller in the agent takes the default.
-    public func status(now: Double? = nil) async -> [String: Any] {
-        let now = now ?? environment.clock.now()
+    /// `continuousNow` is a parameter so a scenario can ask what the schedule says at a
+    /// moment of its choosing - eleven minutes after the last touch, say - rather than
+    /// living through it (`H9`, `H10`). It is a reading of the clock that counts sleep,
+    /// which the schedule and the ladder are measured on, and every caller in the agent
+    /// takes the default. The history's times are on that clock too and are given as
+    /// wall-clock times of day, counted back from the wall clock as it reads now.
+    public func status(continuousNow: Double? = nil) async -> [String: Any] {
+        let now = continuousNow ?? self.continuousNow
+        let wallClock = environment.clock.now()
+        let elapsedClock = self.continuousNow
+        func timeOfDay(_ moment: Double) -> Double { wallClock - (elapsedClock - moment) }
         var out: [String: Any] = [
             "tier": ladder.tier.rawValue,
             "watchMode": watchMode.rawValue,
@@ -1035,12 +1065,12 @@ public actor ChangeDetector {
             out["downgrades"] = ladder.downgrades.map {
                 var entry: [String: Any] = [
                     "from": $0.from.rawValue, "to": $0.to.rawValue, "reason": $0.reason,
-                    "at": $0.at,
+                    "at": timeOfDay($0.at),
                     "permanence": $0.liftedAt == nil ? $0.permanence.rawValue : "lifted",
                     "count": $0.count,
                 ]
-                if let lifted = $0.liftedAt { entry["liftedAt"] = lifted }
-                if $0.count > 1 { entry["firstAt"] = $0.firstAt }
+                if let lifted = $0.liftedAt { entry["liftedAt"] = timeOfDay(lifted) }
+                if $0.count > 1 { entry["firstAt"] = timeOfDay($0.firstAt) }
                 return entry
             }
         }

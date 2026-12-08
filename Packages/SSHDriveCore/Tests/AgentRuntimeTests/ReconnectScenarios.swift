@@ -74,18 +74,16 @@ extension AgentScenarios {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", watchMode: .auto)
             let runtime = try await harness.manager.runtime(for: location)
-            // The ladder runs on the agent's clock, which `status` counts the hold down
-            // against; the cycles below are offsets from the same base.
-            let t0 = harness.clock.now()
+            // The ladder runs on the agent's clock that counts sleep, which `status` counts
+            // the hold down against and the harness drives.
             let detector = ChangeDetector(
                 locationID: location.id, runtime: runtime, location: location,
-                capabilities: Self.helperCapable, environment: harness.environment,
-                now: t0)
+                capabilities: Self.helperCapable, environment: harness.environment)
             #expect(await detector.currentTier() == .helper)
 
             // The connection this location has is one with no exec channel, so the deployment
             // meets a transport failure - the shape of a channel that died under it.
-            _ = await detector.runCycle(now: t0)
+            _ = await detector.runCycle()
             #expect(await detector.currentTier() == .sweep, "F8: dropped one tier")
 
             var status = await detector.status()
@@ -97,7 +95,8 @@ extension AgentScenarios {
             #expect(downgrades.last?["permanence"] as? String == "transient")
 
             // The cycle after the hold expires climbs back, unprompted.
-            _ = await detector.runCycle(now: t0 + 3)
+            harness.clock.advance(3)
+            _ = await detector.runCycle()
             status = await detector.status()
             #expect(status["downgrades"] as? [[String: Any]] != nil)
             #expect(
@@ -117,18 +116,15 @@ extension AgentScenarios {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", watchMode: .auto)
             let runtime = try await harness.manager.runtime(for: location)
-            let t0 = harness.clock.now()
             let detector = ChangeDetector(
                 locationID: location.id, runtime: runtime, location: location,
-                capabilities: Self.helperCapable, environment: harness.environment,
-                now: t0)
+                capabilities: Self.helperCapable, environment: harness.environment)
 
-            var now = t0
             for round in 1...4 {
-                _ = await detector.runCycle(now: now)
+                _ = await detector.runCycle()
                 #expect(await detector.currentTier() == .sweep, "round \(round): the failure held it")
                 await detector.connectionWentAway(reason: "the link went")
-                now += 30
+                harness.clock.advance(30)
                 await detector.connectionCameUp()
                 // The reconnect climbs the tier back at once; the deployment then fails again
                 // on the new connection, which is the hold this round is measured by.
@@ -145,7 +141,7 @@ extension AgentScenarios {
                     remaining <= ChangeDetectionLadder.firstRetrySeconds,
                     "F9: round \(round)'s hold is the 2 s one, not a compounded one")
                 #expect(remaining <= ChangeDetectionLadder.retryCapSeconds)
-                now += 30
+                harness.clock.advance(30)
             }
             await detector.stop()
             await harness.manager.dropRuntime(locationID: location.id)
@@ -611,6 +607,61 @@ extension AgentScenarios {
                     "F15: \(location.nickname) did not reconnect")
             }
             for (location, _) in gates { await harness.manager.dropRuntime(locationID: location.id) }
+        }
+
+        /// **F16** - the attended window lasts its five minutes whatever the wall clock does.
+        /// A key-agent location whose agent was not ready waits behind the locked screen for
+        /// the user, and a command typed for it opens the window in which a call may connect
+        /// it anyway (a user logged in over `ssh`). The wall clock stepping an hour back once
+        /// the window has closed does not open it again, and stepping two hours forward while
+        /// it is open does not close it (docs/design/secrets.md).
+        @Test func f16TheAttendedWindowIsNotMovedByTheWallClock() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", agentDependent: true)
+            _ = try await harness.manager.runtime(for: location)
+            await harness.manager.detector(locationID: location.id)?.stop()
+            await harness.manager.evictor(locationID: location.id)?.stop()
+            await harness.quiesceConnects()
+            let gate = try #require(await harness.manager.gate(locationID: location.id))
+
+            // The key agent is not ready and nobody is at the Mac.
+            harness.presence.set(idleSeconds: 3600, screenLocked: true)
+            harness.launcher.fail(
+                classification: .keyAgentNotReady, stderr: "Permission denied (publickey).")
+            let before = harness.launcher.attempts
+            await gate.drop(reason: "the link went")
+            await harness.settle { harness.launcher.attempts == before + 1 }
+            await harness.settle {
+                await gate.report()["lastClassification"] as? String == "keyAgentNotReady"
+            }
+            #expect(await gate.report()["lastClassification"] as? String == "keyAgentNotReady")
+            // Past the first backoff, so only the screen holds the location back: the
+            // retry it schedules finds the screen locked and makes no attempt.
+            harness.clock.advance(CircuitBreaker.firstBackoffSeconds * 1.2 + 0.1)
+            await harness.settle()
+            let waiting = harness.launcher.attempts
+            _ = try? await gate.acquire()
+            #expect(harness.launcher.attempts == waiting, "F16: a call waits for the user")
+
+            // The window closes after its five minutes, and an hour back on the wall clock
+            // does not open it again.
+            await gate.noteUserAtTerminal()
+            harness.clock.advance(ConnectionGate.attendedSeconds + 1)
+            harness.clock.jumpWallClock(by: -3600)
+            _ = try? await gate.acquire()
+            await harness.settle()
+            #expect(
+                harness.launcher.attempts == waiting,
+                "F16: a step of the wall clock back reopened the attended window")
+
+            // Two hours forward while it is open does not close it: the call connects.
+            await gate.noteUserAtTerminal()
+            harness.clock.jumpWallClock(by: 7200)
+            harness.launcher.succeed()
+            _ = try await gate.acquire()
+            #expect(harness.launcher.attempts == waiting + 1, "F16: one attempt, in the window")
+            #expect(await gate.isConnected)
+            await harness.manager.dropRuntime(locationID: location.id)
         }
 
         /// A server that can run the helper as far as the probe can tell: `auto` tries the

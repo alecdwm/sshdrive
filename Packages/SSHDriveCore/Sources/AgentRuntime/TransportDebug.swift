@@ -140,7 +140,7 @@ public enum TransportDebug {
             }
         }
 
-        let started = Date()
+        let started = BootClocks.uptime()
         var bytes: Int64 = 0
         var failure = ""
         var snapshotVersion = ""
@@ -176,7 +176,7 @@ public enum TransportDebug {
             "path": pathString,
             "class": kind == .background ? "background" : "foreground",
             "bytes": bytes,
-            "seconds": Date().timeIntervalSince(started).rounded(toPlaces: 3),
+            "seconds": (BootClocks.uptime() - started).rounded(toPlaces: 3),
             "contentVersion": snapshotVersion,
             "error": failure,
             "peakRunning": statistics.peakRunning,
@@ -259,7 +259,7 @@ public enum TransportDebug {
                 await runtime.cancel(transferID: transferID)
             }
         }
-        let started = Date()
+        let started = BootClocks.uptime()
         var failure = ""
         var size: Int64 = 0
         do {
@@ -270,7 +270,7 @@ public enum TransportDebug {
         } catch {
             failure = error.localizedDescription
         }
-        let seconds = Date().timeIntervalSince(started)
+        let seconds = BootClocks.uptime() - started
         return try ControlCommands.json([
             "path": pathString,
             "megabytes": megabytes,

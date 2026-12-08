@@ -201,6 +201,42 @@ extension AgentScenarios {
             #expect(clock.now() - start < 21)
         }
 
+        /// The SFTP client's deadlines are on the clock that counts sleep, in model time as
+        /// in the agent: ten seconds into a handshake the server never answers, the wall
+        /// clock steps an hour forward and the handshake is still waiting; it then steps two
+        /// hours back and the handshake still fails at its 20 s.
+        @Test func aStepOfTheWallClockMovesNoSFTPDeadline() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let clock = VirtualAgentClock()
+            let master = StubMaster { SilentStream() }
+            var configuration = SFTPClient.Configuration()
+            configuration.clock = clock
+
+            let attempt = Task {
+                try await SSHBackedTransport.establish(
+                    master: master, location: location, uploadTag: "t0000000",
+                    clock: clock, sftpConfiguration: configuration)
+            }
+            let start = clock.continuousTime()
+            try await Self.drive(clock) { clock.continuousTime() - start >= 10 }
+            clock.jumpWallClock(by: 3600)
+            _ = await clock.advanceToNextDeadline()
+            // Real time for a failure the step set off to reach the master.
+            try await Task.sleep(nanoseconds: 200_000_000)
+            #expect(
+                await master.shutdowns == 0,
+                "an hour forward on the wall clock failed the handshake")
+
+            clock.jumpWallClock(by: -7200)
+            try await Self.drive(clock) { await master.shutdowns > 0 }
+            await #expect(throws: (any Error).self) { try await attempt.value }
+            let elapsed = clock.continuousTime() - start
+            #expect(elapsed >= 20, "the 20 s metadata deadline, in model time")
+            #expect(
+                elapsed < 21, "two hours back on the wall clock held the handshake past its 20 s")
+        }
+
         // MARK: Helpers
 
         /// Advances the driven clock to each next deadline until `done` holds, polling in

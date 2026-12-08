@@ -742,8 +742,7 @@ extension LocationRuntime {
         (try? index.meta(IndexSchema.MetaKey.sweepServerTime)).flatMap { $0 }.flatMap(Int64.init)
     }
 
-    public func setSweepServerTime(_ value: Int64, localNow: Double? = nil) {
-        let localNow = localNow ?? environment.clock.now()
+    public func setSweepServerTime(_ value: Int64) {
         try? index.setMeta(IndexSchema.MetaKey.sweepServerTime, String(value))
         // Our own clock at the moment that server stamp was stored. The next window is
         // the *elapsed* time since then, measured here and applied to the server's value,
@@ -751,13 +750,29 @@ extension LocationRuntime {
         // clock's absolute value entering into it. Subtracting a server timestamp from the
         // Mac's wall clock instead would fold the whole skew into the window, which is
         // precisely what the rule exists to avoid.
+        sweepServerTimeTakenContinuous = environment.clock.continuousTime()
         try? index.setMeta(
-            IndexSchema.MetaKey.sweepServerTime + "_local", String(localNow))
+            IndexSchema.MetaKey.sweepServerTime + "_local", String(environment.clock.now()))
     }
 
-    /// Our own clock when the stored server stamp was written, or nil when there is none.
-    public func sweepServerTimeTakenAt() -> Double? {
-        Double((try? index.meta(IndexSchema.MetaKey.sweepServerTime + "_local")).flatMap { $0 } ?? "")
+    /// When the stored server stamp was written, with the same clock's reading now, or
+    /// nil when there is none: what `SweepWindow.forCycle` measures the elapsed time on.
+    ///
+    /// The clock that counts sleep for a stamp this agent stored, because the server's
+    /// clock runs on while the Mac sleeps and a window that left the sleep out would miss
+    /// what changed meanwhile, and because a step of the wall clock does not move it: a
+    /// step back would otherwise shrink the window to its one-minute floor and the sweep
+    /// would miss everything older until the insurance pass. A stamp an earlier run of
+    /// the agent stored has only the wall-clock time the index keeps.
+    public func sweepServerTimeTaken() -> (at: Double, now: Double)? {
+        if let continuous = sweepServerTimeTakenContinuous {
+            return (continuous, environment.clock.continuousTime())
+        }
+        guard
+            let wall = Double(
+                (try? index.meta(IndexSchema.MetaKey.sweepServerTime + "_local")).flatMap { $0 } ?? "")
+        else { return nil }
+        return (wall, environment.clock.now())
     }
 
     public func lastFullSweep() -> Double {

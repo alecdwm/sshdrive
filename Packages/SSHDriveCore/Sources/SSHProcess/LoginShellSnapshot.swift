@@ -123,9 +123,8 @@ public enum LoginShellSnapshotReader {
         let stream = PipeByteStream(readFD: spawned.stdoutFD, writeFD: -1, label: "login-shell")
         var parser = SentinelParser(
             sentinel: sentinel, expectsALeadingNUL: true, expectsAClosingSentinel: true)
-        let deadline = Date().addingTimeInterval(timeout)
         do {
-            try await stream.drain(deadline: deadline) { chunk in
+            try await stream.drain(timeout: timeout) { chunk in
                 parser.append(chunk)
                 return parser.sawClosingSentinel
             }

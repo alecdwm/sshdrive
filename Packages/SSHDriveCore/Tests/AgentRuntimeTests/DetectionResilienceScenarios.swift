@@ -297,6 +297,198 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: R30-R33 - a step of the wall clock moves no interval
+
+        /// **R30** - the ladder's hold. The wrapper gives up on the helper and the location
+        /// sweeps for the ladder's 2 s; the Mac's wall clock then steps an hour forward, and
+        /// the hold is still there with its own seconds left, and ends on them. A second
+        /// death holds for 4 s, the wall clock steps two hours back, and the location is at
+        /// the helper again within seconds rather than two hours.
+        @Test func r30AStepOfTheWallClockMovesNoLadderHold() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                harness.host.expireHelperWrappers()
+                // Read inside the ladder's 2 s hold, in steps short enough not to pass it.
+                harness.maxStep = 0.25
+                let recorded = try await harness.run(
+                    until: { !(await Self.downgrades(harness)).isEmpty }, within: 1.5)
+                #expect(recorded, "R30: the death was recorded")
+
+                harness.jumpMacWallClock(by: 3600)
+                let forward = await harness.detectorStatus()
+                #expect(forward["tier"] as? String == "sweep", "R30: an hour forward ended the hold")
+                let left = forward["retryingHigherTierInSeconds"] as? Double ?? 0
+                #expect(left > 0 && left <= 2, "R30: the hold keeps its own 2 s: \(left) s left")
+                let climbed = try await harness.run(
+                    until: { await harness.helperIsRunning() }, within: 10)
+                #expect(climbed, "R30: and the location climbs back when they are up")
+
+                harness.host.expireHelperWrappers()
+                let held = try await harness.run(
+                    until: { await harness.detectorStatus()["tier"] as? String == "sweep" },
+                    within: 1.5)
+                #expect(held, "R30: the second death was recorded")
+                harness.jumpMacWallClock(by: -7200)
+                harness.maxStep = 1
+                let back = try await harness.run(
+                    until: { await harness.helperIsRunning() }, within: 10)
+                #expect(back, "R30: two hours back on the wall clock stretched the hold")
+
+                ResilienceScenarios.changeTheServer(harness)
+                harness.maxStep = 5
+                try await harness.run(for: 180)
+                await Self.expectConverged(harness, "R30")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R31** - the poll schedule and the eviction loop. At the sweep tier a location
+        /// the user has touched sweeps every minute; the Mac's wall clock stepping an hour
+        /// back costs it no sweep, and the eviction pass still comes within its five
+        /// minutes. Two hours forward do not end the touch's ten minutes, which end when
+        /// ten minutes have passed.
+        @Test func r31AStepOfTheWallClockMovesNoCadence() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                try await harness.run(for: 10)
+                let id = harness.location.id
+                let evictor = try #require(await harness.manager.evictor(locationID: id))
+                harness.manager.noteDomainTouched(id)
+                let first = harness.host.sweepCount
+                let swept = try await harness.run(
+                    until: { harness.host.sweepCount > first }, within: 65)
+                #expect(swept, "R31: a touched location sweeps within the minute")
+
+                harness.jumpMacWallClock(by: -3600)
+                let afterBack = harness.host.sweepCount
+                let again = try await harness.run(
+                    until: { harness.host.sweepCount > afterBack }, within: 65)
+                #expect(again, "R31: an hour back on the wall clock put off the next sweep")
+                let passBefore = await evictor.lastPass["at"] as? Double
+                let wait = await evictor.secondsUntilNextPass()
+                #expect(wait <= CacheEvictor.interval, "R31: the next eviction pass is \(wait) s away")
+                try await harness.run(for: wait + 5)
+                let passAfter = await evictor.lastPass["at"] as? Double
+                #expect(
+                    passAfter != nil && passAfter != passBefore,
+                    "R31: the eviction pass ran on its five minutes")
+
+                harness.manager.noteDomainTouched(id)
+                try await harness.run(for: 1)
+                harness.jumpMacWallClock(by: 7200)
+                let forward = await harness.detectorStatus()
+                #expect(forward["active"] as? Bool == true, "R31: two hours forward ended the touch")
+                #expect(
+                    forward["intervalSeconds"] as? Double == PollSchedule.activeInterval,
+                    "R31: and with it the minute's cadence: \(forward["intervalSeconds"] ?? "?")")
+                let afterForward = harness.host.sweepCount
+                let still = try await harness.run(
+                    until: { harness.host.sweepCount > afterForward }, within: 65)
+                #expect(still, "R31: the sweeps go on every minute")
+
+                try await harness.run(for: PollSchedule.touchWindow)
+                let idle = await harness.detectorStatus()
+                #expect(idle["active"] as? Bool == false, "R31: the ten minutes end on time")
+                await Self.expectConverged(harness, "R31")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R32** - the permanent verdict's 30 minutes. A refusal about the server holds the
+        /// location at the sweep for the connection, and an hour forward on the wall clock
+        /// neither lifts it nor makes it decided again. Once the server is fixed, two hours
+        /// back do not put the re-decision off: it comes at the 30 minutes, on the same
+        /// connection.
+        @Test func r32AStepOfTheWallClockMovesNoPermanentVerdict() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 10)
+                let attempts = harness.host.attempts.count
+                Self.setCacheOwner(harness, uid: 4242)
+                harness.host.killHelpers()
+                try await harness.run(for: 60)
+                #expect(await harness.detectorStatus()["tier"] as? String == "sweep")
+
+                harness.jumpMacWallClock(by: 3600)
+                try await harness.run(for: 120)
+                let forward = await harness.detectorStatus()
+                #expect(forward["tier"] as? String == "sweep", "R32: still held")
+                let permanent = await Self.downgrades(harness).filter {
+                    $0["permanence"] as? String == "permanent"
+                }
+                #expect(
+                    permanent.count == 1 && permanent.first?["count"] as? Int == 1,
+                    "R32: an hour forward lifted the verdict and it was made again: \(permanent)")
+                let recheck = forward["permanentRecheckInSeconds"] as? Double ?? 0
+                #expect(
+                    recheck > 25 * 60 && recheck < 28 * 60,
+                    "R32: the re-decision is still most of 30 minutes away: \(recheck) s")
+
+                Self.setCacheOwner(harness, uid: harness.host.uid)
+                harness.jumpMacWallClock(by: -7200)
+                try await harness.run(for: 22 * 60)
+                let held = await harness.detectorStatus()["tier"] as? String
+                #expect(held == "sweep", "R32: held until the 30 minutes are up")
+                try await harness.run(for: 8 * 60)
+                #expect(
+                    harness.host.attempts.count == attempts,
+                    "the connection was never replaced, so only the expiry can have lifted it")
+                await Self.expectConverged(harness, "R32")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R33** - the sweep's window, which is the time since the last sweep's server
+        /// stamp as the Mac measures it. The server changes just after a sweep, five minutes
+        /// pass with no other, and the Mac's wall clock steps an hour back: the next sweep
+        /// still reaches back over the five minutes and finds the change, rather than looking
+        /// at the last minute alone and leaving it to the 30-minute insurance pass.
+        @Test func r33AStepOfTheWallClockNarrowsNoSweepWindow() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                try await harness.run(for: 10)
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                // The scenario runs the cycles, so the two sweeps are exactly these two.
+                await detector.setPaused(true)
+                try await harness.perform("a sweep that stores its server stamp") {
+                    _ = await detector.runCycle()
+                }
+                ResilienceScenarios.changeTheServer(harness)
+                try await harness.run(for: 300)
+                #expect(await harness.indexRow("during-outage.txt") == nil, "R33: not swept yet")
+
+                harness.jumpMacWallClock(by: -3600)
+                let sweeps = harness.host.sweepCount
+                try await harness.perform("the next sweep") { _ = await detector.runCycle() }
+                #expect(harness.host.sweepCount == sweeps + 1)
+                #expect(
+                    await harness.indexRow("during-outage.txt") != nil,
+                    "R33: an hour back on the wall clock narrowed the window to its last minute")
+                #expect(await harness.indexRow("old.txt") == nil, "R33: and the deletion")
+
+                await detector.setPaused(false)
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "R33")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: R4 - one stream per connection
 
         /// **R4**, twenty times - the master killed abruptly. The reconnect and the cycle

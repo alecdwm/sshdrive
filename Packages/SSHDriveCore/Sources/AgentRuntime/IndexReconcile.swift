@@ -139,7 +139,7 @@ enum IndexReconcile {
         reopenReader: @Sendable () -> Void,
         reopen: @Sendable () throws -> IndexWriter
     ) async -> (writer: IndexWriter?, report: Report) {
-        let began = Date()
+        let began = BootClocks.uptime()
         var report = Report()
         var live = writer
         let files = FileManager.default
@@ -158,7 +158,7 @@ enum IndexReconcile {
                 )
                 owe(theWalkOn: live, locationID: locationID, report: &report)
             }
-            report.seconds = Date().timeIntervalSince(began)
+            report.seconds = BootClocks.uptime() - began
             return (live, report)
         }
 
@@ -180,7 +180,7 @@ enum IndexReconcile {
                 // against the replica before anything is re-enumerated. A backup is a
                 // point in the past, so even a clean restore owes the walk.
                 owe(theWalkOn: live, locationID: locationID, report: &report)
-                report.seconds = Date().timeIntervalSince(began)
+                report.seconds = BootClocks.uptime() - began
                 return (live, report)
             }
         }
@@ -206,7 +206,7 @@ enum IndexReconcile {
             )
             reopenReader()
             report.state = "failed"
-            report.seconds = Date().timeIntervalSince(began)
+            report.seconds = BootClocks.uptime() - began
             return (live, report)
         }
 
@@ -227,7 +227,7 @@ enum IndexReconcile {
                     )
                     reopenReader()
                     report.state = "failed"
-                    report.seconds = Date().timeIntervalSince(began)
+                    report.seconds = BootClocks.uptime() - began
                     return (live, report)
                 }
             }
@@ -239,7 +239,7 @@ enum IndexReconcile {
         // rather than rows that are not there yet.
         owe(theWalkOn: live, locationID: locationID, report: &report)
         reopenReader()
-        report.seconds = Date().timeIntervalSince(began)
+        report.seconds = BootClocks.uptime() - began
         return (live, report)
     }
 
@@ -339,8 +339,10 @@ enum IndexReconcile {
         deadline: TimeInterval = 300,
         itemCap: Int = 500_000
     ) async -> Report {
-        let began = Date()
-        let expiry = began.addingTimeInterval(deadline)
+        let began = BootClocks.uptime()
+        // On uptime, so a step of the wall clock neither cuts the walk short nor lets it
+        // stall every call for longer than the deadline.
+        let expiry = began + deadline
         var report = Report()
 
         // Set first and cleared last. On the recovery path it is already set; on
@@ -364,7 +366,7 @@ enum IndexReconcile {
             Log.agent.error(
                 "\(locationID, privacy: .public): no user-visible URL for the domain root, so the reconcile walk cannot run"
             )
-            report.seconds = Date().timeIntervalSince(began)
+            report.seconds = BootClocks.uptime() - began
             return report
         }
 
@@ -388,7 +390,7 @@ enum IndexReconcile {
             rootRow = try writer.ensureRoot()
         } catch {
             report.errors.append("the root row could not be created: \(error.localizedDescription)")
-            report.seconds = Date().timeIntervalSince(began)
+            report.seconds = BootClocks.uptime() - began
             return report
         }
 
@@ -407,7 +409,7 @@ enum IndexReconcile {
         ]
 
         while let directory = stack.popLast() {
-            if Date() >= expiry {
+            if BootClocks.uptime() >= expiry {
                 report.hitLimit = "deadline"
                 break
             }
@@ -433,7 +435,7 @@ enum IndexReconcile {
             // would keep the index locked for the whole directory.
             var resolved: [ResolvedEntry] = []
             for entry in entries {
-                if Date() >= expiry {
+                if BootClocks.uptime() >= expiry {
                     report.hitLimit = "deadline"
                     break
                 }
@@ -596,7 +598,7 @@ enum IndexReconcile {
             )
         }
 
-        report.seconds = Date().timeIntervalSince(began)
+        report.seconds = BootClocks.uptime() - began
         Log.agent.notice(
             "\(locationID, privacy: .public): reconcile walked \(report.walked, privacy: .public) replica entries, created \(report.rowsCreated, privacy: .public) rows, adopted \(report.identifiersAdopted, privacy: .public) identifiers, left \(report.pendingLeftUnversioned, privacy: .public) pending items unversioned, restored \(report.pinsRestored, privacy: .public) pin markers in \(Int(report.seconds), privacy: .public) s"
         )
@@ -627,11 +629,12 @@ enum IndexReconcile {
 
     /// The identifier the system already knows for one replica path, which is the whole
     /// point of the walk. Under a deadline of its own, like every other call the agent
-    /// makes into File Provider, and never longer than the walk's own.
+    /// makes into File Provider, and never longer than the walk's own, whose `expiry` is
+    /// on uptime.
     private static func replicaIdentifier(
-        at url: URL, locationID: String, expiry: Date, replica: any ReplicaControlling
+        at url: URL, locationID: String, expiry: Double, replica: any ReplicaControlling
     ) async -> String? {
-        let remaining = min(Deadline.fileProviderSeconds, max(1, expiry.timeIntervalSinceNow))
+        let remaining = min(Deadline.fileProviderSeconds, max(1, expiry - BootClocks.uptime()))
         // A path that answers for another domain is not ours to write a row for. The
         // adapter applies that filter, because it is the only side that sees the domain
         // the system named; it should not be possible under our own mount anyway.

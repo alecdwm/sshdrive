@@ -210,7 +210,7 @@ enum AgentSecretsDebug {
         process.standardOutput = output
         process.standardError = errors
 
-        let started = Date()
+        let started = BootClocks.uptime()
         try process.run()
         secrets.broker.attach(pid: process.processIdentifier, argv: argv, to: token)
 
@@ -233,7 +233,7 @@ enum AgentSecretsDebug {
             "argv": argv,
             "askpass": askpass,
             "exitStatus": Int(process.terminationStatus),
-            "seconds": Date().timeIntervalSince(started),
+            "seconds": BootClocks.uptime() - started,
             "stdout": out.trimmingCharacters(in: .whitespacesAndNewlines),
             "stderr": err.trimmingCharacters(in: .whitespacesAndNewlines),
             "prompts": info?.invocations ?? 0,

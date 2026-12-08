@@ -749,7 +749,7 @@ extension AgentScenarios {
                 locationID: location.id)
 
             let first = harness.clock.now()
-            var application = await detector.runCycle(forceFull: true, now: first)
+            var application = await detector.runCycle(forceFull: true)
             #expect(application.held == 31, "N12: 30 in bulk and the directory with the edit")
 
             /// The held-deletion lines of one `status`, and its held rows by path.
@@ -788,12 +788,12 @@ extension AgentScenarios {
 
             // The late re-check, and the second, on time. The 30 photos are gone for
             // good; the edit's hold outlives both re-checks.
-            application = await detector.runCycle(now: harness.clock.now())
+            application = await detector.runCycle()
             #expect(application.listedDirectories > 0, "N12: the overdue re-check ran")
             harness.clock.advance(
                 MassDeletionGuard.secondRecheck - MassDeletionGuard.firstRecheck - 100)
             #expect(harness.clock.now() == first + MassDeletionGuard.secondRecheck)
-            application = await detector.runCycle(now: harness.clock.now())
+            application = await detector.runCycle()
             #expect(application.deleted == 30, "N12: the bulk hold ran its course")
 
             harness.clock.advance(60)
@@ -809,7 +809,7 @@ extension AgentScenarios {
             #expect(lines.first?["recheckAt"] == nil, "N12: and status does not print it")
 
             // Every cycle re-lists it and holds it again while the edit waits.
-            application = await detector.runCycle(now: harness.clock.now())
+            application = await detector.runCycle()
             #expect(application.held >= 1, "N12: held again")
             #expect(try await status().lines.first?["awaitingUpload"] as? Bool == true)
 
@@ -817,7 +817,7 @@ extension AgentScenarios {
             // deletion, its re-checks long done.
             harness.replica.setPendingItems([], locationID: location.id)
             harness.clock.advance(60)
-            application = await detector.runCycle(now: harness.clock.now())
+            application = await detector.runCycle()
             #expect(application.deleted >= 1, "N12: applied once nothing waits to upload")
             (lines, rows) = try await status()
             #expect(lines.isEmpty && rows.isEmpty, "N12: nothing is held")

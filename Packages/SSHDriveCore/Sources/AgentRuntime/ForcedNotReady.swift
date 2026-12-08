@@ -11,19 +11,20 @@ public final class ForcedNotReady: @unchecked Sendable {
     public static let shared = ForcedNotReady()
 
     private let lock = NSLock()
-    private var until: [String: Date] = [:]
+    /// On the clock that counts sleep, which no step of the wall clock moves.
+    private var until: [String: Double] = [:]
 
     public init() {}
 
     public func set(domainIdentifier: String, seconds: TimeInterval) {
         lock.lock()
-        until[domainIdentifier] = Date().addingTimeInterval(seconds)
+        until[domainIdentifier] = BootClocks.continuous() + seconds
         lock.unlock()
     }
 
     public func isActive(_ domainIdentifier: String) -> Bool {
         lock.lock(); defer { lock.unlock() }
         guard let deadline = until[domainIdentifier] else { return false }
-        return deadline > Date()
+        return deadline > BootClocks.continuous()
     }
 }

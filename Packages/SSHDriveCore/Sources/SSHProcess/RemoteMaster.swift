@@ -1,18 +1,24 @@
 import Foundation
 
-/// Wall-clock time and a sleep, as the deadline loops below `AgentRuntime` read them.
+/// Wall-clock time, a monotonic reading and a sleep, as the deadline loops below
+/// `AgentRuntime` read them.
 ///
 /// `AgentRuntime.AgentClock` refines this, so the agent hands its injected clock straight
 /// to `RemoteSweep`, `ServerProbe` and `SFTPClient`, which cannot see `AgentRuntime`. Every
-/// parameter that takes one defaults to `SystemTimeSource`, which is `Date()` and
-/// `Task.sleep`, so a call site that passes nothing behaves exactly as the system clock
-/// says.
+/// parameter that takes one defaults to `SystemTimeSource`, which is `Date()`,
+/// `ContinuousClock` and `Task.sleep`, so a call site that passes nothing behaves exactly
+/// as the system clock says.
 ///
-/// A deadline handed to `ByteStream.read(upTo:deadline:)` is built from `now()`, so a
-/// stream that is not a real pipe can compare it against the same clock.
+/// A deadline loop measures how long it has run on `continuousTime()`, which no step of
+/// the wall clock moves, and hands each `ByteStream.read(upTo:deadline:)` what is left of
+/// it as `deadline(after:)`: built from `now()` at the moment of the read, so a stream
+/// that is not a real pipe can compare it against the same clock.
 public protocol TimeSource: Sendable {
     /// Wall clock, seconds since 1970.
     func now() -> Double
+    /// Monotonic seconds that run on while the machine sleeps, from an origin of the
+    /// implementation's choosing: only differences mean anything.
+    func continuousTime() -> Double
     /// Returns after `seconds`, or early when the calling task is cancelled. It never
     /// throws: a cancelled sleep simply returns, as `try? await Task.sleep` does.
     func sleep(seconds: Double) async
@@ -25,10 +31,15 @@ public extension TimeSource {
     }
 }
 
-/// `Date()` and `Task.sleep`.
+/// `Date()`, `ContinuousClock` and `Task.sleep`.
 public struct SystemTimeSource: TimeSource {
     public init() {}
     public func now() -> Double { Date().timeIntervalSince1970 }
+    /// `ContinuousClock`, counted from the first reading in the process.
+    public func continuousTime() -> Double {
+        (ContinuousClock.now - SystemTimeSource.origin) / .seconds(1)
+    }
+    private static let origin = ContinuousClock.now
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))

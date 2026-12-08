@@ -81,6 +81,14 @@ The loop is woken when a hold is recorded and wakes for its expiry, permanent or
 otherwise a 2 s hold taken while the detector sleeps out its minute measures as a 21 s climb
 back.
 
+Holds are measured on the clock that counts sleep, never the wall clock, which NTP and the user
+step: on it a step forward would end every hold at once, and a step back would be added to every
+hold, an hour back keeping a 2 s hold for an hour (`R30`, `R32`). A sleep counts, as it does for
+the probe's 30 minutes ([offline behaviour](offline.md#after-a-connection-comes-up)). The 120 s
+a tier must run before the failures that preceded it are forgotten is time awake, on uptime: a
+helper the Mac slept through may be gone on the server. `status` gives the history's times as times
+of day, counted back from the wall clock as it reads when `status` runs.
+
 `sshdrive status` shows the tier, why a location is below the top, whether the downgrade is
 permanent or transient, for a transient one when the higher tier is tried next, and for a
 permanent one when the 30 minutes are up (`permanentRecheckInSeconds`). A permanent downgrade
@@ -139,6 +147,12 @@ becomes three times that cycle's duration, capped at the 30-minute insurance int
 `status` prints the reason on the watch line. Without the cap a slow tree sweeps without pause: a
 home directory measured on a real install (2026-09-05) swept in 56.8 s against a 60 s interval,
 and the one spare exec channel was never free for anything else.
+
+The 10 minutes since the last touch, the interval since the last cycle and the 30 minutes since
+the last full sweep are measured on the clock that counts sleep, so a step of the wall clock
+neither stalls the schedule nor ends a touch early (`R31`), and a cycle that fell due while the Mac
+slept runs within a minute of the wake. A cycle's own duration, which paces the next interval, is
+measured on uptime, so a cycle the Mac slept through does not read as a slow server.
 
 ### Reconnect
 
@@ -228,12 +242,18 @@ server that tier 1 otherwise does not. It is not used.
 
 - Every sweep script prints `date +%s` first.
 - The agent stores that value only after the sweep's results have been applied to the index.
-- The next sweep's `N` is the minutes between the stored value and the new one, rounded up, plus
-  one minute of overlap.
+- The next sweep's `N` is the minutes since the stored value was taken, rounded up, plus one
+  minute of overlap. `find` counts them back from the server's own clock; only their number
+  comes from the Mac, measured on its clock that counts sleep from the moment the value was
+  stored, so neither machine's wall clock moves the window: an hour's step back of the Mac's
+  would otherwise leave the window at its one-minute floor and every earlier change to the
+  insurance sweep (`R33`). After an agent restart the minutes are counted from the wall-clock
+  time stored beside the value, the one reading the restart keeps.
 - A truncated sweep stores nothing, so the next window still covers what it missed.
 
-Timed on the Mac's clock, a server running a few minutes behind would miss every change until the
-30-minute insurance sweep. Duplicates from the overlap are harmless because the result is diffed.
+A window starting at a time read off the Mac's clock would miss every change on a server running
+a few minutes behind until the 30-minute insurance sweep. Duplicates from the overlap are harmless
+because the result is diffed.
 
 ### Spellings that are not optional
 

@@ -188,9 +188,11 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
             // reader thread must not be parked on a full buffer.
             lock.broadcast()
             lock.unlock()
-            // A wall-clock timer rather than task cancellation: the reader thread is
-            // blocked in read(2) and cannot be interrupted, so the deadline has to be the
-            // caller's, and it must fire even if nothing is ever written again.
+            // A timer rather than task cancellation: the reader thread is blocked in
+            // read(2) and cannot be interrupted, so the deadline has to be the caller's, and
+            // it must fire even if nothing is ever written again. The time left is read off
+            // `deadline` once, here, and the timer runs on `DispatchTime`, which no step of
+            // the wall clock moves.
             let delay = deadline.timeIntervalSinceNow
             // `.distantFuture` means "no deadline"; adding it to a DispatchTime overflows.
             guard delay < 86_400 else { return }
@@ -266,14 +268,20 @@ public extension ByteStream {
         try await read(upTo: count, deadline: .distantFuture)
     }
 
-    /// Reads until the closure says stop or the deadline passes, handing every chunk over.
-    /// The only read loop in the module, so the deadline rule has one place to live.
+    /// Reads until the closure says stop or `timeout` seconds have passed, handing every
+    /// chunk over. The only read loop in the module, so the deadline rule has one place to
+    /// live: the time is measured on the clock that counts sleep and each read is handed
+    /// what is left of it, so a step of the wall clock neither ends the wait early nor
+    /// stretches it.
     func drain(
-        deadline: Date,
+        timeout: TimeInterval,
         onChunk: (Data) throws -> Bool
     ) async throws {
+        let deadline = ContinuousClock.now + .seconds(timeout)
         while true {
-            let chunk = try await read(upTo: 64 * 1024, deadline: deadline)
+            let remaining = ContinuousClock.now.duration(to: deadline) / .seconds(1)
+            let chunk = try await read(
+                upTo: 64 * 1024, deadline: Date().addingTimeInterval(remaining))
             if chunk.isEmpty { return }   // EOF
             if try onChunk(chunk) { return }
         }

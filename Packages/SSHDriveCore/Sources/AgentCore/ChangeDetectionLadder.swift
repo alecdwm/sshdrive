@@ -17,6 +17,11 @@ import SSHProcess
 /// Nothing on the File Provider side knows which tier is active; the content version
 /// format (docs/design/item-index.md) is the same at every tier so a tier change is
 /// invisible too.
+///
+/// Every `now` is a reading of one monotonic clock, and the agent passes the one that
+/// counts sleep (`AgentClock.continuousTime()`): the holds are time, asleep or not, and
+/// a step of the wall clock must neither end one early nor stretch it. The history's
+/// times are on the same clock, and `status` turns them into times of day.
 public struct ChangeDetectionLadder: Sendable, Equatable {
 
     /// The three tiers, ordered worst to best. `poll` is the floor: it
@@ -97,7 +102,8 @@ public struct ChangeDetectionLadder: Sendable, Equatable {
         public var from: Tier
         public var to: Tier
         public var reason: String
-        /// When it happened, or for a repeated failure when it last happened.
+        /// When it happened, or for a repeated failure when it last happened, on the
+        /// ladder's clock.
         public var at: Double
         /// Whether it cost the tier for the connection or only for a backoff. `status` says
         /// so, because a transient downgrade the location has already climbed out of

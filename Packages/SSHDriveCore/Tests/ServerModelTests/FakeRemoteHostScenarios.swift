@@ -150,7 +150,7 @@ final class FakeRemoteHostScenarios: XCTestCase {
         defer { channel.close() }
         let outcome = await RemoteSweep.collect(
             stream: channel.stream, sentinel: sentinel, usesPrintf: plan.usesPrintf,
-            deadline: Date().addingTimeInterval(30))
+            timeout: 30)
         channel.endInput()
         return outcome
     }
@@ -169,7 +169,7 @@ final class FakeRemoteHostScenarios: XCTestCase {
         defer { channel.close() }
         return await RemoteSweep.collect(
             stream: channel.stream, sentinel: sentinel, usesPrintf: plan.usesPrintf,
-            deadline: host.clock.deadline(after: 30), clock: host.clock)
+            timeout: 30, clock: host.clock)
     }
 }
 
@@ -182,5 +182,6 @@ private final class OffsetTime: TimeSource, @unchecked Sendable {
         set { lock.withLock { _offset = newValue } }
     }
     func now() -> Double { Date().timeIntervalSince1970 + offset }
+    func continuousTime() -> Double { SystemTimeSource().continuousTime() }
     func sleep(seconds: Double) async { await SystemTimeSource().sleep(seconds: seconds) }
 }

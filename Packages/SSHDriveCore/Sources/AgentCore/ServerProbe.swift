@@ -109,7 +109,9 @@ public enum ServerProbe {
     /// How many NUL-delimited records the script above prints.
     public static let recordCount = 11
 
-    /// `clock` bounds the read; the system clock unless a scenario drives one.
+    /// `clock` bounds the read; the system clock unless a scenario drives one. `timeout`
+    /// is measured on the clock that counts sleep, and each read is handed what is left of
+    /// it, so a step of the wall clock neither ends the wait early nor stretches it.
     public static func run(
         master: any RemoteMaster, timeout: TimeInterval = 25,
         clock: any TimeSource = SystemTimeSource()
@@ -139,11 +141,13 @@ public enum ServerProbe {
         result.shellPrefix = String(decoding: channel.prefix, as: UTF8.self)
 
         var payload = Data()
-        let deadline = clock.now() + timeout
+        let deadline = clock.continuousTime() + timeout
         do {
-            while clock.now() < deadline {
+            while true {
+                let remaining = deadline - clock.continuousTime()
+                guard remaining > 0 else { break }
                 let chunk = try await channel.stream.read(
-                    upTo: 16 * 1024, deadline: Date(timeIntervalSince1970: deadline))
+                    upTo: 16 * 1024, deadline: clock.deadline(after: remaining))
                 if chunk.isEmpty { break }
                 payload.append(chunk)
                 if payload.filter({ $0 == 0 }).count >= recordCount { break }

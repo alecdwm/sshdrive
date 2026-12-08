@@ -99,9 +99,8 @@ final class TestbedShellTests: XCTestCase {
 
             var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
             let started = Date()
-            let deadline = started.addingTimeInterval(20)
             do {
-                try await channel.stream.drain(deadline: deadline) { chunk in
+                try await channel.stream.drain(timeout: 20) { chunk in
                     parser.append(chunk)
                     return parser.sawClosingSentinel
                 }

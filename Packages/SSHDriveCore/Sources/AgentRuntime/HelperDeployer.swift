@@ -299,10 +299,14 @@ enum HelperDeployer {
         else { return Answers() }
         defer { channel.close() }
         var payload = Data()
-        let deadline = clock.now() + 20
-        while clock.now() < deadline, payload.filter({ $0 == 0 }).count < 3 {
-            guard let chunk = try? await channel.stream.read(
-                    upTo: 8 * 1024, deadline: Date(timeIntervalSince1970: deadline)),
+        // On uptime, each read given what is left, so a step of the wall clock does not
+        // move the bound.
+        let deadline = clock.uptime() + 20
+        while payload.filter({ $0 == 0 }).count < 3 {
+            let remaining = deadline - clock.uptime()
+            guard remaining > 0,
+                let chunk = try? await channel.stream.read(
+                    upTo: 8 * 1024, deadline: clock.deadline(after: remaining)),
                 !chunk.isEmpty
             else { break }
             payload.append(chunk)
@@ -335,11 +339,13 @@ enum HelperDeployer {
         guard let channel = try? await master.openExecChannel(script: script, readinessDeadline: 15)
         else { return Int64(clock.now()) }
         defer { channel.close() }
-        let deadline = clock.now() + 15
+        let deadline = clock.uptime() + 15
         var payload = Data()
-        while clock.now() < deadline, !payload.contains(0) {
-            guard let chunk = try? await channel.stream.read(
-                    upTo: 256, deadline: Date(timeIntervalSince1970: deadline)),
+        while !payload.contains(0) {
+            let remaining = deadline - clock.uptime()
+            guard remaining > 0,
+                let chunk = try? await channel.stream.read(
+                    upTo: 256, deadline: clock.deadline(after: remaining)),
                 !chunk.isEmpty
             else { break }
             payload.append(chunk)

@@ -411,21 +411,22 @@ public protocol AgentEndpoint: Sendable {
 
 // MARK: The clock
 
-/// Time, injected, as `AgentCore`'s clock-taking types already take it. `now()` is seconds
-/// since the reference the caller chose - the agent uses `timeIntervalSince1970` for
-/// schedules and uptime for the breaker, and every reading is answered here so a scenario
-/// can drive them together.
+/// Time, injected, as `AgentCore`'s clock-taking types already take it. `now()` is the
+/// wall clock, seconds since 1970, and the agent reads it only for what it stores or shows
+/// as a time of day. Every interval it decides on is measured on `uptime()`, where a sleep
+/// should not count, or on `continuousTime()`, where it should, because NTP and the user
+/// step the wall clock. Every reading is answered here so a scenario can drive them
+/// together.
 ///
-/// `now()` and `sleep(seconds:)` are `SSHProcess.TimeSource`'s, which is what lets the
-/// same clock reach the deadline loops in `AgentCore`, `SSHProcess` and `SFTP` that
-/// cannot see this module. A sleep returns early when its task is cancelled.
+/// `now()`, `continuousTime()` and `sleep(seconds:)` are `SSHProcess.TimeSource`'s, which
+/// is what lets the same clock reach the deadline loops in `AgentCore`, `SSHProcess` and
+/// `SFTP` that cannot see this module. `continuousTime()` less `uptime()` is how long the
+/// Mac has slept, which no step of the wall clock can move. A sleep returns early when its
+/// task is cancelled.
 public protocol AgentClock: TimeSource {
     /// Monotonic seconds that stop while the Mac sleeps, which is what the breaker's
     /// backoff is measured in.
     func uptime() -> Double
-    /// Monotonic seconds that run on while the Mac sleeps. Less `uptime()`, they are how
-    /// long it has slept, which no step of the wall clock can move.
-    func continuousTime() -> Double
     /// Returns once `continuousTime()` has moved `seconds` on, or early when the calling
     /// task is cancelled. A deadline that passes while the Mac sleeps goes off as soon as
     /// it wakes, where `sleep(seconds:)`, on uptime, still owes the rest of its interval.

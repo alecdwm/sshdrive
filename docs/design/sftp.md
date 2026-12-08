@@ -97,7 +97,8 @@ Every request carries a deadline:
 - for transfers, scaled by size and extended while bytes keep arriving.
 
 A request that misses it fails as `.serverUnreachable` and reports its channel dead
-([ssh](ssh.md#dead-connections)).
+([ssh](ssh.md#dead-connections)). The deadlines are measured on the clock that counts sleep, so
+no step of the wall clock fails a request early or holds one past its deadline.
 
 ## Status codes carry no errno
 

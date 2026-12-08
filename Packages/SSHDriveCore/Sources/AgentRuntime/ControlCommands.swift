@@ -363,9 +363,9 @@ public enum ControlCommands {
             if arguments["forgetStamp"] == "true" { await runtime.setSweepServerTime(0) }
             var report: [String: Any] = [:]
             if arguments["now"] == "true" || arguments["full"] == "true" {
-                let started = Date()
+                let started = BootClocks.uptime()
                 let application = await detector.runCycle(forceFull: arguments["full"] == "true")
-                report["ranSeconds"] = Date().timeIntervalSince(started)
+                report["ranSeconds"] = BootClocks.uptime() - started
                 report["changed"] = application.changed
                 report["deleted"] = application.deleted
                 report["held"] = application.held

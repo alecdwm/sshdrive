@@ -27,6 +27,9 @@ public actor CacheEvictor {
     private let environment: AgentEnvironment
     private var ttl: CacheTTL
     private var loop: Task<Void, Never>?
+    /// When the last pass ended, on the clock that counts sleep: the five minutes are time,
+    /// asleep or not, and no step of the wall clock moves them. The TTL itself is measured
+    /// on the times the index stores, which are the wall clock's (docs/design/eviction.md).
     private var lastRun: Double = 0
     private var running = false
     /// What the last pass did, for `status` and for the runbook.
@@ -53,12 +56,12 @@ public actor CacheEvictor {
 
     // MARK: Lifecycle
 
-    public func start(now: Double? = nil) {
+    public func start() {
         guard loop == nil else { return }
         // The first pass is one interval away, not at startup: a location that has just
         // mounted has just been listed, and the agent has no atime for anything yet.
         let clock = environment.clock
-        lastRun = now ?? clock.now()
+        lastRun = clock.continuousTime()
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
@@ -94,8 +97,6 @@ public actor CacheEvictor {
         )
     }
 
-    public func nextRunAt() -> Double { lastRun + CacheEvictor.interval }
-
     public func setTTLOverride(seconds: Double?) {
         ttlOverrideSeconds = seconds
         Log.agent.notice(
@@ -110,15 +111,19 @@ public actor CacheEvictor {
         return ttl.seconds
     }
 
-    private func secondsUntilNextPass() -> Double {
-        max(0, nextRunAt() - environment.clock.now())
+    /// How long until the timer's next pass, for the loop and for `status`.
+    public func secondsUntilNextPass() -> Double {
+        max(0, lastRun + CacheEvictor.interval - environment.clock.continuousTime())
     }
 
     // MARK: One pass
 
-    /// One walk of the materialized set. `force` ignores the TTL for the paths named,
-    /// which is what `sshdrive evict <name> <path>` does; with no paths it is the ordinary
-    /// pass, which `sshdrive evict <name>` triggers on demand.
+    /// One walk of the materialized set: the timer's pass, and the one `sshdrive evict
+    /// <name>` triggers on demand. `sshdrive evict <name> <path>` is `evictPath`.
+    ///
+    /// `now` is the wall-clock time the TTL is measured against, because the times it is
+    /// measured from - the last fetch the index stores, the replica's mtime - are the wall
+    /// clock's.
     @discardableResult
     public func runPass(
         reason: String, now: Double? = nil
@@ -126,10 +131,10 @@ public actor CacheEvictor {
         guard !running else { return ["skipped": "a pass is already running"] }
         running = true
         let clock = environment.clock
-        defer { running = false; lastRun = clock.now() }
+        defer { running = false; lastRun = clock.continuousTime() }
         let now = now ?? clock.now()
 
-        let started = clock.now()
+        let started = clock.uptime()
         guard let identifiers = await environment.replica.materializedIdentifiers(
             locationID: locationID)
         else {
@@ -137,7 +142,7 @@ public actor CacheEvictor {
             // "the user evicted everything".
             return ["skipped": "the system has no domain for this location"]
         }
-        runtime.materialized.record(identifiers, at: environment.clock.now())
+        runtime.materialized.record(identifiers, at: clock.continuousTime())
         let candidates = await withTimes(await rows(for: identifiers))
         let decisions = EvictionPlan.decide(candidates, ttl: effectiveTTLSeconds, now: now)
         let wanted = decisions.filter(\.evict).sorted { $0.lastUse < $1.lastUse }
@@ -170,7 +175,7 @@ public actor CacheEvictor {
         let pass: [String: Any] = [
             "reason": reason,
             "at": clock.now(),
-            "seconds": (clock.now() - started).rounded(toPlaces: 3),
+            "seconds": (clock.uptime() - started).rounded(toPlaces: 3),
             "ttl": ttlOverrideSeconds.map { "\(Int($0))s (debug override)" } ?? ttl.rawValue,
             "materializedFiles": totals.files,
             "materializedBytes": totals.bytes,
