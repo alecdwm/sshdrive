@@ -452,7 +452,7 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 152 ids in the fifteen families A to Q, and 137 of them are named in `Tests/`. The
+There are 155 ids in the fifteen families A to Q, and 140 of them are named in `Tests/`. The
 fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
 `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
 name the id. The R family's rows are the resilience suite's, named after the
@@ -574,6 +574,7 @@ fault they apply.
 | G12 | The agent's own `stat` under its mount is not gated |
 | G13 | Finder owns Download Now and Remove Download |
 | G14 | Our actions are one of a pair, top level, never on the sidebar |
+| G15 | Deleting a pinned item takes its pin |
 
 ### H - change detection
 
@@ -590,6 +591,8 @@ fault they apply.
 | H9 | A CLI command is a touch |
 | H10 | A cycle that eats its interval |
 | H11 | The mass-deletion guard's thresholds |
+| H12 | A pinned item is watched through its parent |
+| H13 | A root that has gone is read through its nearest ancestor |
 | H14 | The whole sweep in the channel's opening read |
 
 ### J - remote execution and the helper

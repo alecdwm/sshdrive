@@ -590,6 +590,166 @@ extension AgentScenarios {
                 missingCount: 30, knownNonHiddenCount: 40, isLocationRoot: false))
         }
 
+        // MARK: H12 - a pinned item is watched through its parent (docs/design/root-set.md)
+
+        /// **H12** - a pinned file is never a root, and a pinned directory's own name is
+        /// watched in the directory it sits in.
+        ///
+        /// docs/design/root-set.md: "Every root is a directory: a `readdir`, a `find
+        /// -maxdepth 1` and an inotify watch are things done to a directory. A pinned file
+        /// is never a root." A file taken for a root is `readdir`ed by every tier 0 cycle -
+        /// a refusal, an error line and a `modified` anchor for nothing, each time - and the
+        /// helper puts no watch on it at all. A pinned directory's recursive watch starts
+        /// inside it, so its own deletion is only an absence in its parent's listing.
+        ///
+        /// This is tier 0 and `debug roots`. The sweep and the helper take the same set
+        /// through `RootSet.sweepRoots`, and `DetectionResilienceScenarios` runs both
+        /// against the fake host.
+        @Test func h12APinnedItemIsWatchedThroughItsParent() async throws {
+            let harness = try AgentHarness()
+            let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
+            let file = "Documents/Reports/report-000.txt"
+            _ = try await harness.control("pin", ["name": "nas", "path": file])
+            _ = try await harness.control("pin", ["name": "nas", "path": "Media/Photos"])
+
+            // `debug roots` says why each root is there and how the sweep and the helper
+            // take it.
+            let report = try await harness.control("debug.roots", ["name": "nas"])
+            var roots: [String: [String: Any]] = [:]
+            for root in report["roots"] as? [[String: Any]] ?? [] {
+                roots[root["path"] as? String ?? ""] = root
+            }
+            #expect(roots[file] == nil, "H12: a pinned file is never a root")
+            #expect(roots["Documents/Reports"]?["reasons"] as? [String] == ["holdsPin"])
+            #expect(roots["Documents/Reports"]?["watch"] as? String == "shallow")
+            #expect(roots["Media/Photos"]?["reasons"] as? [String] == ["pinned"])
+            #expect(roots["Media/Photos"]?["watch"] as? String == "recursive")
+            #expect(
+                roots["Media"]?["reasons"] as? [String] == ["holdsPin"],
+                "H12: the pinned directory's own name is in its parent's listing")
+            #expect(roots["Media"]?["watch"] as? String == "shallow")
+
+            // The first cycle lists what the pins did not. After it, every cycle reads
+            // every root and finds nothing: no error and no anchor.
+            _ = await runtime.runPollCycle(fullSweep: true)
+            let quiet = try await runtime.currentSequence()
+            for _ in 0 ..< 2 {
+                let idle = await runtime.runPollCycle(fullSweep: false)
+                #expect(idle.isEmpty && idle.errors.isEmpty, "H12: an idle cycle: \(idle.errors)")
+            }
+            #expect(
+                try await runtime.currentSequence() == quiet,
+                "H12: no anchor while nothing changed")
+
+            // An edit on the server reaches the file's row through its directory's listing.
+            let edited = Data("edited on the server\n".utf8)
+            _ = try await runtime.applyFakeMutation(
+                .write(path: try RelativePath(string: file), contents: edited))
+            let editCycle = await runtime.runPollCycle(fullSweep: false)
+            #expect(editCycle.changed == 1 && editCycle.errors.isEmpty)
+            let (_, editedRow) = try await runtime.identifier(forPath: file)
+            #expect(editedRow.size == Int64(edited.count), "H12: the pinned file's edit is seen")
+            #expect(editedRow.pinState == 1)
+
+            // The pinned directory is deleted on the server. `Media`'s listing sees it go,
+            // and the deletion takes the marker and, with it, both roots.
+            _ = try await runtime.applyFakeMutation(
+                .delete(path: try RelativePath(string: "Media/Photos"), recursive: true))
+            let photos = await runtime.runPollCycle(fullSweep: false)
+            #expect(photos.deleted == 2, "H12: the directory and the file in it")
+            #expect(photos.errors.isEmpty)
+            var set = try await runtime.currentRootSet()
+            #expect(
+                set.entries.map { String(decoding: $0.path, as: UTF8.self) }
+                    == ["", "Documents/Reports"],
+                "H12: neither root outlives the pin")
+
+            // And the pinned file.
+            _ = try await runtime.applyFakeMutation(
+                .delete(path: try RelativePath(string: file), recursive: false))
+            let fileCycle = await runtime.runPollCycle(fullSweep: false)
+            #expect(fileCycle.deleted == 1 && fileCycle.errors.isEmpty)
+            #expect(try await runtime.pinMarkers().pinRoots.isEmpty)
+            set = try await runtime.currentRootSet()
+            #expect(set.entries.map(\.path) == [Data()], "H12: the `viewed` root is all that is left")
+
+            // Nothing lists what is gone.
+            let after = try await runtime.currentSequence()
+            let idle = await runtime.runPollCycle(fullSweep: false)
+            #expect(idle.isEmpty && idle.errors.isEmpty)
+            #expect(idle.listedDirectories == 1, "H12: the location root and nothing else")
+            #expect(try await runtime.currentSequence() == after)
+
+            await harness.manager.dropRuntime(locationID: id)
+        }
+
+        // MARK: H13 - a root that has gone is read through its parent
+
+        /// **H13** - a root the server no longer has is listed through the nearest
+        /// ancestor it does have.
+        ///
+        /// A deletion is only visible as an absence in the listing of the directory it was
+        /// in, and the parent of a `viewed` or `materialized` root need not be a root
+        /// itself. Listed only as itself, a root that has gone fails every cycle and its row
+        /// outlives it; and the catch-up sweep, which reads every root in one pass, would
+        /// end at the failure and leave the roots after it unread.
+        @Test func h13AGoneRootIsReadThroughItsNearestAncestor() async throws {
+            let harness = try AgentHarness()
+            let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
+            func stored() async throws -> [String] {
+                try await runtime.dumpRoots().map { String(decoding: $0.path, as: UTF8.self) }
+            }
+
+            // `Documents/Reports` opened in Finder; `Documents` never was.
+            _ = try await runtime.materializeAncestors(
+                of: try RelativePath(string: "Documents/Reports/report-000.txt"))
+            let (reports, _) = try await runtime.identifier(forPath: "Documents/Reports")
+            _ = try await runtime.enumerateItems(container: reports, pageToken: nil)
+            var roots = try await stored()
+            #expect(roots.contains("Documents/Reports") && !roots.contains("Documents"))
+
+            // Tier 0: gone on the server, it is read through `Documents`.
+            _ = try await runtime.applyFakeMutation(
+                .delete(path: try RelativePath(string: "Documents/Reports"), recursive: true))
+            let cycle = await runtime.runPollCycle(fullSweep: false)
+            #expect(cycle.deleted == 3, "H13: the directory and its two files")
+            #expect(cycle.errors.isEmpty)
+            roots = try await stored()
+            #expect(!roots.contains("Documents/Reports"), "H13: its `viewed` row went with it")
+            let idle = await runtime.runPollCycle(fullSweep: false)
+            #expect(idle.isEmpty && idle.errors.isEmpty)
+            #expect(idle.listedDirectories == 1, "H13: the location root and nothing else")
+
+            // The catch-up sweep: `Media/Photos` opened in Finder and then gone, and
+            // `Documents/Latest` opened with a file added since. The pass reads the first
+            // through `Media` and goes on to the second, which sorts after it.
+            _ = try await runtime.materializeAncestors(
+                of: try RelativePath(string: "Media/Photos/p1.jpg"))
+            let (photos, _) = try await runtime.identifier(forPath: "Media/Photos")
+            _ = try await runtime.enumerateItems(container: photos, pageToken: nil)
+            _ = try await runtime.applyFakeMutation(
+                .createDirectory(path: try RelativePath(string: "Documents/Latest"), mode: 0o755))
+            _ = try await runtime.materializeAncestors(
+                of: try RelativePath(string: "Documents/Latest"))
+            let (latest, _) = try await runtime.identifier(forPath: "Documents/Latest")
+            _ = try await runtime.enumerateItems(container: latest, pageToken: nil)
+            _ = try await runtime.applyFakeMutation(
+                .createFile(
+                    path: try RelativePath(string: "Documents/Latest/new.txt"),
+                    contents: Data("new".utf8), mode: 0o644))
+
+            await runtime.setCatchUpSweep(enabled: true)
+            let changes = try await runtime.applyFakeMutation(
+                .delete(path: try RelativePath(string: "Media/Photos"), recursive: true))
+            #expect(changes == 3, "H13: Photos and its file, and the new file after them")
+            #expect((try? await runtime.identifier(forPath: "Media/Photos")) == nil)
+            #expect((try? await runtime.identifier(forPath: "Documents/Latest/new.txt")) != nil)
+            roots = try await stored()
+            #expect(!roots.contains("Media/Photos"))
+
+            await harness.manager.dropRuntime(locationID: id)
+        }
+
         // MARK: Fixtures
 
         static func cacheRoot(_ index: Int) -> Data {

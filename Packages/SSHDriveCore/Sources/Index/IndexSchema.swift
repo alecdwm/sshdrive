@@ -89,7 +89,7 @@ public enum IndexSchema {
         -- on by IndexWriter.migrate() instead.
         CREATE TABLE IF NOT EXISTS roots (
             path BLOB NOT NULL,
-            reason TEXT NOT NULL,           -- materialized | pinned | viewed
+            reason TEXT NOT NULL,           -- materialized | viewed; pins are read from items.pin_state
             last_seen REAL NOT NULL,        -- when the reason was last refreshed; the viewed LRU key
             last_listed REAL NOT NULL DEFAULT 0,  -- when tier 0 last readdir'd it; the rotation key
             PRIMARY KEY (path, reason)

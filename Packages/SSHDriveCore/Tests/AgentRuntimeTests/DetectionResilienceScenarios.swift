@@ -506,5 +506,112 @@ extension AgentScenarios {
             }
             await harness.tearDown()
         }
+
+        // MARK: H12 at the helper and the sweep
+
+        /// **H12** at tier 2 - a pinned file and a pinned directory, two levels down in a
+        /// directory nothing else watches. The helper watches the directory each one sits
+        /// in, one level deep, so the file's edit and both deletions on the server arrive
+        /// as events, with no sweep, and each deletion takes its pin and its roots with it.
+        /// The pinned directory's own deletion is seen only there: on the directory's own
+        /// watch `IN_DELETE_SELF` reports nothing.
+        @Test func h12TheHelperWatchesPinnedItemsThroughTheirParents() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await Self.pinnedItemsAreWatchedThroughTheirParents(
+                    harness, at: .helper, within: 10)
+                await Self.expectConverged(harness, "H12 at tier 2")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **H12** at tier 1 - the same on a server this build carries no helper for. The
+        /// shallow `find` of each parent reports the edited file, and the parent itself
+        /// once a deletion has moved its ctime. A `find` of a root that has gone prints
+        /// nothing at all, and the parents are too deep for the location root's own
+        /// shallow `find` to report.
+        @Test func h12TheSweepWatchesPinnedItemsThroughTheirParents() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                try await Self.pinnedItemsAreWatchedThroughTheirParents(
+                    harness, at: .sweep, within: 700)
+                await Self.expectConverged(harness, "H12 at tier 1")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// Pins `work/notes/todo.txt` and `work/projects/app`, which nothing has listed,
+        /// lets the next cycle hand the tier the new root set, edits the file on the
+        /// server, and deletes both.
+        private static func pinnedItemsAreWatchedThroughTheirParents(
+            _ harness: ResilienceHarness, at tier: ChangeDetectionLadder.Tier,
+            within seconds: Double,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws {
+            let file = "work/notes/todo.txt"
+            let directory = "work/projects/app"
+            for path in ["work", "work/notes", "work/projects", directory] {
+                harness.host.makeDirectory(path)
+            }
+            harness.host.writeFile(file, text: "first\n")
+            harness.host.writeFile(directory + "/main.c", text: "int main(void) { return 0; }\n")
+            let base = harness.base
+            for path in [file, directory] {
+                _ = try await harness.perform("sshdrive pin nas \(path)") {
+                    _ = try await base.control("pin", ["name": "nas", "path": path])
+                }
+            }
+            let runtime = try await harness.currentRuntime()
+            let roots = try await runtime.currentRootSet().sweepRoots()
+            #expect(
+                Set(roots.shallow).isSuperset(of: [Data("work/notes".utf8), Data("work/projects".utf8)]),
+                "H12: the directory each pinned item is in is a shallow root: \(roots.shallow)",
+                sourceLocation: sourceLocation)
+            #expect(
+                roots.recursive == [Data(directory.utf8)],
+                "H12: only the pinned directory is a recursive root",
+                sourceLocation: sourceLocation)
+            try await harness.run(for: 70)
+
+            let sweeps = harness.host.sweepCount
+            let edited = "second, edited on the server\n"
+            harness.host.writeFile(file, text: edited)
+            let seen = try await harness.run(
+                until: { await harness.indexRow(file)?.size == Int64(edited.utf8.count) },
+                within: seconds)
+            #expect(seen, "H12: tier \(tier.rawValue) saw the edit", sourceLocation: sourceLocation)
+
+            for path in [file, directory] {
+                harness.host.delete(path)
+                let gone = try await harness.run(
+                    until: { await harness.indexRow(path) == nil }, within: seconds)
+                #expect(
+                    gone, "H12: tier \(tier.rawValue) saw \(path) deleted",
+                    sourceLocation: sourceLocation)
+            }
+            #expect(
+                await harness.detectorStatus()["tier"] as? String == tier.rawValue,
+                "H12: at the tier the scenario is about", sourceLocation: sourceLocation)
+            if tier == .helper {
+                #expect(
+                    harness.host.sweepCount == sweeps, "H12: with no sweep",
+                    sourceLocation: sourceLocation)
+            }
+            #expect(
+                try await runtime.pinMarkers().pinRoots.isEmpty, "H12: the pins went with them",
+                sourceLocation: sourceLocation)
+            let left = Set(try await runtime.currentRootSet().entries.map(\.path))
+            #expect(
+                left.isDisjoint(with: [
+                    Data("work/notes".utf8), Data("work/projects".utf8), Data(directory.utf8),
+                ]),
+                "H12: and so did their roots", sourceLocation: sourceLocation)
+        }
     }
 }

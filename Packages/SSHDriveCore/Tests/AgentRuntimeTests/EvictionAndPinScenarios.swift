@@ -749,6 +749,131 @@ extension AgentScenarios {
             #expect(times?.mtime == fetchedAt)
         }
 
+        // MARK: G15 - deleting a pinned item takes its pin
+
+        /// **G15** - a pinned item deleted by any route takes its marker, its roots and its
+        /// line in `pins.json` with it, and a path created again in its place is a new item
+        /// that nothing keeps.
+        ///
+        /// The marker is a column of the item's row (docs/design/pinning.md), so it goes
+        /// wherever the row goes. What has to go with it is what is derived from it outside
+        /// the row: the root set's `pinned` and `holdsPin` reasons, read from the markers
+        /// each time the set is built, and `pins.json`, the recovery copy a restore reads
+        /// the markers back from (docs/design/item-index.md). Left stale, a restore would
+        /// pin whatever is created at that path next. There are no tombstones (gotcha 9),
+        /// so the path created again is a new identifier with no marker.
+        ///
+        /// Every route a deletion takes into the index, for a pinned file and for a pinned
+        /// directory with a file in it: the extension's `deleteItem`, a tier 0 listing, a
+        /// sweep hit on the directory it was in, a helper `delete` event, the guard holding
+        /// a pending item until `accept-deletions`, and a reconnect's catch-up sweep.
+        @Test func g15DeletingAPinnedItemTakesItsPin() async throws {
+            for target in ["Documents/Reports/report-000.txt", "Media/Photos"] {
+                for route in DeletionRoute.allCases {
+                    try await Self.deletePinned(target, by: route)
+                }
+            }
+        }
+
+        /// The ways a deletion reaches the index (`G15`).
+        enum DeletionRoute: String, CaseIterable {
+            /// The user deletes it in Finder: the extension's `deleteItem`.
+            case finder
+            /// Deleted on the server, and a tier 0 listing of its directory finds it gone.
+            case poll
+            /// Deleted on the server, and a sweep reports the directory it was in.
+            case sweep
+            /// Deleted on the server, and the helper reports a `delete` event for it.
+            case helper
+            /// Deleted on the server while the system lists it as pending: the guard holds
+            /// the deletion and `accept-deletions` applies it.
+            case acceptDeletions
+            /// Deleted on the server, and a reconnect's catch-up sweep finds it gone.
+            case catchUp
+        }
+
+        /// One `G15` case, on a location of its own.
+        static func deletePinned(_ target: String, by route: DeletionRoute) async throws {
+            let what = "G15 (\(target), \(route.rawValue))"
+            let harness = try AgentHarness()
+            let (id, runtime) = try await Self.pinnedTree(harness)
+            _ = try await harness.control("pin", ["name": "nas", "path": target])
+            // Lists what the pin did not, so the cycles below start from a quiet index.
+            _ = await runtime.runPollCycle(fullSweep: true)
+            let path = try RelativePath(string: target)
+            let (identifier, row) = try await runtime.identifier(forPath: target)
+            #expect(row.pinState == 1, "\(what): pinned")
+            let gone = FakeMutation.delete(path: path, recursive: true)
+
+            switch route {
+            case .finder:
+                try await runtime.deleteItem(identifier: identifier, recursive: true)
+            case .poll:
+                _ = try await runtime.applyFakeMutation(gone)
+                let cycle = await runtime.runPollCycle(fullSweep: false)
+                #expect(cycle.deleted > 0 && cycle.errors.isEmpty, "\(what): \(cycle.errors)")
+            case .sweep:
+                _ = try await runtime.applyFakeMutation(gone)
+                let directory = Data("./".utf8) + (path.parent ?? .root).bytes
+                let hits = await runtime.applySweepHits([SweepHit(path: directory, type: "d")])
+                #expect(hits.deleted > 0 && hits.errors.isEmpty, "\(what): \(hits.errors)")
+            case .helper:
+                _ = try await runtime.applyFakeMutation(gone)
+                var event = HelperEvent(kind: .delete)
+                event.path = path.bytes
+                let events = await runtime.applyHelperEvents([event])
+                #expect(events.deleted > 0 && events.errors.isEmpty, "\(what): \(events.errors)")
+            case .acceptDeletions:
+                await runtime.setPendingPaths([path.bytes])
+                _ = try await runtime.applyFakeMutation(gone)
+                let cycle = await runtime.runPollCycle(fullSweep: false)
+                #expect(cycle.held == 1, "\(what): a pending item's deletion is held")
+                #expect(
+                    try await runtime.pinMarkers().pinRoots == [path.bytes],
+                    "\(what): and keeps its pin while it is held")
+                let applied = try await runtime.acceptDeletions(pathString: target)
+                #expect(applied == 1)
+            case .catchUp:
+                await runtime.setCatchUpSweep(enabled: true)
+                let changes = try await runtime.applyFakeMutation(gone)
+                #expect(changes > 0, "\(what): the catch-up sweep found it gone")
+            }
+
+            // The row and its marker went together.
+            #expect((try? await runtime.identifier(forPath: target)) == nil, "\(what): the row")
+            #expect(try await runtime.pinMarkers().pinRoots.isEmpty, "\(what): the marker")
+            // The root set reads the markers, so nothing is left there for the pin, and no
+            // stored root outlives the row.
+            let set = try await runtime.currentRootSet()
+            #expect(
+                set.entries.allSatisfy { $0.reasons.isDisjoint(with: [.pinned, .holdsPin]) },
+                "\(what): no root is left for the pin: \(set.entries.map(\.reasons))")
+            #expect(
+                !(try await runtime.dumpRoots()).contains { $0.path == path.bytes },
+                "\(what): no stored root at the path")
+            let sidecar = try JSONSerialization.jsonObject(
+                with: try Data(contentsOf: try GroupContainer.pinsURL(locationID: id)))
+            #expect(
+                Self.markerPairs(sidecar as? [String: Any] ?? [:]).isEmpty,
+                "\(what): pins.json was rewritten without it")
+
+            // Nothing lists what is gone.
+            let idle = await runtime.runPollCycle(fullSweep: false)
+            #expect(idle.isEmpty && idle.errors.isEmpty, "\(what): \(idle.errors)")
+
+            // Created again on the server: a new item, kept by nothing.
+            await runtime.setCatchUpSweep(enabled: false)
+            _ = try await runtime.applyFakeMutation(
+                row.type == "directory"
+                    ? .createDirectory(path: path, mode: 0o755)
+                    : .createFile(path: path, contents: Data("again\n".utf8), mode: 0o644))
+            _ = try await runtime.materializeAncestors(of: path)
+            let (again, fresh) = try await runtime.identifier(forPath: target)
+            #expect(again != identifier, "\(what): a new identifier (gotcha 9)")
+            #expect(fresh.pinState == 0 && !fresh.kept, "\(what): nothing keeps the new item")
+            await harness.manager.dropRuntime(locationID: id)
+        }
+
         // MARK: What the scenarios above stage
 
         /// `MQ-018`: a pending upload and a kept item are refused with **this** value, and
@@ -887,6 +1012,28 @@ extension AgentScenarios {
                 _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
             }
             return (location, runtime)
+        }
+
+        /// `debug.fake.add` with two files in `Documents/Reports` and a
+        /// `Media/Photos/p1.jpg` beside them, with the change detector stopped and the
+        /// catch-up sweep off, so nothing lists the location but the scenario. Only the
+        /// location root is `viewed`.
+        static func pinnedTree(_ harness: AgentHarness) async throws
+            -> (id: String, runtime: LocationRuntime)
+        {
+            let added = try await harness.control("debug.fake.add", ["name": "nas", "files": "2"])
+            let id = try #require(added["id"] as? String)
+            let detector = await harness.manager.detector(locationID: id)
+            await detector?.stop()
+            let runtime = try await harness.manager.runtime(domainIdentifier: id)
+            await runtime.setCatchUpSweep(enabled: false)
+            _ = try await runtime.applyFakeMutation(
+                .createDirectory(path: try RelativePath(string: "Media/Photos"), mode: 0o755))
+            _ = try await runtime.applyFakeMutation(
+                .createFile(
+                    path: try RelativePath(string: "Media/Photos/p1.jpg"),
+                    contents: Data("p1".utf8), mode: 0o644))
+            return (id, runtime)
         }
     }
 }

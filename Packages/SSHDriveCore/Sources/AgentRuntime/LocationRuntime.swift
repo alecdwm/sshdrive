@@ -588,6 +588,10 @@ public actor LocationRuntime {
     public func reconcile(directory: RelativePath, containerRow: IndexItem) async throws
         -> ReconcileResult
     {
+        // A listing deletes what it no longer finds, and a deleted item's pin marker goes
+        // with it; so does every row under a directory that stopped being one.
+        defer { noteDeletedMarkers() }
+
         // Never descend through a link: the container is re-`lstat`ed before anything is
         // done inside it, because SFTP `opendir` **follows** a symlink. Without this, a
         // directory replaced on the server by a link to `/etc` after it was enumerated is
@@ -812,7 +816,8 @@ public actor LocationRuntime {
     /// those paths are gone, whatever now sits at the name - and the row itself is
     /// rewritten from the fresh `lstat`, so the item the system next asks about is the
     /// link (or the file) that is really there. The symlink policy decides whether that
-    /// link is shown; the enumeration that found it fails either way.
+    /// link is shown; the enumeration that found it fails either way. The path leaves
+    /// the root set: there is no directory there to list.
     private func replaceDirectoryRow(
         _ directory: RelativePath, attributes: SFTPFileAttributes, containerRow: IndexItem
     ) throws {
@@ -822,6 +827,7 @@ public actor LocationRuntime {
         {
             try index.delete(identifier: row.identifier)
         }
+        try index.removeRoot(path: directory.bytes)
         guard let parentIdentifier = containerRow.parent,
             let parentRow = try index.item(identifier: parentIdentifier)
         else { return }
@@ -1622,6 +1628,8 @@ public actor LocationRuntime {
         try refuseWhileReconciling()
         guard let row = try index.item(identifier: identifier) else { return }
         let path = try RelativePath.fromIndexBytes(row.path)
+        // A pin on the item, or on anything under it, goes with it.
+        defer { noteDeletedMarkers() }
 
         // A local-only item (`hidden = 3`) has no remote content: the row and its bytes
         // are the whole item.
@@ -1725,20 +1733,22 @@ public actor LocationRuntime {
 
     /// The agent treats handing out a fresh working-set anchor exactly as it treats a
     /// reconnect: one full sweep of the root set at once, every difference becoming an
-    /// anchor after the fresh one.
+    /// anchor after the fresh one. Every root is read as the directory it is and a root
+    /// the server no longer has through its nearest surviving ancestor, the same way a
+    /// tier 0 cycle reads them (`listingDirectory`, `reconcileNearest`).
     public func runCatchUpSweep() async throws -> Int {
         guard catchUpSweepEnabled else {
             Log.agent.notice("catch-up sweep is disabled by a debug hook; skipping")
             return 0
         }
         var changes = 0
-        let roots = try index.roots()
-        var paths = Set(roots.map(\.path))
-        paths.insert(Data())
-        for pathBytes in paths.sorted(by: { $0.count < $1.count }) {
-            guard let containerRow = try index.item(path: pathBytes) else { continue }
-            let path = try RelativePath.fromIndexBytes(pathBytes)
-            let result = try await reconcile(directory: path, containerRow: containerRow)
+        var directories: Set<Data> = [Data()]
+        for root in try currentRootSet().tier0Cycle(fullSweep: true) {
+            if let directory = listingDirectory(for: root) { directories.insert(directory) }
+        }
+        var read: Set<Data> = []
+        for pathBytes in directories.sorted(by: { $0.count < $1.count }) {
+            let result = try await reconcileNearest(pathBytes, read: &read)
             changes += result.changed.count + result.deleted.count
         }
         return changes
@@ -1911,6 +1921,7 @@ public actor LocationRuntime {
                 }
                 try index.delete(identifier: row.identifier)
             }
+            noteDeletedMarkers()
             report["forgotten"] = true
         } else if let contentVersion {
             row.contentVersion = contentVersion

@@ -368,8 +368,9 @@ public enum ControlCommands {
             return try json(report)
 
         case "debug.roots":
-            // The root set as the index holds it, with the rotation the next tier 0
-            // cycle would take.
+            // The root set every tier reads - the stored reasons and the ones the pin
+            // markers give - with the rotation the next tier 0 cycle would take and how
+            // the sweep and the helper take each root.
             let runtime = try await resolveRuntime(arguments)
             if arguments["refresh"] == "true" {
                 let location = try await resolveLocation(arguments)
@@ -393,6 +394,9 @@ public enum ControlCommands {
                 ])
             }
             let set = try await runtime.currentRootSet()
+            let split = set.sweepRoots()
+            let recursive = Set(split.recursive)
+            let shallow = Set(split.shallow)
             return try json([
                 "count": set.entries.count,
                 "rotationPeriod": set.rotationPeriod(),
@@ -404,6 +408,9 @@ public enum ControlCommands {
                         "reasons": $0.reasons.map(\.rawValue).sorted(),
                         "lastSeen": $0.lastSeen,
                         "lastListed": $0.lastListed,
+                        // `covered`: a recursive root above it already walks it.
+                        "watch": recursive.contains($0.path)
+                            ? "recursive" : shallow.contains($0.path) ? "shallow" : "covered",
                     ] as [String: Any]
                 },
             ])
