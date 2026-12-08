@@ -20,7 +20,7 @@ no Mac, no VM, no network and no testbed. A bite-proof is a test showing what th
 | `SFTPWireScenarios` | L1, J8, J11, K12, N2 | a real SFTP v3 wire server; also the `SQ-027`/`SQ-028`/`SQ-029` wire rules and one `readlink` per link (`SQ-031`) |
 | `ShellScenarios` | J4, J5, J6, J7, J14, N4 | real shells. J14 is the login-shell snapshot per shell shape, with the bite-proof that a reader waiting for EOF is still waiting when its deadline fires |
 | `HelperShellScenarios` | J9, J10, J13 | the real Rust helper's self-digest against a same-size corruption, `ETXTBSY` over a running executable and the temp-name-and-rename that gets past it, and an exec channel that dies 255 with nothing on stderr, reported to the log with its status and its stderr |
-| `HeartbeatScenarios` | J1, J2, J3, J18 | real shells; J1 includes the bite-proof that a wrapper naming the ambient process group kills a sibling session |
+| `HeartbeatScenarios` | J1, J2, J3, J15, J18 | real shells; J1 includes the bite-proof that a wrapper naming the ambient process group kills a sibling session |
 | `SweepScenarios` | H1, H2, H3, H4, H5, H6, H7 | |
 | `NamesAndAttributesScenarios` | L7, L8 | the case collision the wire really carries, and the two bitmasks derived from a mode the server really reports |
 | `TransportScenarios` | K1, K2, K7, K9, K10, K11, K13, K14, N3, J12 | a stub `ssh` that `SSHMaster` spawns exactly as it spawns the real one |

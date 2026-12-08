@@ -27,7 +27,7 @@ numbering are expected and mean nothing.
 | File | Entries |
 |---|---|
 | [macos.md](macos.md) | 87 |
-| [servers.md](servers.md) | 83 |
+| [servers.md](servers.md) | 84 |
 
 ## Versions and servers
 
