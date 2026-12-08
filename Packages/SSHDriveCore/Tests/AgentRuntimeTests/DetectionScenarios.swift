@@ -4,6 +4,7 @@ import AgentRuntimeTestSupport
 import Config
 import Foundation
 import Index
+import Logging
 import SFTP
 import Testing
 import XPCProtocols
@@ -690,9 +691,8 @@ extension AgentScenarios {
         ///
         /// A deletion is only visible as an absence in the listing of the directory it was
         /// in, and the parent of a `viewed` or `materialized` root need not be a root
-        /// itself. Listed only as itself, a root that has gone fails every cycle and its row
-        /// outlives it; and the catch-up sweep, which reads every root in one pass, would
-        /// end at the failure and leave the roots after it unread.
+        /// itself. Listed only as itself, a root that has gone fails every cycle and every
+        /// catch-up sweep, and its row outlives it.
         @Test func h13AGoneRootIsReadThroughItsNearestAncestor() async throws {
             let harness = try AgentHarness()
             let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
@@ -916,6 +916,89 @@ extension AgentScenarios {
             harness.clock.advance(PollSchedule.insuranceInterval)
             await detector.runCycle()
             #expect(await reasons() == ["30-minute insurance sweep"])
+        }
+
+        /// **H18** - a directory the catch-up sweep cannot list costs that directory alone,
+        /// and a lost connection ends the sweep where it was lost.
+        ///
+        /// The catch-up sweep lists every root at once when the extension hands out a
+        /// fresh working-set anchor. A directory the account may not read fails its own
+        /// listing and nothing else: the sweep logs it and lists the rest. A listing that
+        /// finds the connection gone ends the sweep, which asks the server nothing more,
+        /// since every listing after it would fail the same way. Either way the sweep
+        /// answers with the changes it made, so the caller signals the working set for
+        /// them, and the full sweep after the reconnect lists what it did not reach.
+        @Test func h18ACatchUpSweepGoesOnPastADirectoryItCannotList() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let directories = ["a", "bb", "ccc"]
+            for directory in directories {
+                try await Self.seed(fake, directory: directory, files: 1)
+            }
+            let server = PathRecordingTransport(fake)
+            let runtime = try harness.makeRuntime(location: location, transport: server)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in directories {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+            func indexed(_ path: String) async -> Bool {
+                (try? await runtime.identifier(forPath: path)) != nil
+            }
+            let capture = LogCapture()
+            capture.install()
+            defer { capture.uninstall() }
+
+            // `bb` may not be read. The sweep lists the location root and then the three
+            // directories, shortest first.
+            for directory in directories {
+                try await Self.create("\(directory)/one.txt", on: fake)
+            }
+            await server.refuseListing(of: "bb", with: .permissionDenied)
+            await server.forget()
+            let changes = try await runtime.runCatchUpSweep()
+            #expect(changes == 2, "H18: a/one.txt and ccc/one.txt")
+            #expect(await indexed("a/one.txt"))
+            #expect(await indexed("ccc/one.txt"), "H18: the sweep went on past bb")
+            #expect(!(await indexed("bb/one.txt")))
+            #expect(await server.listed == ["", "a", "bb", "ccc"])
+
+            // The connection goes at `bb`'s listing: `a` is in, and nothing is asked after.
+            for directory in directories {
+                try await Self.create("\(directory)/two.txt", on: fake)
+            }
+            await server.refuseListing(of: "bb", with: .connectionLost)
+            await server.forget()
+            let partial = try await runtime.runCatchUpSweep()
+            #expect(partial == 1, "H18: a/two.txt, found before the connection went")
+            #expect(await indexed("a/two.txt"))
+            #expect(!(await indexed("ccc/two.txt")))
+            let listed = await server.listed
+            let asked = await server.paths
+            #expect(listed == ["", "a", "bb"], "H18: \(listed)")
+            #expect(asked.last == "bb", "H18: \(asked)")
+
+            // The connection is back, and the full sweep the reconnect asks for lists the
+            // rest. `bb` is still unreadable, and still costs nothing else.
+            await server.reconnect()
+            await server.refuseListing(of: "bb", with: .permissionDenied)
+            _ = await runtime.runPollCycle(fullSweep: true)
+            #expect(await indexed("ccc/two.txt"))
+            #expect(!(await indexed("bb/two.txt")))
+
+            // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+            // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+            #if !canImport(os)
+                let lines = capture.messages(category: Log.Category.agent)
+                #expect(lines.contains { $0.contains("catch-up sweep could not list bb") })
+                #expect(
+                    lines.contains {
+                        $0.contains("catch-up sweep stopped at bb with 1 of 4 directories left")
+                    }, "H18: \(lines.filter { $0.contains("catch-up") })")
+            #endif
         }
 
         // MARK: Fixtures
