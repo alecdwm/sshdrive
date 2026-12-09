@@ -607,6 +607,7 @@ fault they apply.
 | E15 | A replaced sequence that cannot be read still expires every anchor |
 | E16 | Change detection waits for the reconcile walk, and no second walk is started or owed beside it |
 | E17 | A walk that cannot find the mount is owed until one can |
+| E18 | A forced walk asked for as a walk ends keeps its hold |
 
 ### F - offline, the breaker, reconnection
 

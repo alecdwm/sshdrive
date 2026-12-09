@@ -446,6 +446,8 @@ in brackets is a page of `docs/design/`.
 
 168. **`meta.reconciling` is the debt.** A reconcile walk is owed for as long as the flag is set, and only a walk that finishes clears it. A walk that cannot resolve the mount, which it reads first, runs nothing and leaves the flag set, so requests stay refused and change detection held; the next start runs it, and so does `sshdrive debug reconcile` without `--force` once the domain answers. An "owed" bit cleared as the walk begins is gone when that walk fails, and the location stays stalled with nothing to run the walk again (E17) (`item-index.md`).
 
+169. **A walk's end and `debug reconcile --force` take turns per location.** The command holds change detection, waits for a cycle under way and only then sets `meta.reconciling`; a walk that ends while it waits reads the flag clear and releases change detection, and the forced walk then runs with cycles and helper events beside it. As turns of one chain in `DomainManager` (`inReconcileTurn`), the walk's check and release come wholly before the command's hold or wholly after its flag (E18) (`item-index.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

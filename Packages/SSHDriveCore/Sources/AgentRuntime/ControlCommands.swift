@@ -452,23 +452,12 @@ public enum ControlCommands {
             // the whole recovery path can be exercised without corrupting an index. Change
             // detection is held before the flag goes up, and a cycle already listing
             // finishes first, so nothing lists beside the walk. A walk already running is
-            // answered as one and not asked for again (`markReconciling`).
+            // answered as one and not asked for again (`holdAndMarkReconciling`).
             let location = try await resolveLocation(arguments)
             let runtime = try await resolveRuntime(arguments)
             let manager = AgentCommandContext.manager
             if arguments["force"] == "true" {
-                let detector = await manager.detector(locationID: location.id)
-                await detector?.holdForReconcile()
-                do {
-                    try await runtime.markReconciling()
-                } catch {
-                    // A flag that is still set is a walk's, running or owed, and the end
-                    // of that walk releases the hold.
-                    if !(await runtime.isReconciling) {
-                        await detector?.releaseAfterReconcile()
-                    }
-                    throw error
-                }
+                try await manager.holdAndMarkReconciling(runtime, locationID: location.id)
             }
             let report = await manager.finishReconcile(runtime, locationID: location.id)
             let idle = await runtime.isWalking ? "a walk is under way" : "nothing owed"
