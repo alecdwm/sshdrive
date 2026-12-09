@@ -167,6 +167,8 @@ public actor LocationRuntime {
     private var startRecovery: IndexReconcile.Report?
     private var walkRecovery: IndexReconcile.Report?
     private var reconcileOwed = false
+    /// Set for the length of a walk, so that a second one is never started beside it.
+    private var walking = false
 
     /// The start's report, with the last walk's under `walk`.
     public var recoveryReport: [String: Any] {
@@ -716,9 +718,9 @@ public actor LocationRuntime {
         // Reading the incumbents out here is safe for the same reason the listing is one
         // transaction at all: `LocationRuntime` is an actor, the agent is the index's only
         // writer, and there is no `await` between these reads and the transaction that
-        // follows them, so nothing can write a row in between. (The one writer that is not
-        // on this actor is the reconcile walk against the replica, and a listing refuses
-        // to run at all while `meta.reconciling` is set.)
+        // follows them, so nothing can write a row in between. The reconcile walk against
+        // the replica runs on this actor as well, and no listing runs beside it: a request
+        // is refused while `meta.reconciling` is set, and change detection is held.
         //
         // The paths are gathered first so that the incumbent rows can be read on one
         // compiled statement, bound once per path and answered in the order asked. The
@@ -1997,9 +1999,15 @@ public actor LocationRuntime {
     /// The reconcile against the system's replica, run after the domain exists so
     /// `getUserVisibleURL` and `getIdentifierForUserVisibleFile(at:)` can answer. It
     /// clears `meta.reconciling`, which is what lifts the extension's stall.
+    ///
+    /// Nil when no walk is owed, and while one is running: two walks at once would each
+    /// clear the flag at their own end, and the first to finish would let requests and
+    /// change detection back in beside the other. A walk asked for meanwhile stays owed.
     @discardableResult
     public func finishReconcileIfOwed() async -> [String: Any]? {
-        guard reconcileOwed else { return nil }
+        guard reconcileOwed, !walking else { return nil }
+        walking = true
+        defer { walking = false }
         reconcileOwed = false
         let report = await IndexReconcile.reconcileAgainstReplica(
             locationID: location.id, writer: index,
@@ -2011,6 +2019,10 @@ public actor LocationRuntime {
         await backupIndex(reason: "reconcile")
         return report.asJSON
     }
+
+    /// `meta.reconciling`: the walk is owed or under way. Change detection is held while
+    /// it is set (`ChangeDetector.holdForReconcile`).
+    public var isReconciling: Bool { index.isReconciling }
 
     /// `sshdrive debug reconcile --force`: sets the flag so the whole recovery path can
     /// be exercised on a healthy index.

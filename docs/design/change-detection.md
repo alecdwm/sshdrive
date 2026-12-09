@@ -155,6 +155,11 @@ which fails, and then the nearest directory the server still has, as tier 0 does
   that was not a system request, or a CLI command naming the location.
 - Every **10 min** otherwise.
 - Immediately on network-up, and when the agent starts: that first cycle is a full sweep.
+- Not at all while the index is reconciled against the replica: a cycle that comes due lists
+  nothing and stores nothing, and the helper's events wait in the order they came, up to 10,000,
+  past which they are dropped. Once the walk has cleared `meta.reconciling` the events are applied
+  and one full sweep runs at once, which also answers for any that were dropped
+  ([item index](item-index.md#service-stalls-during-the-walk), `E16`).
 - With the helper running, events replace the schedule, and a sweep still runs every **30 min** as
   insurance against missed events.
 

@@ -603,6 +603,7 @@ fault they apply.
 | E11 | Pin changes are backed up at most once a minute |
 | E12 | A corrupt index is restored from its backup, by a walk that holds the runtime |
 | E15 | A replaced sequence that cannot be read still expires every anchor |
+| E16 | Change detection waits for the reconcile walk |
 
 ### F - offline, the breaker, reconnection
 
