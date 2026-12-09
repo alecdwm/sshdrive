@@ -2089,8 +2089,7 @@ extension AgentScenarios {
                     return Double(stamp) - changed > 120
                 },
                 within: 1300)
-            #expect(
-                past, "H22: a sweep's window has moved past \(path)", sourceLocation: sourceLocation)
+            #expect(past, "a sweep's window has moved past \(path)", sourceLocation: sourceLocation)
         }
 
         // MARK: H26 - a sweep whose listing the connection failed
@@ -2239,6 +2238,78 @@ extension AgentScenarios {
                 await detector.setPaused(false)
                 try await harness.run(for: 120)
                 await Self.expectConverged(harness, "M5")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: H28 - a listing the connection fails below a directory the sweep could not read
+
+        /// **H28** - a listing the connection fails, of a directory below one the sweep
+        /// could not read, is one of the cycle's errors and takes no entry, and the entry it
+        /// was for stays. H22's `docs/A`, which the sweep could not read, under a pinned
+        /// `docs`, with a file created in `docs/A/S` meanwhile: once `docs/A` can be read
+        /// again the agent lists it and walks the pin's subtree, and the server restarts as
+        /// that walk opens `docs/A/S`, with `sshd` refusing the reconnect the listing's one
+        /// retry waits for (gotcha 59). `docs/A` keeps its entry, `docs/A/S` takes none, and
+        /// the cycle reports the listing it lost. The sweep after the reconnect lists both
+        /// again, and the file arrives. Taken for the directory's own failure, the listing
+        /// would give `docs/A/S` an entry of its own, which `status` names as a directory
+        /// the sweep cannot read.
+        @Test func h28AListingTheConnectionFailsBelowAnEntryTakesNoEntry() async throws {
+            let harness = try ResilienceHarness(profile: .freeBSD, shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/A")
+                host.makeDirectory("docs/A/S")
+                host.writeFile("docs/A/S/s.txt", text: "sierra\n")
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+                }
+                try await harness.run(for: 130)
+                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "H28: the pin was listed")
+
+                host.changeMode("docs/A", to: 0)
+                host.writeFile("docs/A/S/new.txt", text: "written through a descriptor\n")
+                let entry = [Data("docs/A".utf8)]
+                let named = try await harness.run(
+                    until: { await Self.unreadable(harness) == entry }, within: 700)
+                #expect(named, "H28: the sweep names docs/A")
+                try await Self.sweepPast("docs/A/S/new.txt", harness)
+
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                host.changeMode("docs/A", to: 0o755)
+                host.sshd = .refusing
+                host.sever(when: .sftpOpendir(pathSuffix: "/docs/A/S"))
+                let cut = try await harness.perform("the sweep whose walk is cut off") {
+                    await detector.runCycle()
+                }
+                host.sshd = .running
+                #expect(
+                    await Self.unreadable(harness) == entry,
+                    "H28: docs/A keeps its entry, and docs/A/S takes none")
+                #expect(
+                    cut.errors.contains { $0.hasPrefix("could not list docs/A/S:") },
+                    "H28: the lost listing is one of the cycle's errors: \(cut.errors)")
+                #expect(cut.listingsLostToTheConnection >= 1, "H28: and is counted as lost")
+                #expect(await harness.indexRow("docs/A/S/new.txt") == nil, "H28: not listed yet")
+
+                // The reconnect, and the sweep after it.
+                try await harness.run(for: 300)
+                try await harness.perform("the sweep after the reconnect") {
+                    _ = await detector.runCycle()
+                }
+                #expect(await harness.indexRow("docs/A/S/new.txt") != nil, "H28: the file arrives")
+                #expect(await Self.unreadable(harness).isEmpty, "H28: and the entry is forgotten")
+
+                await detector.setPaused(false)
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "H28")
             } catch {
                 Issue.record(error)
             }

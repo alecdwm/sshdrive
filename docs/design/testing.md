@@ -689,6 +689,7 @@ fault they apply.
 | H25 | `status` names each directory a sweep cannot read, with when a sweep first named it, until it is listed, across an agent restart |
 | H26 | A sweep with a hit whose listing the connection failed stores no server stamp, and the next window reaches back for the change; a listing the server refused holds nothing back |
 | H27 | A full sweep asked for while a cycle lists runs as soon as that cycle ends |
+| H28 | A listing the connection fails below a directory the sweep could not read is a cycle error and takes no entry, and the entry stays |
 
 ### J - remote execution and the helper
 
