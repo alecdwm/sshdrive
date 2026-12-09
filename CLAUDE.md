@@ -388,6 +388,8 @@ in brackets is a page of `docs/design/`.
 
 139. **A `set` re-creates the domain only when the server or the account moves.** `set host|user|port|identity` and a `set option` that runs the collect connection resolve `ssh -G` with the change and without it. A different `user`, `hostname`, `port`, `proxyjump` or `proxycommand`, or an `ssh -G` that fails, re-creates the domain behind `remote-path`'s guard: refused while anything is unsent unless `--force`, and a warning otherwise. A new key or login option keeps the domain, its cache and its pending uploads (`OptionChange.movesServer`, Q29, Q30) (`cli.md`).
 
+140. **A command saves `config.json` before anything it cannot undo.** `set`, `auth`, `unmount`, `remove` and `debug fake remove` save first. A save that fails leaves the location, its domain, its runtime, its helper and its keychain items as they were, and the keychain items a collect connection stored that no location names are settled by `remove`'s rule (Q22, Q31-Q33) (`cli.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

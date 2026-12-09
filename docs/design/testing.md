@@ -807,6 +807,8 @@ is a stub of ours:
 | Q29 | A `set` that changes only the key keeps the domain, its cached files and its pending uploads |
 | Q30 | A `set` that moves the server is refused while uploads are pending, and with `--force` re-creates the domain and says what it dropped |
 | Q31 | An `auth` that cannot save `config.json` leaves the location as it was and settles what it stored |
+| Q32 | An `unmount` that cannot save `config.json` leaves the location mounted, with its domain and its runtime; `debug fake remove` saves first too |
+| Q33 | A `remove` that cannot save `config.json` leaves the location, its domain, its helper and its keychain items as they were |
 
 ## What stays a manual check
 

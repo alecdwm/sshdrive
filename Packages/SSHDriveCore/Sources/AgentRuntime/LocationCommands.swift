@@ -535,6 +535,14 @@ public enum LocationCommands {
                         "\(location.displayName) has changes that are not uploaded yet, which "
                             + "removing it would drop. Wait, or pass --force.")
                 }
+                // Saved before anything below, none of which can be put back: a save that
+                // fails leaves the location, its domain, its helper and its keychain items
+                // as they were. Once it is saved, whatever the teardown leaves behind is a
+                // domain or an index directory no location owns, which the next start
+                // removes.
+                try await AgentCommandContext.manager.mutateConfiguration { config in
+                    config.locations.removeAll { $0.id == location.id }
+                }
                 // On its last connection the helper binary and its directory come off the
                 // server, when no other location of this Mac logs in to the same
                 // user@hostname:port as `ssh -G` resolves it (`HelperCleanup`). The stream
@@ -577,9 +585,6 @@ public enum LocationCommands {
                     preserved.append(["name": location.displayName, "path": path])
                 }
                 await AgentCommandContext.manager.dropRuntime(locationID: location.id)
-                try await AgentCommandContext.manager.mutateConfiguration { config in
-                    config.locations.removeAll { $0.id == location.id }
-                }
                 if !keepFiles,
                     let url = try? container.domainURL(locationID: location.id)
                 {
@@ -1133,10 +1138,11 @@ public enum LocationCommands {
         ])
     }
 
+    /// Saved before the domain goes, which cannot be put back: a save that fails leaves the
+    /// location mounted, with its domain, its cache and its connection. A domain that
+    /// outlives a saved `unmount` is one the next `unmount` removes.
     private static func unmount(_ arguments: [String: String]) async throws -> Data {
         let location = try await resolve(arguments)
-        try await AgentCommandContext.manager.removeDomain(for: location)
-        await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         var updated = location
         updated.mounted = false
         let saved = updated
@@ -1145,6 +1151,8 @@ public enum LocationCommands {
                 file.locations[index] = saved
             }
         }
+        try await AgentCommandContext.manager.removeDomain(for: location)
+        await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         return try ControlCommands.json(["unmounted": saved.displayName])
     }
 

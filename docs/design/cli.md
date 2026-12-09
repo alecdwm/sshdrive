@@ -152,6 +152,9 @@ sshdrive remove --all
 - Refuses while uploads are pending unless `--force`: an upload the agent has in flight, or a
   change in the domain's pending set, which the system offers again on its own schedule
   ([offline](offline.md)). Removing the domain throws both away.
+- Saves `config.json` before it removes anything. A save that fails leaves the location, its
+  domain, its helper and its keychain items as they were. A domain or an index directory that
+  outlives a saved `remove` belongs to no location, and the agent's next start removes it.
 - `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
   kept in a folder the system chooses.
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
@@ -277,7 +280,9 @@ raises no question, so `auth` fails naming the `ssh-keygen -R` line to run first
 ### `mount`, `unmount`
 
 `mount <name>` / `unmount <name>` add or remove the File Provider domain without forgetting the
-location.
+location. Each saves `mounted` in `config.json` first, so a save that fails leaves the location as
+it was: `unmount` leaves the domain, its cache and the connection, and `mount` starts nothing. A
+domain that outlives a saved `unmount` is removed by the next one.
 
 ### `status`
 
