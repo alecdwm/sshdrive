@@ -2785,6 +2785,97 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q31: an `auth` whose save fails
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q31** - an `auth` that cannot save `config.json` leaves the location as it was and
+    /// settles what it stored.
+    ///
+    /// `docs` is on `nas`, names no keychain item, and is stopped: its last master found
+    /// `nas`'s password missing. `auth docs` asks for it, authenticates, stores it and then
+    /// cannot save. `docs` is as it was, its record and its stop included, with no attempt
+    /// to connect, and the password, which `docs` cannot record and no other location
+    /// names or can use, is deleted; `auth -v` says so. Once `work`, on the same account,
+    /// names the item, the same failure keeps it. With the file writable again `auth`
+    /// records it on `docs`, which connects.
+    @Test func q31AnAuthThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let nas = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        try bed.store.removeSecret(forKey: nas)
+        try await bed.harness.manager.mutateConfiguration { $0.locations[0].secrets = [] }
+        let docs = try #require(try await bed.locations.first)
+        let gate = try #require(await bed.harness.manager.gate(locationID: docs.id))
+        bed.harness.launcher.fail(
+            classification: .passwordRefused,
+            stderr: "Permission denied (publickey,password).", unstoredSecrets: [nas])
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle { await gate.stateSentence().contains("stopped") }
+        let attempts = bed.harness.launcher.attempts
+        bed.harness.replica.resetCalls()
+
+        /// `auth docs -v` while `config.json` cannot be written: what the agent answered,
+        /// and the terminal.
+        func unsaved() async -> (String, ScriptedTerminal) {
+            let terminal = ScriptedTerminal([
+                .init(match: "alec@nas's password: ", answer: "spike-password"),
+            ])
+            bed.harness.configWritable = false
+            defer { bed.harness.configWritable = true }
+            do {
+                _ = try await bed.harness.control(
+                    "auth", ["name": "docs", "verbose": "true"], relay: terminal)
+                return ("saved", terminal)
+            } catch {
+                return (error.localizedDescription, terminal)
+            }
+        }
+
+        let (refusal, typed) = await unsaved()
+        #expect(refusal.hasPrefix("Could not save config.json"), "Q31: the save is what failed")
+        #expect(refusal.hasSuffix("docs was left as it was."))
+        #expect(typed.prompts.count == 1, "the connection asked for the password")
+        #expect(
+            typed.notes.filter { $0.hasPrefix("Keychain item") }
+                == ["Keychain items removed: \(nas)"],
+            "Q31: auth -v names what was deleted")
+        #expect(try bed.store.accounts() == [], "Q31: only docs could use it")
+        #expect(try await bed.locations == [docs], "Q31: docs is as it was")
+        #expect(await gate.stateSentence().contains("stopped"), "Q31: and still stopped")
+        #expect(bed.harness.launcher.attempts == attempts, "Q31: with no attempt to connect")
+        #expect(!Self.touchesADomain(bed.harness.replica.calls))
+
+        let work = Location(
+            nickname: "work", host: "nas", user: "alec", port: 2201, secrets: [nas])
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(work) }
+        let (again, kept) = await unsaved()
+        #expect(again.hasPrefix("Could not save config.json"))
+        #expect(kept.prompts.count == 1)
+        #expect(
+            kept.notes.filter { $0.hasPrefix("Keychain item") }
+                == ["Keychain item kept: \(nas) (work names it)"],
+            "Q31: an item another location names stays")
+        #expect(try bed.store.accounts() == [nas])
+        #expect(try await bed.locations.map(\.secrets) == [[], [nas]])
+
+        bed.harness.launcher.succeed()
+        let terminal = ScriptedTerminal([
+            .init(match: "alec@nas's password: ", answer: "spike-password"),
+        ])
+        let report = try await bed.harness.control("auth", ["name": "docs"], relay: terminal)
+        #expect(report["reconnecting"] as? Bool == true)
+        #expect(try await bed.locations.map(\.secrets) == [[nas], [nas]], "Q31: docs records it")
+        await bed.harness.settle { await gate.isConnected }
+        #expect(await gate.isConnected, "Q31: and connects")
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

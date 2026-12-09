@@ -260,6 +260,10 @@ with `ssh`'s words.
   clearing a stopped breaker.
 - Any other location stopped by a refusal that the stored items answer connects at once too,
   unless it was refused a stored password that this `auth` did not replace.
+- A save of `config.json` that fails leaves the location as it was, its connection included. Each
+  item the connection stored that the location did not name is decided as [`remove`](#remove)
+  decides a removed location's, with this location left out, since it cannot record what it keeps:
+  an item no other location names or can use is deleted. `-v` prints them as `remove` does.
 - Prints nothing on success. `-v` prints what was stored, a change of `agentDependent`, and the
   locations that are reconnecting.
 

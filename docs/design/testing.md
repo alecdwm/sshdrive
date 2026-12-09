@@ -806,6 +806,7 @@ is a stub of ours:
 | Q28 | An item in question moves to `secrets` once the location's own collect connection or `auth` uses it |
 | Q29 | A `set` that changes only the key keeps the domain, its cached files and its pending uploads |
 | Q30 | A `set` that moves the server is refused while uploads are pending, and with `--force` re-creates the domain and says what it dropped |
+| Q31 | An `auth` that cannot save `config.json` leaves the location as it was and settles what it stored |
 
 ## What stays a manual check
 

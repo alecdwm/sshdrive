@@ -979,6 +979,12 @@ public enum LocationCommands {
     /// that the same items answer - two locations behind one key share its passphrase
     /// item, and two on one account share its password item - reconnects as well, and
     /// records an item it found missing (`ConnectionGate.retryAfterStoring`).
+    ///
+    /// The location's record is saved before anything acts on it. A save that fails
+    /// leaves the location as it was, its connection included, and the items the
+    /// connection stored that it did not name are settled as `remove` settles a removed
+    /// location's, without this location, which cannot record what it keeps: otherwise
+    /// they would be named by no location, and nothing would ever delete them.
     private static func auth(_ arguments: [String: String], relay: (any TerminalRelaying)?)
         async throws -> Data
     {
@@ -1014,12 +1020,27 @@ public enum LocationCommands {
         updated.secretsInQuestion.removeAll { outcome.storedKeys.contains($0) }
         let saved = updated
         if saved != location {
-            try await manager.mutateConfiguration { file in
-                if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
-                    file.locations[index].agentDependent = saved.agentDependent
-                    file.locations[index].secrets = saved.secrets
-                    file.locations[index].secretsInQuestion = saved.secretsInQuestion
+            do {
+                try await manager.mutateConfiguration { file in
+                    if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
+                        file.locations[index].agentDependent = saved.agentDependent
+                        file.locations[index].secrets = saved.secrets
+                        file.locations[index].secretsInQuestion = saved.secretsInQuestion
+                    }
                 }
+            } catch {
+                let collected = Set(outcome.storedKeys)
+                    .subtracting(location.secrets + location.secretsInQuestion)
+                if !collected.isEmpty {
+                    narrate(
+                        await KeychainCleanup.run(
+                            named: collected, without: location.id, command: "auth",
+                            manager: manager),
+                        to: commandRelay)
+                }
+                throw SSHDriveAgentError.notImplemented.asNSError(
+                    "Could not save config.json: \(error.localizedDescription) "
+                        + "\(location.displayName) was left as it was.")
             }
         }
 
@@ -1057,12 +1078,24 @@ public enum LocationCommands {
                 let missing = Set(retry.missing)
                 guard !missing.isSubset(of: Set(other.secrets)) else { continue }
                 let id = other.id
-                try await manager.mutateConfiguration { file in
-                    if let index = file.locations.firstIndex(where: { $0.id == id }) {
-                        file.locations[index].secrets =
-                            Array(Set(file.locations[index].secrets).union(missing)).sorted()
-                        file.locations[index].secretsInQuestion.removeAll { missing.contains($0) }
+                // This location names every one of them already, so a save that fails here
+                // orphans nothing: `remove` of this location would find the other one can
+                // use them, keep them and record them there.
+                do {
+                    try await manager.mutateConfiguration { file in
+                        if let index = file.locations.firstIndex(where: { $0.id == id }) {
+                            file.locations[index].secrets =
+                                Array(Set(file.locations[index].secrets).union(missing))
+                                .sorted()
+                            file.locations[index].secretsInQuestion.removeAll {
+                                missing.contains($0)
+                            }
+                        }
                     }
+                } catch {
+                    Log.agent.error(
+                        "auth could not record the stored items on \(other.displayName, privacy: .public): \(error, privacy: .public)"
+                    )
                 }
             }
         }

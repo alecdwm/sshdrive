@@ -21,11 +21,16 @@ extension KeychainCleanup {
     /// both its lists. It names all of them until that write: a failure before it leaves
     /// no item that no location names, and a write that fails deletes nothing.
     ///
+    /// `without` is a location left out of the locations asked: one whose `auth` could
+    /// not save what it stored, and so cannot record an item it keeps. An item only it
+    /// can use is deleted rather than left named by no location.
+    ///
     /// `resolver` is the command's own, so a location the command has resolved already is
     /// not resolved again.
     static func run(
-        named: Set<String>, releasing: String? = nil, command: String,
-        resolver: CommandResolver = CommandResolver(), manager: DomainManager
+        named: Set<String>, releasing: String? = nil, without: String? = nil,
+        command: String, resolver: CommandResolver = CommandResolver(),
+        manager: DomainManager
     ) async -> (removed: [String], kept: [Plan.Kept]) {
         let store = manager.secrets.store
         let items = Set(named.filter { SecretKey(account: $0) != nil })
@@ -46,7 +51,7 @@ extension KeychainCleanup {
                 Plan.Kept(item: $0, reason: "config.json could not be read")
             })
         }
-        var remaining = locations
+        var remaining = locations.filter { $0.id != without }
         if let releasing, let index = remaining.firstIndex(where: { $0.id == releasing }) {
             var released = remaining.remove(at: index)
             released.secrets.removeAll { items.contains($0) }
