@@ -682,8 +682,10 @@ extension LocationRuntime {
     /// watch covers, any other root alone, each directory a sweep still names left to
     /// its own entry. One the root set no longer covers is forgotten unlisted; one
     /// whose listing fails is kept for the next sweep, and a directory below it whose
-    /// listing fails becomes an entry of its own. The entries are in the index, so an
-    /// agent restart keeps them.
+    /// listing fails becomes an entry of its own. A listing the connection failed says
+    /// nothing about the directory: it is one of the cycle's errors, no directory takes
+    /// an entry for it, and the entry it was for is kept. The entries are in the index,
+    /// so an agent restart keeps them.
     ///
     /// Every directory it lists or tries goes into `read`, so the hits' listings that
     /// follow do not read it again.
@@ -712,7 +714,7 @@ extension LocationRuntime {
         let roots = set.sweepRoots()
         let recursiveRoots = Set(roots.recursive)
         let shallowRoots = Set(roots.shallow)
-        var outcomes: [Data: Bool] = [:]
+        var outcomes: [Data: UnreadableListing] = [:]
         for entry in due {
             let recursive = recursiveRoots.contains(entry.path) || set.isUnderPinRoot(entry.path)
             guard recursive || shallowRoots.contains(entry.path) else {
@@ -725,16 +727,19 @@ extension LocationRuntime {
             while !queue.isEmpty {
                 let directory = queue.removeFirst()
                 if named.contains(directory) { continue }
-                let succeeded: Bool
-                if let outcome = outcomes[directory] {
-                    succeeded = outcome
+                let outcome: UnreadableListing
+                if let known = outcomes[directory] {
+                    outcome = known
                 } else {
-                    succeeded = await listForUnreadable(directory, into: &application)
-                    outcomes[directory] = succeeded
+                    outcome = await listForUnreadable(directory, into: &application)
+                    outcomes[directory] = outcome
                     read.insert(directory)
                     listed += 1
                 }
-                guard succeeded else {
+                switch outcome {
+                case .listed:
+                    break
+                case .failed:
                     // A directory below the entry that cannot be listed takes an entry of
                     // its own, so the next sweep lists it and its subtree rather than the
                     // entry's whole subtree again. On a BSD server a directory the account
@@ -745,6 +750,11 @@ extension LocationRuntime {
                     {
                         continue
                     }
+                    complete = false
+                    continue
+                case .lostToTheConnection:
+                    // Nothing is known about the directory, so it takes no entry, and the
+                    // entry stays for the next sweep to list it and its subtree again.
                     complete = false
                     continue
                 }
@@ -774,19 +784,30 @@ extension LocationRuntime {
         path.isEmpty ? "the location root" : String(decoding: path, as: UTF8.self)
     }
 
-    /// One directory for `listOnceReadable`: true when its listing succeeded or there is
-    /// nothing left there to list. A directory the index has no row for, which the
-    /// second walk can name before any listing has met it, is reached through its
-    /// parents, each listing minting the row the next one reads.
+    /// How one directory's listing for `listOnceReadable` ended.
+    private enum UnreadableListing {
+        /// Listed, or there is nothing left there to list.
+        case listed
+        /// Failed for a reason of the directory's own.
+        case failed
+        /// The connection failed it (`isConnectionFailure`).
+        case lostToTheConnection
+    }
+
+    /// One directory for `listOnceReadable`. A directory the index has no row for, which
+    /// the second walk can name before any listing has met it, is reached through its
+    /// parents, each listing minting the row the next one reads. A listing the
+    /// connection failed goes into the cycle's errors, as in `listOne`; one that failed
+    /// for the directory's own reason is the caller's to keep.
     private func listForUnreadable(
         _ path: Data, into application: inout ChangeApplication
-    ) async -> Bool {
+    ) async -> UnreadableListing {
         var chain = [path]
         while let last = chain.last, !last.isEmpty, (try? index.item(path: last)) == nil {
             chain.append(RootSet.parent(of: last))
         }
         for directory in chain.reversed() {
-            guard let target = listingDirectory(for: directory) else { return true }
+            guard let target = listingDirectory(for: directory) else { return .listed }
             var read: Set<Data> = []
             do {
                 application.absorb(try await reconcileNearest(target, read: &read))
@@ -794,10 +815,16 @@ extension LocationRuntime {
                 Log.agent.debug(
                     "\(self.location.id, privacy: .public): could not list \(LocationRuntime.named(target), privacy: .public): \(error, privacy: .public)"
                 )
-                return false
+                guard LocationRuntime.isConnectionFailure(error) else { return .failed }
+                var result = ReconcileResult()
+                result.failure =
+                    "could not list \(LocationRuntime.named(target)): \(error.localizedDescription)"
+                result.failedOnTheConnection = true
+                application.absorb(result)
+                return .lostToTheConnection
             }
         }
-        return true
+        return .listed
     }
 
     // MARK: Tier 2 - the remote helper

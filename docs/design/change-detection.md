@@ -363,9 +363,11 @@ longer names it.
   minting the rows the next one reads, so a directory created meanwhile is listed too; any other
   root is listed alone. A directory the sweep still names is left to its own entry, a directory
   below whose listing fails takes an entry of its own, and an entry whose own listing fails is
-  kept for the next sweep. An entry the root set no longer covers is forgotten unlisted. The
-  listing cannot lose anything: one that fails keeps every row, and one that succeeds goes
-  through the [mass-deletion guard](#mass-deletion-guard).
+  kept for the next sweep. A listing the connection fails says nothing about the directory: it is
+  one of the cycle's errors, no directory takes an entry for it, and the entry it was for is kept
+  for the next sweep. An entry the root set no longer covers is forgotten unlisted. The listing
+  cannot lose anything: one that fails keeps every row, and one that succeeds goes through the
+  [mass-deletion guard](#mass-deletion-guard).
 
 ### Spellings that are not optional
 
