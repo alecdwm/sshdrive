@@ -2043,6 +2043,157 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q22: a `set` whose change cannot be saved
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q22** - a `set` that cannot save `config.json` leaves the location as it was, and
+    /// settles the items its collect connection stored.
+    ///
+    /// `docs` is mounted on `nas` and names `nas`'s password. With the file unwritable, as
+    /// on a full disk, `set docs host lab` runs the collect connection, which stores the
+    /// password typed for `lab`, and then fails to save. Nothing was torn down before the
+    /// save, so `docs` is on `nas` with the same `secrets`, its domain was never removed,
+    /// and the runtime it had, with change detection and eviction, is still running.
+    /// `lab`'s password, which no location names or can use, is deleted, and `set -v`
+    /// says so. A `set` that runs no connection fails the same way, a `cache-ttl` that
+    /// only changes a value and a `remote-path` whose teardown would remove the domain and
+    /// delete the index, and keeps the runtime, the domain and the index too. With the
+    /// file writable again the `set` asks for `lab`'s password once more and goes through.
+    @Test func q22ASetThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        func password(_ host: String) -> String {
+            SecretKey.password(SSHDestination(user: "alec", hostname: host, port: 2201)).account
+        }
+        let nas = password("nas")
+        let lab = password("lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let manager = bed.harness.manager
+        let runtime = try #require(await manager.startedRuntime(locationID: docs.id))
+        bed.harness.replica.resetCalls()
+
+        /// `set docs <key> <value> -v` while `config.json` cannot be written, and what the
+        /// agent answered.
+        func unsaved(
+            _ key: String, _ value: String, _ terminal: ScriptedTerminal = ScriptedTerminal()
+        ) async -> String {
+            bed.harness.configWritable = false
+            defer { bed.harness.configWritable = true }
+            do {
+                _ = try await bed.harness.control(
+                    "set", ["name": "docs", "key": key, "value": value, "verbose": "true"],
+                    relay: terminal)
+                return "saved"
+            } catch {
+                return error.localizedDescription
+            }
+        }
+
+        let typed = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "lab-password"),
+        ])
+        let refusal = await unsaved("host", "alec@lab:2201", typed)
+        #expect(refusal.hasPrefix("Could not save config.json"), "Q22: the save is what failed")
+        #expect(typed.prompts.count == 1, "the collect connection ran and authenticated")
+        #expect(
+            typed.notes.filter { $0.hasPrefix("Keychain item") }
+                == ["Keychain items removed: \(lab)"],
+            "Q22: set -v names what was deleted")
+        #expect(try bed.store.accounts() == [nas], "Q22: no location names or can use lab's")
+
+        let onDisk = try ConfigStore(url: GroupContainer.configURL()).load().locations
+        #expect(onDisk == [docs], "Q22: config.json is as it was")
+        #expect(try await bed.locations == [docs])
+        let removedDomain = {
+            bed.harness.replica.calls.contains {
+                if case .removeDomain = $0 { return true } else { return false }
+            }
+        }
+        #expect(!removedDomain(), "Q22: the domain was never removed")
+        #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
+        #expect(
+            await manager.startedRuntime(locationID: docs.id) === runtime,
+            "Q22: the runtime it had is still running")
+        #expect(await manager.detector(locationID: docs.id) != nil)
+        #expect(await manager.evictor(locationID: docs.id) != nil)
+
+        // Changes that run no connection.
+        #expect(await unsaved("cache-ttl", "1d").hasPrefix("Could not save config.json"))
+        #expect(
+            await unsaved("remote-path", "/srv/elsewhere").hasPrefix("Could not save config.json"))
+        #expect(try await bed.locations == [docs])
+        #expect(await manager.startedRuntime(locationID: docs.id) === runtime)
+        #expect(await manager.detector(locationID: docs.id) != nil)
+        #expect(!removedDomain(), "Q22: remote-path's teardown did not run")
+        #expect(
+            FileManager.default.fileExists(
+                atPath: try GroupContainer.indexURL(locationID: docs.id).path),
+            "Q22: and the index is where it was")
+
+        let again = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "lab-password"),
+        ])
+        let moved = try await bed.harness.control(
+            "set", ["name": "docs", "key": "host", "value": "alec@lab:2201"], relay: again)
+        #expect(again.prompts.count == 1, "lab's password was deleted, so it is asked for again")
+        #expect(moved["secretsRemoved"] as? [String] == [nas])
+        #expect(try await bed.locations.map(\.host) == ["lab"])
+        #expect(try await bed.locations.map(\.secrets) == [[lab]])
+        #expect(try bed.store.accounts() == [lab])
+        #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
+    }
+
+    /// **Q22** - a `set helper off` that cannot be saved leaves the helper on the server.
+    ///
+    /// `helper off` takes the binary off the server over the connection the `set` is about
+    /// to drop, so it is teardown, and it waits for the save. With `config.json`
+    /// unwritable the binary an earlier connection left stays, and the location keeps
+    /// `helper on`; with the file writable again the same `set` removes it.
+    @Test func q22AHelperOffThatCannotBeSavedLeavesTheHelper() async throws {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        bed.server.putDirectory(directory)
+        bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let off = ["name": "docs", "key": "helper", "value": "off"]
+
+        bed.harness.configWritable = false
+        await #expect(throws: (any Error).self) {
+            _ = try await bed.harness.control("set", off)
+        }
+        bed.harness.configWritable = true
+        #expect(bed.server.exists("\(directory)/\(binary)"), "Q22: the helper is still there")
+        #expect(try await bed.locations.map(\.helper) == [true])
+
+        _ = try await bed.harness.control("set", off)
+        #expect(!bed.server.exists("\(directory)/\(binary)"), "and goes once the change is saved")
+        #expect(try await bed.locations.map(\.helper) == [false])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

@@ -4,8 +4,8 @@ import Secrets
 import SSHProcess
 
 /// Which keychain items are deleted when a location stops naming them: on `remove`, on a
-/// `set` of the host, user, port or identity, and on an `add` that fails after its collect
-/// connection (docs/design/cli.md).
+/// `set` of the host, user, port or identity, whether its change is saved or not, and on
+/// an `add` that fails after its collect connection (docs/design/cli.md).
 ///
 /// Items are keyed on what `ssh -G` resolves, never on a location (docs/design/secrets.md),
 /// so one item answers every location that resolves to the same account or offers the same
@@ -21,7 +21,8 @@ import SSHProcess
 /// that can or might use it, so it goes with the last of them. The items a location named
 /// before a `set` are decided the same way, with that location, under its new settings,
 /// among the remaining ones, and so are the items the collect connection of an `add` that
-/// failed used, against the locations there were before it.
+/// failed used, or of a `set` whose change could not be saved, against the locations as
+/// they were before it.
 public enum KeychainCleanup {
 
     /// What one remaining location can be answered from.

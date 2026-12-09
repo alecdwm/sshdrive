@@ -180,8 +180,14 @@ with the location, under its new settings, asked first among the locations that 
 
 This happens only once the change has gone through: the new settings are saved and, for a mounted
 location, its domain is back. Until then the location names what both connections used, so a
-`set` that fails deletes nothing and, once its settings are saved, leaves every item named. `-v`
-prints the items deleted, and each item kept with the reason.
+`set` that fails after the save leaves every item named. `-v` prints the items deleted, and each
+item kept with the reason.
+
+Every `set` saves the change before it touches the location's connection, domain or index, none of
+which could be put back afterwards. A `set` whose save fails leaves the location as it was: its
+settings and `secrets`, its domain and cache, its connection. The items its collect connection
+stored that the location did not name are decided as for an [`add`](#add) that fails, and `-v`
+prints them the same way.
 
 ### `auth`
 

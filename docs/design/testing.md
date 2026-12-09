@@ -157,6 +157,11 @@ gives each harness a directory inside its own container, because those sweeps ki
 processes by the control path on their command line, and the real directory holds the masters of
 an installed agent and of every suite running alongside.
 
+`DomainManager` is also handed the `ConfigAccess` it reads and writes `config.json` through.
+`AgentHarness` gives it a `ConfigStore` whose writer `configWritable` can stop, so a scenario sees
+every save fail as on a full disk while reads answer what was last saved (Q22). A read-only
+container would not do: the release workflow runs the suite as root, which writes into one anyway.
+
 Details that matter when writing a scenario:
 
 - `AgentClock` answers `now()` (wall clock, what times of day are in), `uptime()` (monotonic and
@@ -780,6 +785,7 @@ is a stub of ours:
 | Q19 | A failed `add` settles the items its collect connection used: deletes what no location can use, keeps the rest |
 | Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, on that location |
 | Q21 | `remove` keeps the helper while another location resolves to the same account, and removes it with the last one |
+| Q22 | A `set` that cannot save `config.json` leaves the location running as it was and settles what its collect connection stored |
 
 ## What stays a manual check
 
