@@ -208,6 +208,58 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
+    /// **R41** - the agent restarts on an index SQLite will not read: its header is not a
+    /// database's, so the open itself fails. The location starts all the same. Its
+    /// runtime holds a writer that never opened, which the recovery reads as unopenable:
+    /// the file is emptied under its own inode, the backup goes into it, and the walk
+    /// puts back the rows the backup never had under the identifiers the system holds.
+    /// The location then converges.
+    @Test func r41AnIndexSQLiteCannotOpenIsBuiltAgain() async throws {
+        await Self.scenario { harness in
+            try await harness.run(for: 10)
+            let locationID = harness.location.id
+            let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
+            #expect(try await harness.currentRuntime().backupIndex(reason: "R41"))
+            harness.host.writeFile("r41.txt", text: "after the backup\n")
+            let seen = try await harness.run(
+                until: { await harness.indexRow("r41.txt") != nil }, within: 120)
+            #expect(seen, "R41: the sweep found the new file")
+            var held = try await Self.openDocsAndPlaceTheReplica(harness)
+            let later = try #require(await harness.indexRow("r41.txt")).identifier
+            try harness.replica.placeInMount("r41.txt", identifier: later, locationID: locationID)
+            held["r41.txt"] = later
+            let inode = Self.inode(indexURL)
+
+            try await harness.restartAgent(whileStopped: {
+                let handle = try FileHandle(forWritingTo: indexURL)
+                defer { try? handle.close() }
+                try handle.write(contentsOf: Data(repeating: 0x5a, count: 100))
+            })
+
+            let runtime = try await harness.currentRuntime()
+            let report = await runtime.recoveryReport
+            #expect(
+                report["state"] as? String == "rebuilt"
+                    && report["restoredFromBackup"] as? Bool == true,
+                "R41: the file was emptied and the backup went into it: \(report)")
+            #expect(Self.inode(indexURL) == inode, "R41: under its own inode")
+            #expect(await runtime.isReconciling == false, "R41: the walk cleared the flag")
+            for (name, identifier) in held.sorted(by: { $0.key < $1.key }) {
+                #expect(
+                    await harness.indexRow(name)?.identifier == identifier,
+                    "R41: \(name) is back under the identifier the system holds")
+            }
+            Self.changeTheServer(harness)
+            try await harness.run(for: Self.quiet)
+            await Self.expectConverged(harness)
+        }
+    }
+
+    private static func inode(_ url: URL) -> UInt64? {
+        let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+        return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+    }
+
     // MARK: Flapping
 
     /// **R20** - the Wi-Fi flaps: three seconds up, three seconds down, twenty times, with

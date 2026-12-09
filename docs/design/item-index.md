@@ -420,7 +420,12 @@ The health check and the restore run at location start. A corrupt index is resto
 backup, with the anchors since then expired, and always **into the live database, never over
 it**.
 
-1. **If SQLite cannot open the file at all, or it is corrupt with no backup that will go in:**
+1. **If SQLite cannot open the file at all, or it is corrupt with no backup that will go in.** An
+   open that fails because the file holds no database SQLite can read (`SQLITE_NOTADB`, or
+   `SQLITE_CORRUPT` while it is being opened) gives the location's runtime a writer with no
+   connection, which this step reads as a file that cannot be opened (`R41`). An open that fails
+   any other way - a lock, a permission, an I/O error - says nothing about what the file holds,
+   and the location does not start until the file opens.
     1. Ask the extension, through the callback interface it already uses for transfer progress, to
        close its reader and answer `.serverUnreachable` until told to reopen. This comes first
        because the reader has the `-shm` mapped, and truncating a mapped file under a live

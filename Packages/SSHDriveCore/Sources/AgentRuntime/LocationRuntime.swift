@@ -210,7 +210,19 @@ public actor LocationRuntime {
         self.backupURL = backupURL
         self.statusIndex = StatusIndexReader(locationID: location.id, path: indexURL.path)
         let clock = environment.clock
-        self.index = try IndexWriter(path: indexURL.path, clock: { clock.storedTime() })
+        do {
+            self.index = try IndexWriter(path: indexURL.path, clock: { clock.storedTime() })
+        } catch let error as SQLiteConnection.SQLiteError where error.meansTheFileIsNotADatabase {
+            // A file SQLite will not read as a database is the recovery's to empty and
+            // build again, and the recovery runs in `start()`: the writer it is handed has
+            // no connection, which the health check reads as unopenable. Any other error
+            // says nothing about what the file holds, and the location does not start
+            // until the file opens.
+            Log.agent.error(
+                "\(location.id, privacy: .public): the index is not a database SQLite can read (\(error.localizedDescription, privacy: .public)); the start empties it and builds it again"
+            )
+            self.index = IndexWriter(unopenedAt: indexURL.path, clock: { clock.storedTime() })
+        }
         self.identity = .unknown
         self.macID = macID
         self.scheduler = TransferScheduler(locationID: location.id)
