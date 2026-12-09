@@ -329,9 +329,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     public func placeInMount(
         _ path: String, identifier: String, locationID: String, isDirectory: Bool = false
     ) throws {
-        let item = url(
-            locationID: locationID, identifier: ProviderItemIdentifier.rootContainer.rawValue
-        ).appendingPathComponent(path)
+        let item = placedURL(path, locationID: locationID)
         try FileManager.default.createDirectory(
             at: isDirectory ? item : item.deletingLastPathComponent(),
             withIntermediateDirectories: true)
@@ -344,6 +342,12 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     /// question, so a scenario may hold the walk there. Nil clears it.
     public func setOnUserVisibleURL(_ body: (@Sendable (String, String) async -> Void)?) {
         lock.withLock { _onUserVisibleURL = body }
+    }
+
+    /// Where `placeInMount` puts `path`.
+    public func placedURL(_ path: String, locationID: String) -> URL {
+        url(locationID: locationID, identifier: ProviderItemIdentifier.rootContainer.rawValue)
+            .appendingPathComponent(path)
     }
 
     private func url(locationID: String, identifier: String) -> URL {

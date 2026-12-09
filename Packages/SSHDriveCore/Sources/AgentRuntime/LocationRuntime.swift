@@ -2053,7 +2053,8 @@ public actor LocationRuntime {
         let report = await IndexReconcile.reconcileAgainstReplica(
             locationID: location.id, writer: index,
             permissions: location.permissions, identity: identity,
-            replica: environment.replica, container: environment.container)
+            replica: environment.replica, container: environment.container,
+            now: environment.clock.now())
         walkRecovery = report
         // The walk is what brought a restored or rebuilt index up to the replica, so the
         // backup that follows it is the one worth restoring next time.

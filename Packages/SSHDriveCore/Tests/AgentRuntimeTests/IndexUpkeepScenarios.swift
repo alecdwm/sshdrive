@@ -563,7 +563,7 @@ extension AgentScenarios {
 
             let report = await IndexReconcile.reconcileAgainstReplica(
                 locationID: locationID, writer: writer, permissions: .mode, identity: .unknown,
-                replica: replica, container: GroupContainer(directory: directory))
+                replica: replica, container: GroupContainer(directory: directory), now: 0)
             #expect(report.viewedRestored == 7, "\(report.asJSON)")
 
             let after = try writer.roots().filter { $0.reason == viewed }
@@ -1505,6 +1505,63 @@ extension AgentScenarios {
                 Issue.record(error)
             }
             await harness.tearDown()
+        }
+
+        // MARK: E19 - A rebuilt index keeps each downloaded file one more TTL
+
+        /// **E19** - the walk writes a row for each item the replica holds and the index
+        /// does not, and the index has no record of when any of them was fetched. A file
+        /// the system holds the content of takes the walk's time as its last fetch, so the
+        /// eviction pass measures it from the walk and keeps it for one more TTL; a file it
+        /// holds no content for takes none, and neither does a directory. Measured from its
+        /// month-old mtime alone, the downloaded file would go at the first pass.
+        @Test func e19ARebuiltIndexKeepsEachDownloadedFileOneMoreTTL() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(
+                nickname: "nas", backend: .fake, cacheTTL: .oneHour)
+            let runtime = try harness.makeRuntime(
+                location: location, transport: FakeTransport(root: "/srv/fake"))
+            try await runtime.start()
+            let replica = harness.replica
+            let now = harness.clock.now()
+            let monthAgo = now - 30 * 86400
+            try replica.placeInMount(
+                "docs", identifier: "docs", locationID: location.id, isDirectory: true)
+            for file in ["docs/held.txt", "docs/dataless.txt"] {
+                try replica.placeInMount(file, identifier: file, locationID: location.id)
+                try FileManager.default.setAttributes(
+                    [.modificationDate: Date(timeIntervalSince1970: monthAgo)],
+                    ofItemAtPath: replica.placedURL(file, locationID: location.id).path)
+            }
+            replica.setMaterialized(["docs/held.txt"], locationID: location.id)
+            replica.setReplicaTimes(
+                identifier: "docs/held.txt", atime: monthAgo, mtime: monthAgo,
+                locationID: location.id)
+
+            try await runtime.markReconciling()
+            let report = await runtime.finishReconcileIfOwed() ?? [:]
+            #expect(report["state"] as? String == "reconciled", "\(report)")
+            #expect(report["rowsCreated"] as? Int == 3, "\(report)")
+            #expect(report["downloadedRows"] as? Int == 1, "E19: \(report)")
+            let rows = try await runtime.evictionRows(
+                identifiers: ["docs", "docs/held.txt", "docs/dataless.txt"])
+            func lastFetch(_ identifier: String) -> Double? {
+                rows.first { $0.identifier == identifier }?.lastFetch
+            }
+            #expect(rows.count == 3)
+            #expect(lastFetch("docs/held.txt") == now, "E19: the walk's time")
+            #expect(lastFetch("docs/dataless.txt") == nil, "E19: no content, no fetch")
+            #expect(lastFetch("docs") == nil)
+
+            let evictor = CacheEvictor(
+                locationID: location.id, runtime: runtime, ttl: .oneHour,
+                environment: harness.environment)
+            let within = await evictor.runPass(reason: "e19", now: now + 3000)
+            #expect(within["evicted"] as? Int == 0, "E19: evicted within a TTL of the walk")
+            #expect(replica.evictedIdentifiers.isEmpty)
+            let past = await evictor.runPass(reason: "e19-later", now: now + 3700)
+            #expect(past["evicted"] as? Int == 1, "E19: \(past)")
+            #expect(replica.evictedIdentifiers == ["docs/held.txt"])
         }
 
         /// Polls `condition` in real time for up to `seconds`.

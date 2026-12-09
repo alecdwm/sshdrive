@@ -448,6 +448,8 @@ in brackets is a page of `docs/design/`.
 
 169. **A walk's end and `debug reconcile --force` take turns per location.** The command holds change detection, waits for a cycle under way and only then sets `meta.reconciling`; a walk that ends while it waits reads the flag clear and releases change detection, and the forced walk then runs with cycles and helper events beside it. As turns of one chain in `DomainManager` (`inReconcileTurn`), the walk's check and release come wholly before the command's hold or wholly after its flag (E18) (`item-index.md`).
 
+170. **A row the reconcile walk writes for a downloaded file takes the walk's time as its last fetch.** The index has no record of the real one, and the TTL measures a file without one from its mtime alone, so every cached file older than the TTL would go at the first eviction pass after a rebuild. Only the files the system reports materialized get it, because `status` reads a last fetch as content held when the system has not answered (E19) (`item-index.md`, `eviction.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
