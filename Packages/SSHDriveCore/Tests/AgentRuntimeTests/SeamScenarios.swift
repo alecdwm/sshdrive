@@ -116,6 +116,59 @@ extension AgentScenarios {
             #expect(clock.requestedSleeps == [15])
         }
 
+        /// A reboot starts uptime and the clock that counts sleep again under a new boot,
+        /// runs the wall clock on by the time the Mac was off, and leaves a parked sleeper
+        /// the time it still had to wait.
+        @Test func aRebootStartsBothMonotonicClocksUnderANewBoot() async throws {
+            let clock = VirtualAgentClock()
+            let wall = clock.now()
+            let boot = clock.bootIdentifier()
+            let sleeper = Task { await clock.sleep(seconds: 30) }
+            try await Self.waitFor { clock.sleeperCount == 1 }
+            clock.advance(10)
+
+            clock.reboot(downFor: 120, uptimeAtBoot: 25)
+            #expect(clock.bootIdentifier() != boot)
+            #expect(clock.now() == wall + 130)
+            #expect(clock.uptime() == 25)
+            #expect(clock.continuousTime() == 25)
+            #expect(clock.nextDeadline == 45, "20 s still to wait")
+            clock.advance(20)
+            await sleeper.value
+        }
+
+        /// The system's two monotonic clocks count from boot, not from the start of the
+        /// process, and the boot identifier is the same on every read: what lets a reading
+        /// one run of the agent stores mean something to the next run. The clock that
+        /// counts sleep is compared with the time since boot the kernel reports by another
+        /// route, to within 5 s and a part in a thousand: on Darwin that figure comes off
+        /// the wall clock, which NTP disciplines and the raw clock does not follow.
+        @Test func theSystemClocksCountFromBoot() throws {
+            let clock = SystemAgentClock()
+            #if canImport(Darwin)
+                var boottime = timeval()
+                var size = MemoryLayout<timeval>.stride
+                var mib: [Int32] = [CTL_KERN, KERN_BOOTTIME]
+                try #require(sysctl(&mib, 2, &boottime, &size, nil, 0) == 0)
+                let sinceBoot =
+                    Date().timeIntervalSince1970
+                    - (Double(boottime.tv_sec) + Double(boottime.tv_usec) / 1_000_000)
+            #else
+                let uptime = try String(contentsOfFile: "/proc/uptime", encoding: .utf8)
+                let sinceBoot = try #require(
+                    uptime.split(separator: " ").first.flatMap { Double($0) })
+                let bootID = try String(
+                    contentsOfFile: "/proc/sys/kernel/random/boot_id", encoding: .utf8)
+                #expect(
+                    clock.bootIdentifier()
+                        == bootID.trimmingCharacters(in: .whitespacesAndNewlines))
+            #endif
+            #expect(abs(clock.continuousTime() - sinceBoot) < 5 + sinceBoot / 1000)
+            #expect(clock.uptime() <= clock.continuousTime() + 0.001)
+            #expect(!clock.bootIdentifier().isEmpty)
+            #expect(clock.bootIdentifier() == SystemAgentClock().bootIdentifier())
+        }
+
         // MARK: The detector's loop
 
         /// The loop's sleep is on the agent's clock: advancing it past the idle interval

@@ -7,7 +7,8 @@ import Foundation
 /// `now()` is wall clock, `uptime()` monotonic time awake and `continuousTime()` monotonic
 /// time awake or asleep, and they move only when a test says so: `advance` is time awake
 /// and moves all three, `advanceAsleep` is a sleep and moves the wall clock and
-/// `continuousTime()`, and `jumpWallClock` is a step of the wall clock and moves it alone.
+/// `continuousTime()`, `jumpWallClock` is a step of the wall clock and moves it alone, and
+/// `reboot` starts both monotonic clocks again under a new `bootIdentifier()`.
 /// A `sleep` parks until uptime has passed its deadline, and `sleep(continuousSeconds:)`
 /// until `continuousTime()` has, so the eviction loop's doubling backoff, the breaker's
 /// reconnect backoff and the ladder's climb-back hold are all exercised at their real
@@ -26,11 +27,12 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     private var wall: Double
     private var monotonic: Double
     private var continuous: Double
+    private var boots = 1
     /// A parked sleep. Its deadline is on uptime, or on `continuousTime()` for a sleep
     /// that counts sleep.
     private struct Waiter {
         let id: Int
-        let deadline: Double
+        var deadline: Double
         let countsSleep: Bool
         let continuation: CheckedContinuation<Void, Never>
     }
@@ -62,6 +64,12 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     public func continuousTime() -> Double {
         lock.lock(); defer { lock.unlock() }
         return continuous
+    }
+
+    /// `virtual-boot-1` until the first `reboot`, then `virtual-boot-2`, and so on.
+    public func bootIdentifier() -> String {
+        lock.lock(); defer { lock.unlock() }
+        return "virtual-boot-\(boots)"
     }
 
     public var autoAdvance: Bool {
@@ -181,6 +189,27 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
     /// Both monotonic clocks and every parked sleeper are untouched.
     public func jumpWallClock(by seconds: Double) {
         lock.lock(); wall += seconds; _activity += 1; lock.unlock()
+    }
+
+    /// The Mac restarts after being off for `downFor` seconds: the wall clock runs on by
+    /// that much, and uptime and `continuousTime()` start again from `uptimeAtBoot` under
+    /// a new `bootIdentifier()`, so a reading from before can no longer be subtracted from
+    /// one after. Nothing goes off while the Mac is off. A sleeper parked across the
+    /// reboot keeps the time it still had to wait: no process of the agent's survives a
+    /// reboot, and what a harness parks across one is the server's side, which the Mac's
+    /// reboot does not restart.
+    public func reboot(downFor seconds: Double, uptimeAtBoot: Double = 30) {
+        lock.lock()
+        wall += seconds
+        for index in waiters.indices {
+            let origin = waiters[index].countsSleep ? continuous : monotonic
+            waiters[index].deadline += uptimeAtBoot - origin
+        }
+        monotonic = uptimeAtBoot
+        continuous = uptimeAtBoot
+        boots += 1
+        _activity += 1
+        lock.unlock()
     }
 
     /// Bumped by every sleep asked for, every sleeper released and every cancellation, so

@@ -36,6 +36,17 @@ final class PollScheduleTests: XCTestCase {
         XCTAssertLessThan(PollSchedule.nextFire(lastCycle: 1000, lastTouch: 2000, now: 2000), 2000)
     }
 
+    /// The clock the agent passes starts at boot, and an agent started at login runs on it
+    /// from seconds after the boot. Its first cycle is due at once all the same, and it is
+    /// the full sweep that catches up on what changed while the Mac was off.
+    func testTheFirstCycleIsDueAtOnceHoweverLittleTheClockHasRun() {
+        XCTAssertEqual(PollSchedule.nextFire(lastCycle: nil, lastTouch: nil, now: 30), 30)
+        XCTAssertEqual(PollSchedule.nextFire(lastCycle: nil, lastTouch: 25, now: 30), 30)
+        XCTAssertEqual(
+            PollSchedule.nextFire(lastCycle: nil, lastTouch: nil, now: 30, lastCycleSeconds: 56.8),
+            30)
+    }
+
     func testTheInsurancePassIsDueAtThirtyMinutes() {
         // "a sweep still runs every 30 min as insurance against missed events".
         XCTAssertFalse(PollSchedule.insuranceDue(lastFullSweep: 0, now: 1799))

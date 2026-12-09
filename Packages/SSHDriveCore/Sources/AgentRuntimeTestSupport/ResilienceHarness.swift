@@ -205,6 +205,20 @@ public final class ResilienceHarness: @unchecked Sendable {
         try await bringUp(enumerate: false)
     }
 
+    /// The Mac restarts: `restartAgent` with the Mac off for `downFor` seconds in between.
+    /// The wall clock, and the server's with it, runs on through the downtime; uptime and
+    /// the clock that counts sleep start again under a new boot identifier
+    /// (`VirtualAgentClock.reboot`), so no reading the old agent stored on them means
+    /// anything to the new one.
+    public func rebootMac(downFor seconds: Double) async throws {
+        let old = manager
+        try await perform("shutting the agent down") { _ = await old.shutdownAll() }
+        clock.reboot(downFor: seconds)
+        let fresh = DomainManager(environment: base.environment)
+        lock.withLock { _manager = fresh }
+        try await bringUp(enumerate: false)
+    }
+
     /// Stops everything this harness started and puts the process-wide helper directory
     /// back. Call it at the end of every scenario.
     public func tearDown() async {

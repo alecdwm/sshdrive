@@ -159,12 +159,14 @@ an installed agent and of every suite running alongside.
 
 Details that matter when writing a scenario:
 
-- `AgentClock` answers `now()` (wall clock, what the schedules are in), `uptime()` (monotonic and
+- `AgentClock` answers `now()` (wall clock, what times of day are in), `uptime()` (monotonic and
   stopped while the Mac sleeps, what the breaker's backoff is in), `continuousTime()` (monotonic
-  and counting the time asleep, which less `uptime()` is how long the Mac has slept),
+  and counting the time asleep, which less `uptime()` is how long the Mac has slept, and what the
+  schedules are in), `bootIdentifier()` (the boot both monotonic clocks count from),
   `sleep(seconds:)` on uptime and `sleep(continuousSeconds:)` on `continuousTime()`, so a scenario
   drives the readings together. `VirtualAgentClock` moves all three while the Mac is awake, the
-  wall clock and `continuousTime()` for a sleep, and the wall clock alone for a step of it. A
+  wall clock and `continuousTime()` for a sleep, and the wall clock alone for a step of it; a
+  reboot starts both monotonic clocks again under a new boot identifier. A
   sleep on `continuousTime()` that a sleep has passed goes off at the next move of the clock, the
   wake; it is never in `requestedSleeps` and `autoAdvance` never moves the clock for it, because
   the agent's look at its clocks re-arms one for as long as it runs.
@@ -395,9 +397,11 @@ or is killed, a wiped cache directory, a missing root, a full disk. A refused pa
 through the agent's own askpass broker as a prompt, so the classification reads the same record
 of it that it reads on a Mac. `ResilienceHarness` adds the Mac's side: the network path, sleep with and
 without the will-sleep message, time asleep, a sleep with no power message at all, a jump of the
-wall clock, and an agent restart over the same group container. Time asleep is a sleep as macOS
-has one: uptime stands still while the wall clock and the clock that counts sleep run on, so no
-timer on uptime goes off during it and the agent's look at its clocks finds it at the wake.
+wall clock, an agent restart over the same group container, and a reboot: the restart with the
+Mac off in between, uptime and the clock that counts sleep started again from 30 s under a new
+boot identifier. Time asleep is a sleep as macOS has one: uptime stands still while the wall
+clock and the clock that counts sleep run on, so no timer on uptime goes off during it and the
+agent's look at its clocks finds it at the wake.
 
 `ResilienceHarness.converged()` returns the violations, not a Bool:
 
