@@ -1369,6 +1369,67 @@ extension AgentScenarios {
             }
             await harness.tearDown()
         }
+
+        // MARK: E17 - A walk that cannot run is still owed
+
+        /// **E17** - the walk cannot find the mount: the system has no manager for the
+        /// domain when the walk asks for its root, so the walk runs nothing and
+        /// `meta.reconciling` stays set. Every request is still refused and change
+        /// detection still held, and the walk is still owed: `sshdrive debug reconcile`,
+        /// without `--force`, runs it once the domain answers, and its end lets requests
+        /// and change detection back in.
+        @Test func e17AWalkThatCannotFindTheMountIsStillOwed() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let locationID = harness.location.id
+                let detector = try #require(
+                    await harness.manager.detector(locationID: locationID))
+
+                harness.replica.setUnmanaged(locationID)
+                let failed = try await Self.debugReconcile(harness, force: true)
+                harness.replica.setUnmanaged(locationID, false)
+                #expect(failed["state"] as? String == "failed", "the walk did not run: \(failed)")
+                #expect(await runtime.isReconciling, "the flag stays set")
+                await #expect(throws: (any Error).self, "every request stays refused") {
+                    _ = try await runtime.enumerateItems(
+                        container: IndexWriter.rootIdentifier, pageToken: nil)
+                }
+                #expect(
+                    await detector.status()["heldForReconcile"] as? Bool == true,
+                    "change detection stays held")
+
+                let owed = try await Self.debugReconcile(harness, force: false)
+                #expect(
+                    owed["state"] as? String == "reconciled",
+                    "E17: the walk that did not run was still owed, and ran: \(owed)")
+                #expect(await !runtime.isReconciling, "E17: the walk cleared the flag")
+                #expect(
+                    await detector.status()["heldForReconcile"] == nil,
+                    "E17: the walk's end released change detection")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// `sshdrive debug reconcile <name>`, with `--force` or without, and the report of
+        /// the walk it ran, or of why it ran none.
+        private static func debugReconcile(
+            _ harness: ResilienceHarness, force: Bool
+        ) async throws -> [String: Any] {
+            let manager = harness.manager
+            let name = harness.location.displayName
+            let arguments = force ? ["name": name, "force": "true"] : ["name": name]
+            let answer = try await harness.perform("debug reconcile, force \(force)") {
+                try await AgentCommandContext.with(manager) {
+                    try await ControlCommands.run(command: "debug.reconcile", arguments: arguments)
+                }
+            }
+            let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any]
+            return json?["report"] as? [String: Any] ?? [:]
+        }
     }
 }
 

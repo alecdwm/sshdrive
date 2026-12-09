@@ -606,6 +606,7 @@ fault they apply.
 | E14 | A re-anchor is not pruned by the row cap |
 | E15 | A replaced sequence that cannot be read still expires every anchor |
 | E16 | Change detection waits for the reconcile walk, and no second walk is started or owed beside it |
+| E17 | A walk that cannot find the mount is owed until one can |
 
 ### F - offline, the breaker, reconnection
 

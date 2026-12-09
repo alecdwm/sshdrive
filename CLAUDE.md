@@ -444,6 +444,8 @@ in brackets is a page of `docs/design/`.
 
 167. **A scenario that counts the driven clock's sleepers counts every timer the agent parks there.** The index upkeep loop parks a sleep after its first pass, at a moment the test does not choose. A connection that came up parks `DomainManager`'s 30-minute recheck, which a drop cancels from a task the drop does not wait for. Count the sleeper you mean: `sleeperCount(until:)` counts the uptime sleepers due at exactly that deadline. Or stop the upkeep loop (`stopIndexUpkeep`) and wait for `recheckIsScheduled` to answer false before counting (F5, F11, F12) (`testing.md`).
 
+168. **`meta.reconciling` is the debt.** A reconcile walk is owed for as long as the flag is set, and only a walk that finishes clears it. A walk that cannot resolve the mount, which it reads first, runs nothing and leaves the flag set, so requests stay refused and change detection held; the next start runs it, and so does `sshdrive debug reconcile` without `--force` once the domain answers. An "owed" bit cleared as the walk begins is gone when that walk fails, and the location stays stalled with nothing to run the walk again (E17) (`item-index.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
