@@ -430,7 +430,7 @@ impl Watcher {
         };
         let mut scoped_options = walk::SweepOptions::new(&self.root, &scoped);
         scoped_options.limit = options.limit;
-        for event in walk::sweep_ticking(&scoped_options, tick) {
+        for event in walk::sweep_collecting(&scoped_options, tick, &mut Vec::new()) {
             if let crate::proto::Event::Change { path, meta, .. } = event {
                 if path != relative {
                     out.push(Op::Create, path, meta);

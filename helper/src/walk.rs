@@ -1,9 +1,12 @@
-//! The `sweep` subcommand, and the directory walk the watcher uses to establish watches.
+//! The sweep, and the directory walk the watchers use to establish watches.
 //!
-//! `sweep` does the job of the agent's `find` sweep with size, mtime and inode included,
-//! so no follow-up `stat`s are needed (docs/design/change-detection.md). It is the whole
-//! of what the FreeBSD build does about content changes, and everywhere it is the thing
-//! that runs when the agent's exec channel would otherwise have to spawn `find`.
+//! A sweep does the job of the agent's `find` sweep with size, mtime and inode included,
+//! so no follow-up `stat`s are needed (docs/design/change-detection.md), and collects
+//! every directory under which it looked at nothing. It is what the `sweep` subcommand
+//! writes, the kqueue build's 60 s content sweep, which is the only thing on that
+//! platform that sees an in-place edit, and how the inotify build reports what a
+//! directory that appears inside a recursive root already holds. The agent runs `find`,
+//! never the subcommand.
 //!
 //! Two rules it shares with the `find` sweep and with everything else here: the window is a
 //! **ctime** comparison, because ctime moves on `chmod`, `chown` and on writes that
@@ -62,26 +65,17 @@ impl<'a> SweepOptions<'a> {
     }
 }
 
-/// One sweep, as a list of events ready to write. The caller wraps them in
+/// One sweep, as a list of events ready to write, adding to `unreadable` every directory
+/// it could not read or search, under which it looked at nothing (`SQ-093`): a root
+/// behind a directory the account cannot search, a directory `readdir` refuses, and one
+/// whose entries all refuse `lstat`. The `sweep` subcommand wraps the events in
 /// `sweep_start` / `sweep_end`.
-pub fn sweep(options: &SweepOptions) -> Vec<Event> {
-    sweep_ticking(options, &mut || {})
-}
-
-/// `sweep`, calling `tick` at every directory and every entry it reads.
 ///
-/// A walk of a large tree can outlast the agent's 60 s silence limit, and the watcher
-/// runs its walks on the thread that writes the heartbeat, so the walk hands that thread
-/// a chance to write one. `tick` is called far more often than a heartbeat is due and
-/// has to be cheap: deciding whether one is due is the caller's job.
-pub fn sweep_ticking(options: &SweepOptions, tick: &mut dyn FnMut()) -> Vec<Event> {
-    sweep_collecting(options, tick, &mut Vec::new())
-}
-
-/// `sweep_ticking`, adding to `unreadable` every directory the sweep could not read or
-/// search, under which it looked at nothing (`SQ-093`): a root behind a directory the
-/// account cannot search, a directory `readdir` refuses, and one whose entries all
-/// refuse `lstat`.
+/// `tick` is called at every directory and every entry the sweep reads. A walk of a
+/// large tree can outlast the agent's 60 s silence limit, and the watcher runs its walks
+/// on the thread that writes the heartbeat, so the walk hands that thread a chance to
+/// write one. `tick` is called far more often than a heartbeat is due and has to be
+/// cheap: deciding whether one is due is the caller's job.
 pub fn sweep_collecting(
     options: &SweepOptions,
     tick: &mut dyn FnMut(),
@@ -106,7 +100,7 @@ pub fn sweep_collecting(
 /// prunes the subtree of every exclusion inside `start` (`RootSet::prunes`). `start`
 /// itself is never pruned: it is a root, or a directory the caller has found the
 /// recursive watch reaches. `tick` is called at every directory and every entry, as in
-/// `sweep_ticking`.
+/// `sweep_collecting`.
 ///
 /// A directory the walk cannot `lstat` for want of search permission on the one above
 /// it is still in the list, and nothing under it is: the watch on it is refused like
@@ -300,6 +294,11 @@ mod tests {
         }
     }
 
+    /// A sweep nothing waits on a heartbeat from, keeping only its events.
+    fn sweep(options: &SweepOptions) -> Vec<Event> {
+        sweep_collecting(options, &mut || {}, &mut Vec::new())
+    }
+
     fn paths_of(events: &[Event]) -> Vec<String> {
         let mut out: Vec<String> = events
             .iter()
@@ -470,7 +469,8 @@ mod tests {
 
         let roots = RootSet { recursive: vec![b"a".to_vec()], ..Default::default() };
         let mut ticks = 0;
-        sweep_ticking(&SweepOptions::new(temp.path(), &roots), &mut || ticks += 1);
+        let options = SweepOptions::new(temp.path(), &roots);
+        sweep_collecting(&options, &mut || ticks += 1, &mut Vec::new());
         assert_eq!(ticks, 7);
     }
 
