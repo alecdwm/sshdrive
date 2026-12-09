@@ -3,14 +3,15 @@ import XCTest
 
 final class ConfigStoreTests: XCTestCase {
 
-    private func temporaryStore() -> (ConfigStore, URL) {
+    private func temporaryStore() throws -> (ConfigStore, URL) {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sshdrive-tests-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         return (ConfigStore(url: directory.appendingPathComponent("config.json")), directory)
     }
 
     func testCreatesAFreshConfigOnFirstLoad() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let file = try store.load()
         XCTAssertEqual(file.schemaVersion, ConfigFile.currentSchemaVersion)
@@ -19,7 +20,7 @@ final class ConfigStoreTests: XCTestCase {
     }
 
     func testRoundTripsALocation() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let location = Location(nickname: "homelab", host: "nas", remotePath: "/srv/media")
         try store.mutate { $0.locations.append(location) }
@@ -29,7 +30,7 @@ final class ConfigStoreTests: XCTestCase {
     }
 
     func testResolvesNameByNicknameHostThenIDPrefix() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let first = Location(id: "AAAA1111-0000", nickname: "homelab", host: "nas")
         let second = Location(id: "BBBB2222-0000", host: "backup")
@@ -41,7 +42,7 @@ final class ConfigStoreTests: XCTestCase {
     }
 
     func testDisplayNameWinsOverAnotherLocationsHost() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let nicknamed = Location(
             id: "AAAA1111-0000", nickname: "media", host: "nas", remotePath: "/srv/media")
@@ -52,7 +53,7 @@ final class ConfigStoreTests: XCTestCase {
     }
 
     func testHostSharedByTwoNicknamedLocationsIsAmbiguous() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let media = Location(id: "AAAA1111-0000", nickname: "media", host: "nas")
         let backup = Location(id: "BBBB2222-0000", nickname: "backup", host: "nas")
@@ -69,7 +70,7 @@ final class ConfigStoreTests: XCTestCase {
     /// `DecodingError` reads "The data couldn't be read because it isn't in the correct
     /// format." and says nothing about which data.
     func testAFileCutShortIsUnreadableAndNamed() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         try store.mutate { $0.locations = [Location(nickname: "media", host: "nas")] }
         let url = directory.appendingPathComponent("config.json")
@@ -103,7 +104,7 @@ final class ConfigStoreTests: XCTestCase {
     }
 
     func testRoundTripsTheItemsALocationHasInQuestion() throws {
-        let (store, directory) = temporaryStore()
+        let (store, directory) = try temporaryStore()
         defer { try? FileManager.default.removeItem(at: directory) }
         let location = Location(
             host: "far", secrets: ["password:alec@far:22"],
@@ -111,6 +112,34 @@ final class ConfigStoreTests: XCTestCase {
         try store.mutate { $0.locations.append(location) }
         store.invalidate()
         XCTAssertEqual(try store.load().locations, [location])
+    }
+
+    /// A save writes `config.json` and nothing else: a directory that is not there stays
+    /// missing, and the save fails.
+    func testASaveCreatesNoDirectory() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sshdrive-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = ConfigStore(url: directory.appendingPathComponent("config.json"))
+
+        XCTAssertThrowsError(try store.save(ConfigFile(macID: "abcd1234")))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
+    /// A store made on a container asks it for the file on every save. Once the container
+    /// has gone, the save fails and the container stays gone.
+    func testAStoreThatOutlivesItsContainerCreatesNothing() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sshdrive-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ConfigStore(container: GroupContainer(directory: directory))
+        try store.mutate { $0.locations.append(Location(host: "nas")) }
+
+        try FileManager.default.removeItem(at: directory)
+        XCTAssertThrowsError(try store.mutate { $0.locations.removeAll() }) {
+            XCTAssertTrue($0 is GroupContainer.ContainerError, "\($0)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
     func testDisplayNameFallsBackToHost() {

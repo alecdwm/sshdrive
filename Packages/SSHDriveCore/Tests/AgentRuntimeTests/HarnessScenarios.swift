@@ -55,5 +55,21 @@ extension AgentScenarios {
             #expect(try Data(contentsOf: config) == configBefore)
             #expect(!FileManager.default.fileExists(atPath: finished.container.path))
         }
+
+        /// A `config.json` save a finished test left parked does not bring its container
+        /// back. The agent asks its container for the file on every save, and a container
+        /// that has gone answers nothing, so the save fails and creates nothing.
+        @Test func aParkedConfigSaveDoesNotBringItsContainerBack() async throws {
+            let harness = try AgentHarness()
+            _ = try await harness.addLocation(nickname: "nas", backend: .fake)
+            AgentHarness.removeContainers()
+
+            await #expect(throws: GroupContainer.ContainerError.self) {
+                _ = try await harness.manager.mutateConfiguration { $0.locations.removeAll() }
+            }
+            #expect(
+                !FileManager.default.fileExists(atPath: harness.container.path),
+                "the save created the container again")
+        }
     }
 }

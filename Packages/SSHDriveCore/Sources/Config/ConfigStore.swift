@@ -47,8 +47,14 @@ public enum ConfigStoreError: Error, LocalizedError {
 
 /// Reads and writes `config.json`. Not thread-safe by itself: the agent owns one
 /// instance and serialises access on its own queue.
+///
+/// Nothing here creates a directory. `config.json` sits at the root of the container, and
+/// the container is its locator's to create (`GroupContainerLocating`): a save that
+/// created it would bring back a container a test has removed whenever a task the test
+/// left parked still holds the store.
 public final class ConfigStore {
-    private let url: URL
+    /// Where the file is, asked again on every read and write.
+    private let location: () throws -> URL
     /// Puts the encoded file at the URL. `atomicWrite` everywhere but in a scenario,
     /// which hands in one that can fail the way a full disk does.
     private let write: (Data, URL) throws -> Void
@@ -57,7 +63,18 @@ public final class ConfigStore {
     public init(
         url: URL, write: @escaping (Data, URL) throws -> Void = ConfigStore.atomicWrite(_:to:)
     ) {
-        self.url = url
+        self.location = { url }
+        self.write = write
+    }
+
+    /// `config.json` in `container`. The container is asked on every read and write, so a
+    /// store that outlives its container fails rather than write where it used to be.
+    public init(
+        container: GroupContainer,
+        write: @escaping (Data, URL) throws -> Void = ConfigStore.atomicWrite(_:to:)
+    ) throws {
+        _ = try container.configURL()
+        self.location = { try container.configURL() }
         self.write = write
     }
 
@@ -66,14 +83,10 @@ public final class ConfigStore {
         try data.write(to: url, options: .atomic)
     }
 
-    /// `config.json` in `container`.
-    public convenience init(container: GroupContainer) throws {
-        self.init(url: try container.configURL())
-    }
-
     /// Loads the file, creating a fresh one on first run.
     public func load() throws -> ConfigFile {
         if let cached { return cached }
+        let url = try location()
         guard FileManager.default.fileExists(atPath: url.path) else {
             let fresh = ConfigFile(macID: ConfigFile.newMacID())
             try save(fresh)
@@ -96,8 +109,7 @@ public final class ConfigStore {
     /// Writes the file and, only once that has worked, caches it: a save that fails
     /// leaves `load()` answering what is on disk.
     public func save(_ file: ConfigFile) throws {
-        try FileManager.default.createDirectory(
-            at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let url = try location()
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(file)

@@ -96,7 +96,7 @@ public final class AgentHarness: @unchecked Sendable {
         let configWrites = ConfigWrites()
         self.configWrites = configWrites
         let config = ConfigAccess(
-            store: ConfigStore(url: try environment.container.configURL()) { data, url in
+            store: try ConfigStore(container: environment.container) { data, url in
                 try configWrites.check()
                 try ConfigStore.atomicWrite(data, to: url)
             })

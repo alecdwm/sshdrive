@@ -193,7 +193,9 @@ temporary directory standing in for the group container. The container is one of
 task a finished test left parked included. The container goes when the test that made it ends: a
 trait on `AgentScenarios` runs `AgentHarness.removeContainers()` after every test, because a
 harness a closure or a parked task still holds is never released and `deinit` would never run. A
-task that outlives its container looks it up, finds none and fails.
+task that outlives its container looks it up, finds none and fails. Nothing it writes can bring
+the container back, because only a locator creates one: a `config.json` save or a new domain
+directory fails once the container has gone.
 
 ## `SystemModel`
 

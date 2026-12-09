@@ -108,10 +108,24 @@ public struct GroupContainer: Sendable {
 
     /// Creates the per-domain directory. Only the agent calls this; the extension never
     /// writes anything in the container.
+    ///
+    /// `domains/` and `domains/<id>/` are created one level at a time, and the container
+    /// never is: it is its locator's to create, and creating it here would bring back a
+    /// container a test has removed for a task that looked it up a moment before.
     @discardableResult
     public func createDomainDirectory(locationID: String) throws -> URL {
         let url = try domainURL(locationID: locationID)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        for directory in [url.deletingLastPathComponent(), url] {
+            do {
+                try FileManager.default.createDirectory(
+                    at: directory, withIntermediateDirectories: false)
+            } catch {
+                var isDirectory: ObjCBool = false
+                let exists = FileManager.default.fileExists(
+                    atPath: directory.path, isDirectory: &isDirectory)
+                guard exists, isDirectory.boolValue else { throw error }
+            }
+        }
         return url
     }
 
