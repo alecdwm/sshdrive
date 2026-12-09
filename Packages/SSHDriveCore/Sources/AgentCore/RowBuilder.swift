@@ -34,6 +34,12 @@ public struct RowBuilder: Sendable {
     /// `hidden = 3`: a local-only item, `.DS_Store` being the only one
     /// (docs/design/names-and-attributes.md).
     public static let hiddenLocalOnly: Int64 = 3
+    /// `hidden = 4`: a row that waits for its path. A `set` that moves the location to
+    /// another server or account keeps the rows that carry a pin marker and nothing else
+    /// of the old server's (`IndexWriter.forgetServer`). The first listing on the new
+    /// server that names the path takes the row back, with its identifier and its marker,
+    /// and until then nothing lists, watches or reports it (docs/design/item-index.md).
+    public static let hiddenAwaitingPath = IndexSchema.hiddenAwaitingPath
 
     /// The reason string `sshdrive status` prints under "not shown" for a hidden link,
     /// alongside the row itself. Empty when the link is shown.
@@ -88,6 +94,9 @@ public struct RowBuilder: Sendable {
         var linkTarget: Data?
         var hiddenReason = ""
         var effectiveHidden = hidden ?? existing?.hidden ?? 0
+        // A row built from the server's attributes is this server's: one that waited for
+        // its path has found it.
+        if effectiveHidden == RowBuilder.hiddenAwaitingPath { effectiveHidden = 0 }
         if attributes.type == .symlink {
             let target = attributes.symlinkTarget ?? ""
             switch SymlinkPolicy.evaluate(

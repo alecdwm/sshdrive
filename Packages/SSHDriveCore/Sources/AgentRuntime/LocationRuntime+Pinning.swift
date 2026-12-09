@@ -29,9 +29,12 @@ extension LocationRuntime {
     // MARK: Reading the markers
 
     /// Every explicit marker in this location, as the value `PinPolicy`'s rules are
-    /// written against.
-    public func pinMarkers() throws -> PinMarkerSet {
-        PinMarkerSet(rows: try index.pinMarkerRows())
+    /// written against. `inForceOnly` leaves out the markers that wait for their path
+    /// after a server move, which is the set the root set and the sweep's prunes read: a
+    /// marker no listing has found on this server gives nothing to watch
+    /// (docs/design/pinning.md).
+    public func pinMarkers(inForceOnly: Bool = false) throws -> PinMarkerSet {
+        PinMarkerSet(rows: try index.pinMarkerRows(inForceOnly: inForceOnly))
     }
 
     /// `sshdrive pins`: the marker tree with what each subtree costs.
@@ -199,6 +202,9 @@ extension LocationRuntime {
             "changed": !change.isNoOp,
             "ancestorRowsCreated": createdAncestors.count,
             "isDirectory": row.type == "directory",
+            // A marker that waits for its path after a server move is changed like any
+            // other, and there is nothing in the replica to look up for it.
+            "awaitingPath": row.hidden == RowBuilder.hiddenAwaitingPath,
         ]
         if let covering = markers.nearestAncestorMarker(of: path.bytes) {
             report["coveredBy"] = String(decoding: covering.path, as: UTF8.self)
@@ -243,9 +249,23 @@ extension LocationRuntime {
 
         var rewritten = 0
         try index.batch {
+            // A row that waits for its path after a server move holds its marker and
+            // nothing else, and the system was never told of it: it takes the new marker
+            // with no anchor, and goes when the marker does. Invariant 2 clears every
+            // marker beneath the path, so every waiting row beneath it goes too.
+            try index.dropAwaitingRows(at: pathBytes, includingPath: false)
             var changed = row
             changed.pinState = marker.rawValue
-            try applyKept(&changed, kept: change.keptAfter)
+            if changed.hidden == RowBuilder.hiddenAwaitingPath {
+                if marker == .inherit {
+                    try index.dropAwaitingRows(at: pathBytes, includingPath: true)
+                } else {
+                    changed.kept = change.keptAfter
+                    try index.upsert(changed)
+                }
+            } else {
+                try applyKept(&changed, kept: change.keptAfter)
+            }
             rewritten += 1
 
             for var descendant in try index.items(under: pathBytes) {
@@ -339,11 +359,12 @@ extension LocationRuntime {
     /// Tier 1 needs none of this: the pin roots go to `find` as recursive roots and the
     /// exclusions go with them as `-path ... -prune` globs.
     public func pinnedSubtreeDirectories() throws -> [Data] {
-        let markers = try pinMarkers()
+        let markers = try pinMarkers(inForceOnly: true)
         guard !markers.pinRoots.isEmpty else { return [] }
         var out: [Data] = []
         for pin in markers.pinRoots {
-            for row in try index.items(under: pin) where row.type == "directory" {
+            for row in try index.items(under: pin)
+            where row.type == "directory" && row.hidden != RowBuilder.hiddenAwaitingPath {
                 if markers.isKept(row.path) { out.append(row.path) }
             }
         }
@@ -353,7 +374,7 @@ extension LocationRuntime {
     /// The `-path <glob> -prune` list one sweep takes: every exclusion that really sits
     /// inside a pinned subtree, spelled the way the sweep spells a root (`./name`).
     public func excludedSweepPaths() throws -> [String] {
-        try pinMarkers().prunedExclusions().compactMap(LocationRuntime.utf8Root)
+        try pinMarkers(inForceOnly: true).prunedExclusions().compactMap(LocationRuntime.utf8Root)
     }
 
     // MARK: The safety net for kept items

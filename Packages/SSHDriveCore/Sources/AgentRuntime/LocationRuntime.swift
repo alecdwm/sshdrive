@@ -917,11 +917,15 @@ public actor LocationRuntime {
         // is implausibly large and any deletion of an item the system lists as pending. A
         // local-only row (`hidden = 3`, a `.DS_Store` Finder wrote) is outside both rules:
         // it has no remote content by definition, so a listing that does not mention it is
-        // not evidence that it went.
+        // not evidence that it went. Nor is it for a row that waits for its path
+        // (`hidden = 4`), a pin marker a server move kept: this server was never seen to
+        // have the path, and the marker waits until a listing names it.
         var missing: [(path: Data, identifier: String)] = []
         var knownNonHidden = 0
         for child in try index.childKeys(ofParent: containerRow.identifier)
-        where child.hidden != RowBuilder.hiddenLocalOnly {
+        where child.hidden != RowBuilder.hiddenLocalOnly
+            && child.hidden != RowBuilder.hiddenAwaitingPath
+        {
             if child.hidden == 0 { knownNonHidden += 1 }
             guard !seenPaths.contains(child.path) else { continue }
             if child.hidden == 0 {
@@ -952,9 +956,13 @@ public actor LocationRuntime {
     /// other than `NO_SUCH_FILE`, since the listing could not be checked. A name that is
     /// gone, or one that is there again, leaves the listing to say what it says.
     private func confirmEmptyListing(of containerRow: IndexItem) async throws {
+        // A row that waits for its path names nothing this server was seen to hold.
         guard
             let known = try index.childKeys(ofParent: containerRow.identifier)
-                .first(where: { $0.hidden != RowBuilder.hiddenLocalOnly }),
+                .first(where: {
+                    $0.hidden != RowBuilder.hiddenLocalOnly
+                        && $0.hidden != RowBuilder.hiddenAwaitingPath
+                }),
             let path = try? RelativePath.fromIndexBytes(known.path)
         else { return }
         do {
@@ -1756,8 +1764,22 @@ public actor LocationRuntime {
     /// `.filenameCollision`. Without this the create would succeed on the server and the
     /// next listing would hide one of the two names again, which reads to the user as a
     /// file that saved and then vanished.
+    ///
+    /// A row that waits for its path after a server move (`hidden = 4`) holds no slot:
+    /// this server was never seen to have the path. What is created or moved there is a
+    /// new item, so the row goes, with its marker and every waiting row beneath it, as a
+    /// deletion takes a marker (docs/design/pinning.md).
     private func refuseHiddenName(at path: RelativePath) throws {
         guard let existing = try index.item(path: path.bytes), existing.hidden != 0 else { return }
+        if existing.hidden == RowBuilder.hiddenAwaitingPath {
+            for gone in try index.dropAwaitingRows(at: path.bytes, includingPath: true) {
+                Log.agent.notice(
+                    "\(self.location.id, privacy: .public): the pin marker waiting for \(String(decoding: gone, as: UTF8.self), privacy: .public) went: an item was created or moved to \(path.description, privacy: .public)"
+                )
+            }
+            writePinsSidecar()
+            return
+        }
         throw SSHDriveAgentError.filenameCollision.asNSError(
             hiddenReasons[path.bytes]
                 ?? "That name already exists on the server under a spelling macOS cannot tell apart.")
@@ -2207,14 +2229,20 @@ public actor LocationRuntime {
         var containerRow = try index.ensureRoot()
         for component in path.components {
             let child = try current.appending(component: component)
-            if try index.item(path: child.bytes) == nil {
+            // A row that waits for its path is listed for as a missing one is: the listing
+            // takes it back when this server has the path.
+            if try index.item(path: child.bytes)
+                .map({ $0.hidden == RowBuilder.hiddenAwaitingPath }) ?? true
+            {
                 let result = try await reconcile(directory: current, containerRow: containerRow)
                 created.append(
                     contentsOf: result.changed.map {
                         String(decoding: $0.pathBytes, as: UTF8.self)
                     })
             }
-            guard let childRow = try index.item(path: child.bytes) else {
+            guard let childRow = try index.item(path: child.bytes),
+                childRow.hidden != RowBuilder.hiddenAwaitingPath
+            else {
                 throw SSHDriveAgentError.noSuchItem.asNSError(
                     "\(child.description) is not on the server.")
             }

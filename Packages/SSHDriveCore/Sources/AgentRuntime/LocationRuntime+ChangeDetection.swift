@@ -269,7 +269,8 @@ extension LocationRuntime {
         materializedIdentifiers: [String]?, now: Double = Date().timeIntervalSince1970
     ) throws -> RootSet {
         var rows = try index.rootRows()
-        let markers = try pinMarkers()
+        // The markers in force: one that waits for its path gives nothing to watch.
+        let markers = try pinMarkers(inForceOnly: true)
         // The pin roots alone: what "a recursive pin watch covers it" is asked of.
         let pins = try LocationRuntime.rootSet(
             from: [], markers: markers, isDirectory: { try self.isDirectoryRow($0) })
@@ -348,7 +349,7 @@ extension LocationRuntime {
     /// helper's roots, the catch-up sweep, `status` and `debug roots`.
     public func currentRootSet() throws -> RootSet {
         try LocationRuntime.rootSet(
-            from: index.rootRows(), markers: pinMarkers(),
+            from: index.rootRows(), markers: pinMarkers(inForceOnly: true),
             isDirectory: { try self.isDirectoryRow($0) })
     }
 
@@ -453,12 +454,14 @@ extension LocationRuntime {
     /// directory, and its parent while the row is anything else. SFTP `opendir` of a file
     /// is an error, and a file is kept current by its parent's listing anyway, so a root
     /// whose row is a file - a directory replaced by a file on the server, say - is read
-    /// that way, quietly, on every cycle it is due. Nil when the index has no row at that
-    /// path: there is nothing to list, and the deletion that took the row took its roots
-    /// rows too.
+    /// that way, quietly, on every cycle it is due. A row that waits for its path after a
+    /// server move is read through its parent too: it is no directory of this server's
+    /// until that listing takes it back. Nil when the index has no row at that path: there
+    /// is nothing to list, and the deletion that took the row took its roots rows too.
     public func listingDirectory(for path: Data) -> Data? {
         guard let row = try? index.item(path: path) else { return nil }
-        if path.isEmpty || row.type == "directory" { return path }
+        if path.isEmpty { return path }
+        if row.type == "directory", row.hidden != RowBuilder.hiddenAwaitingPath { return path }
         return RootSet.parent(of: path)
     }
 
@@ -537,6 +540,12 @@ extension LocationRuntime {
         var path = directory
         while read.insert(path).inserted {
             guard let containerRow = try index.item(path: path) else { break }
+            // A row that waits for its path is never listed itself: the directory it sits
+            // in is, and that listing takes it back when the server has it.
+            if containerRow.hidden == RowBuilder.hiddenAwaitingPath {
+                path = RootSet.parent(of: path)
+                continue
+            }
             do {
                 return try await reconcile(
                     directory: try RelativePath.fromIndexBytes(path), containerRow: containerRow)
@@ -591,7 +600,10 @@ extension LocationRuntime {
             if path.isRoot { dirty.insert(Data()); continue }
             // Our own uploads come back as remote changes without this.
             if inFlight.contains(path.bytes) { continue }
-            let row = try? index.item(path: path.bytes)
+            // A row that waits for its path counts as none: its parent's listing is what
+            // takes it back.
+            let row = (try? index.item(path: path.bytes))
+                .flatMap { $0.hidden == RowBuilder.hiddenAwaitingPath ? nil : $0 }
             let isDirectory = hit.type == "d" || (hit.type == nil && row?.type == "directory")
             if isDirectory {
                 dirty.insert(path.bytes)
@@ -864,7 +876,9 @@ extension LocationRuntime {
         _ path: RelativePath, event: HelperEvent, into application: inout ChangeApplication
     ) -> Bool {
         guard event.isSelfSufficient, event.type != "d" else { return false }
+        // A row that waits for its path is taken back by its parent's listing.
         guard let existing = try? index.item(path: path.bytes),
+            existing.hidden != RowBuilder.hiddenAwaitingPath,
             let parentRow = try? index.item(identifier: existing.parent ?? IndexWriter.rootIdentifier)
         else { return false }
         let attributes = SFTPFileAttributes(
@@ -897,7 +911,11 @@ extension LocationRuntime {
     /// a held path that has just been deleted for real is released - but not through its
     /// thresholds.
     private func applyHelperDeletion(_ path: RelativePath, into application: inout ChangeApplication) {
-        guard let existing = try? index.item(path: path.bytes) else { return }
+        // A row that waits for its path names nothing this server was seen to have: only a
+        // listing that finds the path, or a marker change, ends the wait.
+        guard let existing = try? index.item(path: path.bytes),
+            existing.hidden != RowBuilder.hiddenAwaitingPath
+        else { return }
         do {
             try index.batch {
                 for descendant in try index.allItems()
@@ -924,8 +942,11 @@ extension LocationRuntime {
         from source: RelativePath, to destination: RelativePath, event: HelperEvent,
         into application: inout ChangeApplication, dirty: inout Set<Data>
     ) {
-        guard let row = try? index.item(path: source.bytes) else {
-            // Nothing of ours moved; the destination is simply new.
+        guard let row = try? index.item(path: source.bytes),
+            row.hidden != RowBuilder.hiddenAwaitingPath
+        else {
+            // Nothing of ours moved - a row that waits for its path is nothing this server
+            // was seen to have - and the destination is simply new.
             dirty.insert((destination.parent ?? .root).bytes)
             return
         }

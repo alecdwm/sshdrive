@@ -459,9 +459,12 @@ public final class IndexWriter {
 
     /// Every path carrying an explicit pin marker. `pin_state` in the index is the sole
     /// authority (docs/design/pinning.md); `pins.json` beside it is a write-only copy for
-    /// recovery and is never read while the index is healthy.
-    public func pinMarkerRows() throws -> [(path: Data, marker: Int64)] {
-        let statement = try connection.prepare(IndexSchema.pinMarkerQuery)
+    /// recovery and is never read while the index is healthy. With `inForceOnly`, the
+    /// markers whose row waits for its path are left out
+    /// (`IndexSchema.pinMarkerInForceQuery`).
+    public func pinMarkerRows(inForceOnly: Bool = false) throws -> [(path: Data, marker: Int64)] {
+        let statement = try connection.prepare(
+            inForceOnly ? IndexSchema.pinMarkerInForceQuery : IndexSchema.pinMarkerQuery)
         defer { statement.reset() }
         var rows: [(path: Data, marker: Int64)] = []
         while try statement.step() {
@@ -540,6 +543,81 @@ public final class IndexWriter {
     public func takeDeletedMarkers() -> [Data] {
         defer { deletedMarkers.removeAll() }
         return deletedMarkers
+    }
+
+    /// What a `set` that moves the location to another server or account keeps of the
+    /// index (docs/design/item-index.md#a-server-move). Every item row goes, with what
+    /// hangs off a row: `roots`, `held`, `unreadable`, xattrs and the anchors, and with
+    /// the sweep's server-clock stamp and the tier. The location root stays, without its
+    /// xattrs. So does every row that carries a pin marker, at its path, with its
+    /// identifier and its marker and nothing else of the old server's, as a row that waits
+    /// for its path (`IndexSchema.hiddenAwaitingPath`). Its versions are emptied, so the
+    /// listing that finds the path on the new server rewrites it and gives it an anchor.
+    /// The anchors go as `expireAnchors` takes them, and the generation moves, as for any
+    /// wholesale change. Returns how many markers wait.
+    @discardableResult
+    public func forgetServer() throws -> Int {
+        try connection.transaction {
+            let root = Self.rootIdentifier
+            let serverKeys = [
+                IndexSchema.MetaKey.sweepServerTime,
+                IndexSchema.MetaKey.sweepServerTimeTakenWall,
+                IndexSchema.MetaKey.sweepServerTimeTakenContinuous,
+                IndexSchema.MetaKey.sweepServerTimeTakenBoot,
+                IndexSchema.MetaKey.lastFullSweep,
+                IndexSchema.MetaKey.watchTier,
+            ].map { "'\($0)'" }.joined(separator: ", ")
+            try connection.execute("""
+                DELETE FROM items WHERE pin_state = 0 AND identifier != '\(root)';
+                UPDATE items SET hidden = \(IndexSchema.hiddenAwaitingPath), xattrs = NULL,
+                    local_content = NULL, last_fetch = NULL, mtime_ns = NULL, inode = NULL,
+                    link_target = NULL, generation = 0, content_version = '',
+                    metadata_version = ''
+                    WHERE identifier != '\(root)';
+                UPDATE items SET xattrs = NULL, local_content = NULL, last_fetch = NULL,
+                    mtime_ns = NULL, inode = NULL
+                    WHERE identifier = '\(root)';
+                DELETE FROM roots;
+                DELETE FROM held;
+                DELETE FROM unreadable;
+                DELETE FROM anchors;
+                DELETE FROM meta WHERE key IN (\(serverKeys));
+                """)
+            // One fresh row keeps MIN(seq) above any anchor the system holds, as in
+            // `expireAnchors`.
+            try appendAnchorLocked(identifier: root, kind: .modified)
+            try bumpGeneration()
+            let count = try connection.prepare("SELECT COUNT(*) FROM items WHERE identifier != ?1")
+            count.bind(1, root)
+            defer { count.reset() }
+            _ = try count.step()
+            return Int(count.int(0))
+        }
+    }
+
+    /// Deletes the rows that wait for their path (`IndexSchema.hiddenAwaitingPath`) under
+    /// `path`, and the one at it with `includingPath`, and returns their paths. A marker
+    /// change that clears such a row's marker takes the row, which holds nothing else,
+    /// and so does a create or a rename onto its path. No deletion anchor and no
+    /// `takeDeletedMarkers` entry: the system was never told of the row, and the caller
+    /// rewrites `pins.json`.
+    @discardableResult
+    public func dropAwaitingRows(at path: Data, includingPath: Bool) throws -> [Data] {
+        try connection.transaction {
+            var gone = try items(under: path)
+                .filter { $0.hidden == IndexSchema.hiddenAwaitingPath }.map(\.path)
+            if includingPath, let own = try item(path: path),
+                own.hidden == IndexSchema.hiddenAwaitingPath
+            {
+                gone.insert(own.path, at: 0)
+            }
+            for path in gone {
+                let statement = try connection.prepare("DELETE FROM items WHERE path = ?1")
+                statement.bind(1, path)
+                try statement.run()
+            }
+            return gone
+        }
     }
 
     /// Moving a directory rewrites `path` on every descendant row, and on the matching rows

@@ -97,7 +97,8 @@ public enum IndexSchema {
             capabilities INTEGER NOT NULL DEFAULT 0,
             fs_flags INTEGER NOT NULL DEFAULT 0,
             link_target BLOB,
-            hidden INTEGER NOT NULL DEFAULT 0,      -- 1 symlink, 2 collision, 3 local-only
+            hidden INTEGER NOT NULL DEFAULT 0,      -- 1 symlink, 2 collision, 3 local-only,
+                                                    -- 4 awaiting its path
             xattrs BLOB,
             local_content BLOB
         );
@@ -177,6 +178,18 @@ public enum IndexSchema {
     /// it, and the plan is then that index alone, with no row of `items` read and no sort.
     static let pinMarkerQuery =
         "SELECT path, pin_state FROM items WHERE pin_state != 0 ORDER BY path"
+
+    /// `items.hidden` for a row that waits for its path: a row a server move kept because
+    /// it carries a pin marker (`IndexWriter.forgetServer`, docs/design/item-index.md).
+    /// `RowBuilder` names the other values; this one is here because the index writes it.
+    public static let hiddenAwaitingPath: Int64 = 4
+
+    /// The markers in force: those of `pinMarkerQuery` but the ones whose row waits for
+    /// its path, which give the root set nothing to watch (docs/design/pinning.md). The
+    /// `hidden` test reads each marker's row, which a handful of markers makes cheap.
+    static let pinMarkerInForceQuery =
+        "SELECT path, pin_state FROM items WHERE pin_state != 0 AND hidden != "
+        + "\(hiddenAwaitingPath) ORDER BY path"
 }
 
 /// One row of `items`, which is one finished item (docs/design/extension.md).

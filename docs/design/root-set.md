@@ -20,11 +20,13 @@ its own recursive watch starts inside it: its deletion or rename shows only in t
 listing. The location root sits in nothing, so a pin on it is the one pin with no `holdsPin`.
 
 `materialized` and `viewed` are rows in the `roots` table. `pinned` and `holdsPin` are not stored:
-they are read from the pin markers ([pinning](pinning.md)) whenever the set is built, so they
-follow every change to a pin - an unpin, a deletion, which takes the marker with its row, a rename
-the helper reports - with no write of their own. A deleted item's row takes its `roots` rows with
-it. A row with any other reason counts for nothing and goes at the next refresh of the set, which
-every cycle starts with; an index written by 0.1.17 or earlier holds a `pinned` one for every pin.
+they are read from the pin markers ([pinning](pinning.md)) whenever the set is built, so they follow
+every change to a pin - an unpin, a deletion, which takes the marker with its row, a rename the
+helper reports - with no write of their own. A marker that waits for its path after a server move
+gives neither reason until a listing finds the path ([pinning](pinning.md#where-markers-live)). A
+deleted item's row takes its `roots` rows with it. A row with any other reason counts for nothing
+and goes at the next refresh of the set, which every cycle starts with; an index written by 0.1.17
+or earlier holds a `pinned` one for every pin.
 
 A directory a recursive pin watch covers is never added as `viewed`, `materialized` or
 `holdsPin`: the watch already walks it. A directory at or under an exclusion inside the pin is not

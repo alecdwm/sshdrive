@@ -723,6 +723,10 @@ public enum LocationCommands {
         if key.dropsIndex, let url = try? container.domainURL(locationID: location.id) {
             // A new root invalidates every path in the index.
             try? FileManager.default.removeItem(at: url)
+        } else if change.movesServer {
+            // Another server or account: the index keeps the pin markers, waiting for
+            // their paths there, and nothing else of the old server's.
+            forgetServer(of: location)
         }
         // The eviction loop reads the TTL on every pass, and a mounted location
         // gets a fresh evictor from `runtime(for:)` below; this covers the unmounted case
@@ -792,6 +796,7 @@ public enum LocationCommands {
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         if change.movesServer {
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
+            forgetServer(of: location)
         }
         if location.mounted { try await remount(saved) }
         let keychain = await settle(check.released, of: saved)
@@ -978,6 +983,38 @@ public enum LocationCommands {
         await AgentCommandContext.manager.noteUserAtTerminal(locationID: saved.id)
         _ = try await runtime.enumerateItems(container: IndexWriter.rootIdentifier, pageToken: nil)
         try await AgentCommandContext.manager.addDomain(for: saved)
+    }
+
+    /// What a `set` that moves the location to another server or account does to the
+    /// index, once the domain has gone and before the location runs again
+    /// (docs/design/item-index.md#a-server-move): every row of the old server goes, and
+    /// the rows that carry a pin marker stay, waiting for their paths
+    /// (`IndexWriter.forgetServer`). The backup goes too, since a restore from it would
+    /// bring the old server's rows back; `pins.json` holds the same markers and stays. An
+    /// index that cannot be opened or written goes as `remote-path` takes it, and
+    /// `pins.json` keeps the markers for `pins --import`.
+    private static func forgetServer(of location: Location) {
+        guard let indexURL = try? container.indexURL(locationID: location.id),
+            FileManager.default.fileExists(atPath: indexURL.path)
+        else { return }
+        if let backup = try? container.indexBackupURL(locationID: location.id) {
+            try? FileManager.default.removeItem(at: backup)
+        }
+        let clock = AgentCommandContext.manager.environment.clock
+        do {
+            let index = try IndexWriter(path: indexURL.path, clock: { clock.storedTime() })
+            let waiting = try index.forgetServer()
+            Log.agent.notice(
+                "\(location.id, privacy: .public): the index forgot the old server; \(waiting, privacy: .public) pin marker(s) wait for their paths on the new one"
+            )
+        } catch {
+            Log.agent.error(
+                "\(location.id, privacy: .public): the index could not forget the old server, so it is removed; pins.json keeps the pin markers for sshdrive pins --import: \(error, privacy: .public)"
+            )
+            for suffix in ["", "-wal", "-shm"] {
+                try? FileManager.default.removeItem(atPath: indexURL.path + suffix)
+            }
+        }
     }
 
     /// The items the location named under its old settings that its collect connection

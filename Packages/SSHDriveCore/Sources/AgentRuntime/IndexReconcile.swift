@@ -1235,6 +1235,13 @@ enum IndexReconcile {
                 }
                 row.pinState = marker
                 row.kept = marker == 1
+                // A row that waits for its path after a server move takes the marker and
+                // nothing else, and no anchor: the system has never been told of it.
+                if row.hidden == RowBuilder.hiddenAwaitingPath {
+                    try writer.upsert(row)
+                    report.pinsRestored += 1
+                    continue
+                }
                 // The same bit `setPinState` moves: it is the eager content policy, not
                 // the capability, that refuses an eviction, but the bit is part of the
                 // metadata version and has to agree with the marker.
@@ -1267,7 +1274,9 @@ enum IndexReconcile {
         let markers = PinMarkerSet(rows: markerRows)
         do {
             try writer.batch {
-                for var row in try writer.allItems() {
+                // A row that waits for its path is never given an anchor.
+                for var row in try writer.allItems()
+                where row.hidden != RowBuilder.hiddenAwaitingPath {
                     let kept = markers.isKept(row.path)
                     guard kept != row.kept else { continue }
                     row.kept = kept
