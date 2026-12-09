@@ -184,17 +184,19 @@ public enum LocationCommands {
         location.secrets = collector.committedKeys.sorted()
 
         let created = location
-        try await AgentCommandContext.manager.mutateConfiguration { file in
-            file.locations.removeAll { $0.id == created.id }
-            file.locations.append(created)
-        }
-        // The one `ssh` that ever sees the server's identification string has just run.
-        // It is written after the location exists, so an `add` that failed leaves no domain
-        // directory behind.
-        CapabilityCache.storeServerVersion(
-            collector.remoteSoftwareVersion, locationID: created.id)
-
         do {
+            // The keychain holds what the collect connection used, so every failure from
+            // here on, the config write's included, goes through the rollback below.
+            try await AgentCommandContext.manager.mutateConfiguration { file in
+                file.locations.removeAll { $0.id == created.id }
+                file.locations.append(created)
+            }
+            // The one `ssh` that ever sees the server's identification string has just
+            // run. It is written after the location exists, so an `add` that failed to
+            // authenticate leaves no domain directory behind.
+            CapabilityCache.storeServerVersion(
+                collector.remoteSoftwareVersion, locationID: created.id)
+
             terminal.narrate("Connecting for real, from the stored answers.")
             // The location's own master, with `StrictHostKeyChecking=yes`, no relay and no
             // terminal: exactly the connection every later reconnect makes. If this works,
@@ -249,6 +251,19 @@ public enum LocationCommands {
             }
             if let url = try? GroupContainer.domainURL(locationID: created.id) {
                 try? FileManager.default.removeItem(at: url)
+            }
+            // With the config entry gone, the items the collect connection used are settled
+            // as `remove` settles a removed location's (`KeychainCleanup`): an item another
+            // location names or can use stays.
+            let keychain = await KeychainCleanup.run(
+                named: Set(created.secrets), command: "add",
+                manager: AgentCommandContext.manager)
+            if !keychain.removed.isEmpty {
+                terminal.narrate(
+                    "Keychain items removed: \(keychain.removed.joined(separator: ", "))")
+            }
+            for kept in keychain.kept {
+                terminal.narrate("Keychain item kept: \(kept.item) (\(kept.reason))")
             }
             // The wire carries status classes, not errno, so the one thing
             // `add` can usefully say about a `NO_SUCH_FILE` here is which path it was: at

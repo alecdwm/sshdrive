@@ -1814,6 +1814,78 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q19: what a failed `add` leaves in the keychain
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q19** - an `add` that rolls back settles the items its collect connection used,
+    /// by the rule `remove` follows.
+    ///
+    /// The collect connection writes what it used to the keychain before the mount is
+    /// tried, so an `add` on a root the server does not have (Q7) fails with its items
+    /// stored. `docs` is an unmounted location on `nas` that names no password, as a
+    /// location added by key does. A failed `add` on `nas` keeps the password typed for it,
+    /// because `docs` can use it, and records it there; the same `add` again is answered
+    /// from that item and keeps it, because `docs` names it now; a failed `add` on `lab`
+    /// deletes the item it stored, which no location can use. `add -v` says what was
+    /// deleted and why each item was kept, and `add` without it says neither.
+    @Test func q19AFailedAddSettlesTheItemsItsCollectConnectionUsed() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile(), remoteRoot: "/srv/typo") {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        let docs = Location(nickname: "docs", host: "nas", user: "alec", port: 2201)
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(docs) }
+        let nas = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let lab = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "lab", port: 2201)).account
+
+        /// `add --remote-path /srv/typo`, which fails after the collect connection, and the
+        /// keychain lines it relayed.
+        func failedAdd(
+            _ destination: String, _ terminal: ScriptedTerminal, verbose: Bool = true
+        ) async throws -> [String] {
+            await #expect(throws: (any Error).self) {
+                try await bed.add(
+                    destination, terminal, nickname: "typo", remotePath: "/srv/typo",
+                    verbose: verbose)
+            }
+            #expect(
+                try await bed.locations.map(\.displayName) == ["docs"], "Q19: nothing was added")
+            #expect(try await bed.harness.replica.domains().isEmpty)
+            return terminal.notes.filter { $0.hasPrefix("Keychain item") }
+        }
+
+        let typed = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        #expect(
+            try await failedAdd("alec@nas:2201", typed)
+                == ["Keychain item kept: \(nas) (docs can use it)"])
+        #expect(try bed.store.accounts() == [nas], "Q19: docs can use it")
+        #expect(try await bed.locations.map(\.secrets) == [[nas]], "Q19: and names it now")
+
+        let answered = ScriptedTerminal()
+        #expect(
+            try await failedAdd("alec@nas:2201", answered)
+                == ["Keychain item kept: \(nas) (docs names it)"])
+        #expect(answered.prompts.isEmpty, "answered from the item docs names")
+        #expect(try bed.store.accounts() == [nas])
+
+        #expect(
+            try await failedAdd(
+                "alec@lab:2201",
+                ScriptedTerminal([.init(match: "password", answer: "spike-password")]))
+                == ["Keychain items removed: \(lab)"])
+        #expect(try bed.store.accounts() == [nas], "Q19: no location can use lab's")
+
+        let quiet = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        #expect(try await failedAdd("alec@lab:2201", quiet, verbose: false).isEmpty)
+        #expect(quiet.prompts.count == 1, "lab's item was deleted, so it is asked for again")
+        #expect(try bed.store.accounts() == [nas])
+        #expect(try await bed.locations.map(\.secrets) == [[nas]])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

@@ -160,7 +160,8 @@ not run `ssh`.
 4. The agent hands the answer to `ssh` and keeps it in memory. The CLI never holds a secret beyond
    the prompt.
 5. When the connection succeeds, every answer that was actually used is written to the keychain. A
-   wrong password is never stored.
+   wrong password is never stored. An `add` that fails after this deletes each of those items
+   that no location names or can use ([cli](cli.md#add)).
 
 Because the test connection is the agent's, a location that passes `add` works from the agent:
 there is no second environment for it to fail in. `list` and `show` report which items exist

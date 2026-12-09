@@ -764,6 +764,7 @@ is a stub of ours:
 | Q16 | `remove` keeps an item a location with no runtime can use, and records it there |
 | Q17 | `remove` reads `ssh -G` of each remaining location and its hops, and keeps what they use |
 | Q18 | `set host` settles the items the old account used: deletes what no location can use, keeps the rest |
+| Q19 | A failed `add` settles the items its collect connection used: deletes what no location can use, keeps the rest |
 
 ## What stays a manual check
 
