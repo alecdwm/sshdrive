@@ -430,6 +430,12 @@ wake, the 30-minute insurance pass - in brackets: every request since the previo
 the order they came and each once, separated by semicolons:
 `last full sweep 2m ago (wake from a 612 s sleep, seen on the clocks; reconnect): 4 changed, ...`.
 
+A cycle that was to sweep and listed its roots over SFTP instead says why on a `note:` line under
+the last cycle line, the cycle's `note` in `status --json`: the sweep could not run, the full sweep
+could not run and the listing stood in for it, or sweeps have timed out and the location polls
+until their backoff ends ([change detection](change-detection.md#tiers-and-the-ladder)):
+`note: 2 sweep(s) in a row timed out; polling for another 240 s`.
+
 ```
 $ sshdrive status
 nas   alec@nas.example.net   mounted   online   TTL 1h
@@ -439,7 +445,8 @@ nas   alec@nas.example.net   mounted   online   TTL 1h
        server sees us as uid=1000(alec) gid=1000 groups=27,100,1000
        not shown  lib/current (a symbolic link whose target is outside this location)
        watch helper   every 60s (active)   212 cycle(s)   9 root(s)
-         last cycle 41s ago: 3 changed, 0 deleted, 0 held, 1 listed, 0.04s
+         last full sweep 41s ago (30-minute insurance sweep): 0 changed, 0 deleted, 0 held, 9 listed, 900.38s
+           note: the full sweep (30-minute insurance sweep) could not run: the sweep did not finish within 900s
        cache 1.2 GB materialized (312 files), 480 MB kept   TTL 1h   next eviction pass in 3m
        pins  Documents/thesis   (a leading ! is an exclusion; sshdrive pins nas shows the tree)
        0 held deletions
