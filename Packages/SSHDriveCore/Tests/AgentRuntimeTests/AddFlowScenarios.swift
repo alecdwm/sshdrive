@@ -1726,6 +1726,94 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q18: what `set` leaves in the keychain
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q18** - `set host` settles the items the location's old account used, by the rule
+    /// `remove` follows.
+    ///
+    /// `work` reaches `lab` through `bastion-a` and names both passwords; `docs` is on `nas`
+    /// with its own. A `set` whose connection fails, here on a host key the user refuses,
+    /// changes nothing. Moving `docs` to `lab` answers its prompt from `lab`'s item and
+    /// deletes `nas`'s, which no location can use any more. Moving `work` to `nas`, where
+    /// its password prompts are skipped and it connects through the key agent, keeps both
+    /// its items: `lab`'s because `docs` names it now, and the bastion's because `work`
+    /// still goes through `bastion-a`, which `ssh -G` of `work` as it is now shows, so it
+    /// is recorded on `work` again. The reply says what was deleted and why each item was
+    /// kept, which is what `set -v` prints.
+    @Test func q18SetHostSettlesTheItemsTheOldAccountUsed() async throws {
+        let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("hop-a-password", forHost: "bastion-a")
+        try bed.stub.setPassword("nas-password", forHost: "nas")
+        func password(_ host: String, _ port: Int = 2201) -> String {
+            SecretKey.password(SSHDestination(user: "alec", hostname: host, port: port)).account
+        }
+        let hop = password("bastion-a", 2301)
+        let lab = password("lab")
+        let nas = password("nas")
+
+        _ = try await bed.add(
+            "alec@lab:2201",
+            ScriptedTerminal([
+                .init(match: "alec@bastion-a's password: ", answer: "hop-a-password"),
+                .init(match: "alec@lab's password: ", answer: "spike-password"),
+            ]),
+            nickname: "work", jump: "alec@bastion-a:2301")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "alec@nas's password: ", answer: "nas-password")]),
+            nickname: "docs")
+        #expect(try await bed.locations.map(\.secrets) == [[hop, lab], [nas]])
+        #expect(Set(try bed.store.accounts()) == [hop, lab, nas])
+
+        // The user refuses the new destination's host key: nothing is saved, and the
+        // keychain is as it was.
+        try bed.stub.setHostKey(.unknown)
+        await #expect(throws: (any Error).self) {
+            _ = try await bed.harness.control(
+                "set", ["name": "docs", "key": "host", "value": "alec@far:2201"],
+                relay: ScriptedTerminal([.init(match: "continue connecting", answer: "no")]))
+        }
+        try bed.stub.setHostKey(.known)
+        #expect(try await bed.locations.map(\.host) == ["lab", "nas"], "Q18: nothing was saved")
+        #expect(try await bed.locations.map(\.secrets) == [[hop, lab], [nas]])
+        #expect(Set(try bed.store.accounts()) == [hop, lab, nas], "Q18: nothing was deleted")
+
+        let moved = ScriptedTerminal()
+        let first = try await bed.harness.control(
+            "set", ["name": "docs", "key": "host", "value": "alec@lab:2201"], relay: moved)
+        #expect(moved.prompts.isEmpty, "answered from the item work stored for lab")
+        #expect(first["secretsRemoved"] as? [String] == [nas], "Q18: no location can use it")
+        #expect((first["secretsKept"] as? [[String: String]])?.isEmpty == true)
+        #expect(Set(try bed.store.accounts()) == [hop, lab])
+        #expect(
+            try await bed.locations.map(\.secrets) == [[hop, lab], [lab]],
+            "Q18: docs names only what it uses now")
+
+        // Every password prompt skipped, the retry with the bastion's item masked included,
+        // so the location connects through the key agent and stores nothing.
+        let skipped = ScriptedTerminal([.init(match: "password", answer: "", uses: 4)])
+        let second = try await bed.harness.control(
+            "set", ["name": "work", "key": "host", "value": "alec@nas:2201"], relay: skipped)
+        #expect(skipped.unscripted.isEmpty)
+        #expect(second["secretsRemoved"] as? [String] == [])
+        #expect(
+            second["secretsKept"] as? [[String: String]] == [
+                ["item": hop, "reason": "work can use it"],
+                ["item": lab, "reason": "docs names it"],
+            ],
+            "Q18: kept by the bastion work still goes through, and by the location that names it")
+        #expect(Set(try bed.store.accounts()) == [hop, lab])
+        let locations = try await bed.locations
+        #expect(locations.map(\.secrets) == [[hop], [lab]], "Q18: recorded on work again")
+        #expect(locations.map(\.agentDependent) == [true, false])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

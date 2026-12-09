@@ -543,7 +543,7 @@ public enum LocationCommands {
         // can be answered from, decided once against the locations that are left, so a
         // location removed in the same command keeps nothing alive (`KeychainCleanup`).
         let keychain = await KeychainCleanup.run(
-            named: named, manager: AgentCommandContext.manager)
+            named: named, command: "remove", manager: AgentCommandContext.manager)
         if let refusal { throw refusal }
         return try ControlCommands.json([
             "removed": removed,
@@ -625,6 +625,9 @@ public enum LocationCommands {
             warnings.append(notes.last!)
         }
 
+        // The items the location named under its old settings that the new collect
+        // connection did not use. They are settled once the change has gone through.
+        var released: Set<String> = []
         if key.requiresCollectConnection {
             // host, user, port and identity change what the stored secrets are keyed on
             // or which key is offered, so they re-run the collect connection `add` makes,
@@ -639,7 +642,10 @@ public enum LocationCommands {
                         ?? "Could not authenticate with the new setting; nothing was changed.")
             }
             updated.agentDependent = outcome.agentDependent
+            // It names what both connections used until the change has gone through, so
+            // a failed `set` deletes nothing and, once saved, leaves every item named.
             updated.secrets = Array(Set(updated.secrets + outcome.storedKeys)).sorted()
+            released = Set(location.secrets).subtracting(outcome.storedKeys)
         }
 
         // `helper off` stops the stream and removes the binary on the next connection.
@@ -684,9 +690,20 @@ public enum LocationCommands {
                 container: IndexWriter.rootIdentifier, pageToken: nil)
             try await AgentCommandContext.manager.addDomain(for: saved)
         }
+        // The change has gone through, so the items the old settings used are settled as
+        // `remove` settles a removed location's, with this location, as it is now, among
+        // those that may still use them (`KeychainCleanup`).
+        var keychain: (removed: [String], kept: [KeychainCleanup.Plan.Kept]) = ([], [])
+        if !released.isEmpty {
+            keychain = await KeychainCleanup.run(
+                named: released, releasing: saved.id, command: "set",
+                manager: AgentCommandContext.manager)
+        }
         return try ControlCommands.json([
             "name": saved.displayName, "key": key.rawValue, "value": value, "changed": true,
             "notes": notes, "warnings": warnings,
+            "secretsRemoved": keychain.removed,
+            "secretsKept": keychain.kept.map { ["item": $0.item, "reason": $0.reason] },
         ])
     }
 

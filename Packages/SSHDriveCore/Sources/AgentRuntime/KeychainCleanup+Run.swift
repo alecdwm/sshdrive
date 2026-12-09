@@ -7,31 +7,44 @@ import SSHProcess
 
 extension KeychainCleanup {
 
-    /// `sshdrive remove`'s keychain step (docs/design/cli.md): deletes what `plan` allows
-    /// of `named`, the items the removed locations named, against every location
-    /// `config.json` still holds; records each kept item on the location that can use it;
-    /// and answers what it deleted and what it kept. An item the keychain does not hold is
-    /// neither.
+    /// The keychain step of `sshdrive remove` and of a `set` of the host, user, port or
+    /// identity (docs/design/cli.md): deletes what `plan` allows of `named` against every
+    /// location `config.json` holds; records each kept item on the location that can use
+    /// it; and answers what it deleted and what it kept. An item the keychain does not
+    /// hold is neither. `command` names the command in the log.
+    ///
+    /// `releasing` is the location that stops naming `named`: the one a `set` has just
+    /// moved to another account or key. It is asked about them first, with the settings it
+    /// has now, and the write that records what it keeps takes the rest out of its
+    /// `secrets`. It names all of them until that write: a failure before it leaves no
+    /// item that no location names, and a write that fails deletes nothing.
     static func run(
-        named: Set<String>, manager: DomainManager
+        named: Set<String>, releasing: String? = nil, command: String, manager: DomainManager
     ) async -> (removed: [String], kept: [Plan.Kept]) {
         let store = manager.secrets.store
-        var candidates = Set(named.filter { SecretKey(account: $0) != nil })
+        let items = Set(named.filter { SecretKey(account: $0) != nil })
+        var candidates = items
         // A store that cannot list its items leaves every name in question; one that can
         // says which of them there is anything to delete.
         if let held = try? Set(store.accounts()) { candidates.formIntersection(held) }
-        guard !candidates.isEmpty else { return ([], []) }
+        guard !candidates.isEmpty || releasing != nil else { return ([], []) }
 
-        let remaining: [Location]
+        let locations: [Location]
         do {
-            remaining = try await manager.configuration().locations
+            locations = try await manager.configuration().locations
         } catch {
             Log.agent.error(
-                "remove kept \(candidates.count, privacy: .public) keychain item(s): config.json could not be read: \(error, privacy: .public)"
+                "\(command, privacy: .public) kept \(candidates.count, privacy: .public) keychain item(s): config.json could not be read: \(error, privacy: .public)"
             )
             return ([], candidates.sorted().map {
                 Plan.Kept(item: $0, reason: "config.json could not be read")
             })
+        }
+        var remaining = locations
+        if let releasing, let index = remaining.firstIndex(where: { $0.id == releasing }) {
+            var released = remaining.remove(at: index)
+            released.secrets.removeAll { items.contains($0) }
+            remaining.insert(released, at: 0)
         }
 
         // `ssh -G` runs in the environment every master is spawned with, which is taken
@@ -47,25 +60,33 @@ extension KeychainCleanup {
             return resolver!.reach(of: location)
         }
 
-        if !plan.records.isEmpty {
+        if !plan.records.isEmpty || releasing != nil {
             let records = plan.records
             do {
                 try await manager.mutateConfiguration { file in
                     for index in file.locations.indices {
-                        guard let added = records[file.locations[index].id] else { continue }
-                        file.locations[index].secrets =
-                            Array(Set(file.locations[index].secrets).union(added)).sorted()
+                        let id = file.locations[index].id
+                        guard id == releasing || records[id] != nil else { continue }
+                        var secrets = Set(file.locations[index].secrets)
+                        if id == releasing { secrets.subtract(items) }
+                        secrets.formUnion(records[id] ?? [])
+                        file.locations[index].secrets = secrets.sorted()
                     }
                 }
             } catch {
                 Log.agent.error(
-                    "could not record kept keychain items on the locations that use them: \(error, privacy: .public)"
+                    "\(command, privacy: .public) could not record kept keychain items on the locations that use them: \(error, privacy: .public)"
                 )
+                if releasing != nil {
+                    return ([], candidates.sorted().map {
+                        Plan.Kept(item: $0, reason: "config.json could not be written")
+                    })
+                }
             }
         }
         for kept in plan.kept {
             Log.agent.notice(
-                "remove kept keychain item \(kept.item, privacy: .public): \(kept.reason, privacy: .public)"
+                "\(command, privacy: .public) kept keychain item \(kept.item, privacy: .public): \(kept.reason, privacy: .public)"
             )
         }
 
