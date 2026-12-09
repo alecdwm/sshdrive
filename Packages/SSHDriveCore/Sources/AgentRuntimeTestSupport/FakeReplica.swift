@@ -339,7 +339,16 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
             at: isDirectory ? item : item.deletingLastPathComponent(),
             withIntermediateDirectories: true)
         if !isDirectory { try Data("held in the replica\n".utf8).write(to: item) }
-        lock.withLock { _mountIdentifiers[item.path] = identifier }
+        lock.withLock { _mountIdentifiers[Self.spelling(of: item)] = identifier }
+    }
+
+    /// One spelling for every path to the same item: the directories above the last
+    /// component resolved, the last never followed, since an item in the mount may be a
+    /// link. The system answers for any spelling of a path, and on macOS a listing of a
+    /// directory under `/var` or `/tmp` names its entries under `/private`.
+    private static func spelling(of url: URL) -> String {
+        url.deletingLastPathComponent().resolvingSymlinksInPath()
+            .appendingPathComponent(url.lastPathComponent).path
     }
 
     /// Runs on every `userVisibleURL`, with the location and the identifier, before the
@@ -557,12 +566,16 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     public func identifierForUserVisibleFile(at url: URL, locationID: String) async -> String? {
-        lock.withLock { () -> String? in
+        let domain = mountRoot.appendingPathComponent(locationID)
+        let spelled = (path: Self.spelling(of: url), domain: Self.spelling(of: domain))
+        return lock.withLock { () -> String? in
             record(.identifierForFile(path: url.path))
-            if let placed = _mountIdentifiers[url.path] { return placed }
-            let prefix = mountRoot.appendingPathComponent(locationID).path + "/"
-            guard url.path.hasPrefix(prefix) else { return nil }
-            return String(url.path.dropFirst(prefix.count))
+            if let placed = _mountIdentifiers[spelled.path] { return placed }
+            for (path, root) in [(url.path, domain.path), (spelled.path, spelled.domain)]
+            where path.hasPrefix(root + "/") {
+                return String(path.dropFirst(root.count + 1))
+            }
+            return nil
         }
     }
 
