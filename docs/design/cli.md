@@ -27,6 +27,13 @@ command that changes something prints nothing when it works.
 - **A new host key** is accepted with `auth`. After a host-key stop `status` prints
   `sshdrive auth <name>`, preceded for a changed key by the `ssh-keygen -R` line that removes the
   old entry ([host keys](secrets.md#host-keys)).
+- **A stop is named.** A command whose connection meets a stop of the location it names - `set`
+  and `mount` list the root on the connection they start, and `auth` reconnects - fails with the
+  location's name and the stop's sentence rather than "The server is unreachable.": the sentence
+  the domain is disconnected with ([offline](offline.md)), or for a stop that leaves the domain
+  connected what `status` says of it, as in "nas: the passphrase for ~/.ssh/id_nas is not stored;
+  run `sshdrive auth nas`". `set` has saved its change by then, and `set` and `mount` have added
+  the domain, as the agent does at its start for a location it cannot reach.
 
 ```
 sshdrive <command> [args] [-v|--verbose]
@@ -268,7 +275,9 @@ with `ssh`'s words.
 - The domain and the cache are left alone.
 - The location records the stored items in its `secrets`, taking any it had in question out of
   `secretsInQuestion`, and the pass that authenticated in `agentDependent`, and connects at once,
-  clearing a stopped breaker.
+  clearing a stopped breaker. That connection answers from what is stored and checks the root, so
+  it can meet a stop the collect connection did not; the command then fails with the stop's
+  sentence.
 - Any other location stopped by a refusal that the stored items answer connects at once too,
   unless it was refused a stored password that this `auth` did not replace.
 - A save of `config.json` that fails leaves the location as it was, its connection included. Each

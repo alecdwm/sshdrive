@@ -309,5 +309,115 @@ extension AgentScenarios {
                 "F21: the agent's own disconnect was not made again")
             await harness.manager.shutdownAll()
         }
+
+        /// The message a command failed with, or nil when it did not fail.
+        static func failure(
+            _ bed: AddFlowScenarios.Bed, _ command: String, _ arguments: [String: String]
+        ) async -> String? {
+            do {
+                _ = try await bed.harness.control(command, arguments, relay: ScriptedTerminal())
+                return nil
+            } catch {
+                return error.localizedDescription
+            }
+        }
+
+        /// **F23** - a command whose connection meets a stop fails with the stop's own
+        /// sentence, as `status` and the disconnect give it, and the location stays
+        /// mounted.
+        ///
+        /// `set docs option add ServerAliveInterval=15` changes nothing the login depends
+        /// on, so it saves the option and restarts the connection with no collect
+        /// connection, and the root listing on the new connection meets the changed host
+        /// key: the command names the stop, not "The server is unreachable.", and the
+        /// domain shows the same sentence. A `set` that renames the location meets the
+        /// stop under its new name and renames the domain all the same, and `mount` adds
+        /// the domain while the stop lasts, as the agent does at its start. A host key
+        /// `known_hosts` does not hold is named as `status` names it, and an outage is
+        /// still "The server is unreachable.". `auth` waits for the reconnect it starts:
+        /// its collect connection authenticates from the keychain, and the master meeting
+        /// a refused password fails the command with that stop's sentence.
+        @Test func f23ACommandThatMeetsAStopNamesIt() async throws {
+            let bed = try await AddFlowScenarios.Bed(
+                profile: AddFlowScenarios.passwordProfile()
+            ) { $0.put("notes.txt") }
+            defer { bed.tearDown() }
+            _ = try await bed.add(
+                "alec@nas:2201",
+                ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+                nickname: "docs")
+            let docs = try #require(try await bed.locations.first)
+            let manager = bed.harness.manager
+            let replica = bed.harness.replica
+
+            bed.harness.launcher.fail(classification: .hostKeyFailed, stderr: Self.changedKey)
+            let changed =
+                "the server's host key changed. If the server really has a new key, run: "
+                + "ssh-keygen -R nas.local, then sshdrive auth docs"
+            var message = await Self.failure(
+                bed, "set",
+                ["name": "docs", "key": "option", "value": "add", "option": "ServerAliveInterval=15"])
+            #expect(message == "docs: \(changed)", "F23: \(message ?? "it did not fail")")
+            #expect(try await bed.locations.map(\.sshOptions) == [["-o", "ServerAliveInterval=15"]])
+            await bed.harness.settle { replica.isDisconnected(locationID: docs.id) }
+            #expect(replica.shownReason(locationID: docs.id) == changed)
+
+            // Renamed while the stop lasts.
+            message = await Self.failure(
+                bed, "set", ["name": "docs", "key": "nickname", "value": "files"])
+            #expect(
+                message == "files: " + changed.replacingOccurrences(of: "auth docs", with: "auth files"),
+                "F23: \(message ?? "it did not fail")")
+            #expect(
+                try await replica.domains().map(\.displayName) == ["files"],
+                "F23: the domain is renamed though the root did not list")
+
+            // Unmounted and mounted again.
+            _ = try await bed.harness.control("unmount", ["name": "files"])
+            #expect(try await replica.domains().isEmpty)
+            message = await Self.failure(bed, "mount", ["name": "files"])
+            #expect(message?.hasPrefix("files: the server's host key changed.") == true)
+            #expect(
+                try await replica.domains().map(\.identifier) == [docs.id],
+                "F23: mount added the domain")
+
+            // An outage, and a key `known_hosts` does not hold.
+            bed.harness.launcher.fail(
+                classification: .transient,
+                stderr: "ssh: connect to host nas port 2201: Connection refused\r\n")
+            message = await Self.failure(
+                bed, "set", ["name": "files", "key": "cache-ttl", "value": "1d"])
+            #expect(message == "The server is unreachable.", "F23: an outage is not a stop")
+            bed.harness.launcher.fail(
+                classification: .hostKeyFailed, stderr: "Host key verification failed.\r\n")
+            message = await Self.failure(
+                bed, "set",
+                ["name": "files", "key": "option", "value": "remove", "option": "ServerAliveInterval=15"])
+            #expect(
+                message == "files: the server's host key is not in known_hosts. To check its "
+                    + "fingerprint and accept it, run: sshdrive auth files",
+                "F23: \(message ?? "it did not fail")")
+
+            // `auth`: the collect connection authenticates, the reconnect is refused.
+            bed.harness.launcher.fail(
+                classification: .passwordRefused, stderr: "Permission denied (password).\r\n")
+            let attempts = bed.harness.launcher.attempts
+            message = await Self.failure(bed, "auth", ["name": "files"])
+            #expect(bed.harness.launcher.attempts > attempts, "F23: auth reconnected")
+            #expect(
+                message == "files: " + Self.passwordReason("files"),
+                "F23: \(message ?? "it did not fail")")
+            await bed.harness.settle {
+                replica.shownReason(locationID: docs.id) == Self.passwordReason("files")
+            }
+            #expect(replica.shownReason(locationID: docs.id) == Self.passwordReason("files"))
+
+            bed.harness.launcher.succeed()
+            #expect(await Self.failure(bed, "auth", ["name": "files"]) == nil)
+            let gate = try #require(await manager.gate(locationID: docs.id))
+            #expect(await gate.isConnected, "F23: auth returned connected")
+            await bed.harness.settle { !replica.isDisconnected(locationID: docs.id) }
+            #expect(!replica.isDisconnected(locationID: docs.id))
+        }
     }
 }

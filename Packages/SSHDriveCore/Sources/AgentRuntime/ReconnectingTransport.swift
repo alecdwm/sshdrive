@@ -738,6 +738,25 @@ public actor ConnectionGate {
             host: location.host, port: location.port)
     }
 
+    /// What a command fails with when the connection it needs meets this location's stop:
+    /// the location's name and the stop's sentence (`DomainDisconnection.commandSentence`).
+    /// Nil while the location is not stopped.
+    public var stopMessage: String? {
+        guard connection == nil, breaker.isStopped, let lastClassification else { return nil }
+        let sentence = DomainDisconnection.commandSentence(
+            classification: lastClassification, lastError: lastFailureText,
+            unstoredSecrets: lastUnstoredSecrets, locationName: location.displayName,
+            host: location.host, port: location.port)
+        return "\(location.displayName): \(sentence)"
+    }
+
+    /// `stopMessage` once the attempt in flight, if there is one, has finished: `auth`
+    /// reconnects in the background and says what that attempt met.
+    public func stopMessageAfterAttempt() async -> String? {
+        if let attempt { _ = try? await attempt.value }
+        return stopMessage
+    }
+
     /// Makes the retry task agree with the breaker: asleep until the backoff ends, or
     /// until an auth or host-key stop's slow retry is due, and absent otherwise. A
     /// deadline stop gets nothing, and waits for the re-arm. A task already asleep until

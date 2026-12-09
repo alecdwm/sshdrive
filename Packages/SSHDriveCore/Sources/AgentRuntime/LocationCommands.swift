@@ -987,14 +987,26 @@ public enum LocationCommands {
         }
     }
 
-    /// A mounted location back after a `set` has dropped its runtime: a new runtime, with
-    /// change detection and eviction, its root listed, and its domain added again or, when
-    /// the system still holds it, renamed in place.
+    /// A mounted location back after a `set` has dropped its runtime, or mounted by
+    /// `mount`: a new runtime, with change detection and eviction, its root listed, and its
+    /// domain added again or, when the system still holds it, renamed in place.
+    ///
+    /// The domain is added whether or not the root lists, as it is when the agent starts:
+    /// a location whose connection meets a stop or an outage still mounts, and a domain a
+    /// `set` re-created would otherwise stay gone until the agent restarts. The listing's
+    /// failure is then the command's.
     private static func remount(_ saved: Location) async throws {
         let runtime = try await AgentCommandContext.manager.runtime(for: saved)
         await AgentCommandContext.manager.noteUserAtTerminal(locationID: saved.id)
-        _ = try await runtime.enumerateItems(container: IndexWriter.rootIdentifier, pageToken: nil)
+        var listing: Error?
+        do {
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+        } catch {
+            listing = error
+        }
         try await AgentCommandContext.manager.addDomain(for: saved)
+        if let listing { throw listing }
     }
 
     /// What a `set` that moves the location to another server or account does to the
@@ -1081,10 +1093,12 @@ public enum LocationCommands {
     /// after `passwordRefused` the server sees only the password typed at the prompt.
     ///
     /// The domain is not touched. The location records what was stored and whether it
-    /// needs the key agent, and reconnects at once. Another location stopped by a refusal
-    /// that the same items answer - two locations behind one key share its passphrase
-    /// item, and two on one account share its password item - reconnects as well, and
-    /// records an item it found missing (`ConnectionGate.retryAfterStoring`).
+    /// needs the key agent, and reconnects at once; a reconnect that meets a stop fails
+    /// the command with the stop's sentence (`ConnectionGate.stopMessage`). Another
+    /// location stopped by a refusal that the same items answer - two locations behind one
+    /// key share its passphrase item, and two on one account share its password item -
+    /// reconnects as well, and records an item it found missing
+    /// (`ConnectionGate.retryAfterStoring`).
     ///
     /// The location's record is saved before anything acts on it. A save that fails
     /// leaves the location as it was, its connection included, and the items the
@@ -1206,6 +1220,14 @@ public enum LocationCommands {
             }
         }
 
+        // The reconnect authenticates from what is stored, with the options the location
+        // runs, and checks the root: it can meet a stop the collect connection did not.
+        if reconnecting, let gate = await manager.gate(locationID: saved.id),
+            let message = await gate.stopMessageAfterAttempt()
+        {
+            throw SSHDriveAgentError.serverUnreachable.asNSError(message)
+        }
+
         return try ControlCommands.json([
             "name": saved.displayName,
             "stored": outcome.storedKeys.sorted().compactMap { SecretKey(account: $0)?.report },
@@ -1232,16 +1254,24 @@ public enum LocationCommands {
         let manager = AgentCommandContext.manager
         // A start that left the replica walk owed refuses every listing until the walk has
         // run, and the walk reads the replica, which needs the domain: the domain goes in
-        // first and the walk runs after it, as at the launch.
+        // first and the walk runs after it, as at the launch. The domain goes in even when
+        // the root does not list, as `remount` adds it, and the command then fails with
+        // the listing's error.
         let runtime = try await manager.runtime(for: saved, walksOwedReconcile: false)
         await manager.noteUserAtTerminal(locationID: saved.id)
         let owesTheWalk = await runtime.isReconciling
+        var listing: Error?
         if !owesTheWalk {
-            _ = try await runtime.enumerateItems(
-                container: IndexWriter.rootIdentifier, pageToken: nil)
+            do {
+                _ = try await runtime.enumerateItems(
+                    container: IndexWriter.rootIdentifier, pageToken: nil)
+            } catch {
+                listing = error
+            }
         }
         try await manager.addDomain(for: saved)
         if owesTheWalk { await manager.finishReconcileLater(runtime, locationID: saved.id) }
+        if let listing { throw listing }
         return try ControlCommands.json([
             "mounted": saved.displayName,
             "mount": "~/Library/CloudStorage/SSHDrive-\(saved.displayName)",

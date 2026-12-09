@@ -61,4 +61,40 @@ public enum DomainDisconnection {
             return nil
         }
     }
+
+    /// The sentence a command fails with when the connection it needs meets a stop
+    /// (docs/design/cli.md): the disconnect's sentence for a stop that disconnects, and
+    /// for any other what `status` gives for it - the host-key advice with its command for
+    /// a key `known_hosts` does not hold, the unstored-secret advice, and otherwise the
+    /// breaker's own sentence for the stop, or `ssh`'s words for a host-key failure the
+    /// advice does not cover.
+    public static func commandSentence(
+        classification: SSHExitClassification, lastError: String?, unstoredSecrets: [String],
+        locationName: String, host: String, port: Int?
+    ) -> String {
+        if let disconnect = reason(
+            classification: classification, lastError: lastError,
+            unstoredSecrets: unstoredSecrets, locationName: locationName, host: host,
+            port: port)
+        {
+            return disconnect
+        }
+        if classification == .hostKeyFailed {
+            if let advice = HostKeyAdvice.advice(
+                lastError: lastError, host: host, port: port, locationName: locationName)
+            {
+                return advice.problem + " " + advice.commands.joined(separator: ", then ")
+            }
+            if let lastError, !lastError.isEmpty { return lastError }
+        }
+        if let advice = UnstoredSecretAdvice.sentence(
+            classification: classification, unstoredSecrets: unstoredSecrets,
+            locationName: locationName)
+        {
+            return advice
+        }
+        return CircuitBreaker.Reason.stopped(classification).sentence
+            .replacingOccurrences(
+                of: "<name>", with: UnstoredSecretAdvice.argument(locationName))
+    }
 }
