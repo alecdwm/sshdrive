@@ -66,8 +66,9 @@ public enum KeychainCleanup {
 
     /// Decides every item in `named` against `remaining`, the locations `config.json`
     /// still holds. A location keeps what it names, as it always has; `reach` is asked
-    /// about a location only while some item is still undecided, so a `remove` whose
-    /// items another location names, or that leaves no location behind, runs no `ssh -G`.
+    /// about a location only while some item is still undecided, so the keychain step of a
+    /// `remove` whose items another location names, or that leaves no location behind,
+    /// resolves nothing.
     /// An account that does not parse as an item is left alone.
     public static func plan(
         named: Set<String>, remaining: [Location],
@@ -111,8 +112,10 @@ public enum KeychainCleanup {
     // MARK: what a location reaches
 
     /// `ssh -G` of a location and of every hop it reaches its server through, which are
-    /// the resolutions the askpass broker keys their prompts on. A hop several locations
-    /// share is resolved once. `resolve` is `ssh -G` of one target.
+    /// the resolutions the askpass broker keys their prompts on. One lives for one command,
+    /// and resolves each command line once: a hop several locations share, two locations
+    /// with the same settings, and a location `remove` asks about for its helper and again
+    /// for the keychain. `resolve` is `ssh -G` of one target.
     public final class Resolver {
         /// How many `ProxyJump` levels a hop's own host block may add before the chain
         /// counts as unreadable: a chain that names itself would never end.
@@ -120,6 +123,7 @@ public enum KeychainCleanup {
 
         private let resolve: (SSHTarget) throws -> SSHConfigResolution
         private var hops: [String: Result<SSHConfigResolution, any Error>] = [:]
+        private var locations: [[String]: Result<SSHConfigResolution, any Error>] = [:]
 
         public init(resolve: @escaping (SSHTarget) throws -> SSHConfigResolution) {
             self.resolve = resolve
@@ -128,14 +132,32 @@ public enum KeychainCleanup {
         public func reach(of location: Location) -> Reach {
             // A location on the fake backend runs no `ssh` and asks nothing.
             guard location.backend == .sftp else { return .known(ReachableSecrets()) }
-            let resolved: SSHConfigResolution
-            do {
-                resolved = try resolve(SSHProcess.target(for: location))
-            } catch {
+            guard case .success(let resolved) = resolution(of: location) else {
                 return .unknown(
                     "ssh -G failed for \(location.displayName), so what it uses is not known")
             }
             return reach(of: resolved, name: location.displayName, depth: 0)
+        }
+
+        /// The account a location's own `ssh` logs in to, as `ssh -G` resolves it: nil
+        /// when that cannot be read, and for a location on the fake backend, which logs in
+        /// nowhere.
+        public func destination(of location: Location) -> SSHDestination? {
+            guard location.backend == .sftp,
+                case .success(let resolved) = resolution(of: location)
+            else { return nil }
+            return SSHResolution(resolved)?.destination
+        }
+
+        /// Keyed on the arguments `ssh -G` runs with, which are all its answer depends on
+        /// within one command.
+        private func resolution(of location: Location) -> Result<SSHConfigResolution, any Error> {
+            let target = SSHProcess.target(for: location)
+            let key = SSHCommandBuilder.resolve(target: target, ignoringConfigFiles: false).arguments
+            if let known = locations[key] { return known }
+            let result = Result { try resolve(target) }
+            locations[key] = result
+            return result
         }
 
         /// What an `ssh` with this resolution can be answered from, with every hop it goes

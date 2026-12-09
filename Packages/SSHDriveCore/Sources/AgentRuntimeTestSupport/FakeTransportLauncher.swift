@@ -157,7 +157,9 @@ public final class FakeLiveConnection: LiveConnection, @unchecked Sendable {
 
     public var extensionNames: [String] { get async { [] } }
     public var execMaster: (any RemoteMaster)? { nil }
-    public var metadataTransport: RealSFTPTransport? { nil }
+    /// The transport itself when it is a real SFTP wire, as a scenario that runs one over
+    /// `FakeSFTPServer` hands in, so the helper's files can be reached outside the root.
+    public var metadataTransport: RealSFTPTransport? { inner as? RealSFTPTransport }
 
     public func shutdown() async {
         if let shutdownHold { await shutdownHold.wait() }

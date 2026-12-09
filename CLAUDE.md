@@ -365,6 +365,8 @@ in brackets is a page of `docs/design/`.
 
 128. **A `set` that re-keys a location and an `add` that rolls back settle keychain items by `remove`'s rule.** The collect connection stores what it used before anything is saved, so either command can leave items no location uses. `set host|user|port|identity` lets go of the old settings' items only once the change has gone through: the config is saved and, for a mounted location, the domain is back. Until then the location names what both connections used, so a failed `set` deletes nothing. The location under its new settings is asked first, so a `set host` that keeps the same `ProxyJump` keeps the bastion's password. A failed `add` settles once its config entry is gone: an item another location names or can use stays and is recorded there (`KeychainCleanup`, Q18, Q19) (`cli.md`, `secrets.md`).
 
+129. **`remove` takes the helper off a server by the account `ssh -G` resolves, never by what was typed.** An alias and the hostname it stands for share one `~/.cache/sshdrive`; two locations typed alike whose `-o User=` differs do not. A resolution that fails keeps the helper. The helper check and the keychain step share one `ssh -G` per command line per `remove` (`KeychainCleanup.CommandResolver`) (`HelperCleanup`, Q21) (`cli.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

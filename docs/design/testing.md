@@ -766,6 +766,7 @@ is a stub of ours:
 | Q18 | `set host` settles the items the old account used: deletes what no location can use, keeps the rest |
 | Q19 | A failed `add` settles the items its collect connection used: deletes what no location can use, keeps the rest |
 | Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, on that location |
+| Q21 | `remove` keeps the helper while another location resolves to the same account, and removes it with the last one |
 
 ## What stays a manual check
 

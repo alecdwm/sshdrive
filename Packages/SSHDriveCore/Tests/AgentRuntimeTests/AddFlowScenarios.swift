@@ -1567,9 +1567,10 @@ extension AgentScenarios.AddFlowScenarios {
     /// runtime when `auth` for the first stored the password: nothing tied the item to
     /// it, and it can still be answered from it, since its master falls back to the
     /// password whenever the key agent has nothing to offer. `remove` of the first
-    /// resolves the second with one `ssh -G`, keeps the item, says why, and records it in
-    /// the second's `secrets`, so `remove` of that one deletes it, and resolves nothing,
-    /// since no location is left to ask about. An item the removed location names and the
+    /// resolves both with one `ssh -G`, since their command lines are the same, for its
+    /// helper check and for the keychain, keeps the item, says why, and records it in the
+    /// second's `secrets`, so `remove` of that one deletes it, and resolves nothing, since
+    /// no location is left to ask about. An item the removed location names and the
     /// keychain does not hold is reported neither removed nor kept.
     @Test func q16RemoveKeepsAnItemALocationWithNoRuntimeCanUse() async throws {
         let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
@@ -1616,7 +1617,7 @@ extension AgentScenarios.AddFlowScenarios {
             "Q16: kept, with the reason, and the item nobody holds is neither")
         #expect(
             Self.resolvedHosts(bed, since: since) == ["nas"],
-            "one ssh -G, for the location that is left")
+            "one ssh -G, for the one command line both locations have")
         #expect(try bed.store.secret(forKey: account) == "spike-password", "Q16: still there")
         #expect(
             try await bed.locations.map(\.secrets) == [[account]],
@@ -1637,8 +1638,9 @@ extension AgentScenarios.AddFlowScenarios {
     /// added under that name, so the two share `password:alec@nas.example.internal:2201`
     /// without naming each other. Both were added through the key agent alone, and the
     /// second was connected when `auth` for the first stored the password, so `auth` did
-    /// not retry it and recorded nothing for it. `remove` of the first resolves the
-    /// second, finds the same item, and keeps it.
+    /// not retry it and recorded nothing for it. `remove` of the first resolves itself and
+    /// the second for its helper check, finds the same item in the second's resolution,
+    /// and keeps it.
     @Test func q17RemoveKeepsAnItemTheSameAccountUnderAnotherAliasCanUse() async throws {
         let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
             $0.put("notes.txt")
@@ -1672,7 +1674,9 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             removal["secretsKept"] as? [[String: String]]
                 == [["item": account, "reason": "fqdn can use it"]])
-        #expect(Self.resolvedHosts(bed, since: since) == ["nas.example.internal"])
+        #expect(
+            Self.resolvedHosts(bed, since: since) == ["nas", "nas.example.internal"],
+            "each location once, shared by the helper check and the keychain step")
         #expect(try bed.store.secret(forKey: account) == "spike-password", "Q17: still there")
         #expect(try await bed.locations.map(\.secrets) == [[account]])
     }
@@ -1719,8 +1723,8 @@ extension AgentScenarios.AddFlowScenarios {
             removal["secretsKept"] as? [[String: String]]
                 == [["item": hop, "reason": "two can use it"]])
         #expect(
-            Self.resolvedHosts(bed, since: since) == ["lab", "bastion-a"],
-            "Q17: the location and its hop, each with its own ssh -G")
+            Self.resolvedHosts(bed, since: since) == ["nas", "lab", "bastion-a"],
+            "Q17: the removed location, the one left and its hop, each with its own ssh -G")
         #expect(try bed.store.accounts() == [hop])
         #expect(try await bed.locations.map(\.secrets) == [[hop]])
     }
@@ -1952,6 +1956,60 @@ extension AgentScenarios.AddFlowScenarios {
         let last = try await bed.harness.control("remove", ["name": "far"])
         #expect(last["secretsRemoved"] as? [String] == [nas], "Q20: it goes with far")
         #expect(try bed.store.accounts().isEmpty)
+    }
+}
+
+// MARK: - Q21: when `remove` takes the helper off the server
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q21** - `remove` leaves the helper on the server while another location logs in
+    /// to the same account, as `ssh -G` resolves it, and takes it off with the last one.
+    ///
+    /// `ssh -G` resolves `nas` to `nas.example.internal`, and the second location was added
+    /// under that name, so the two share one account and one `~/.cache/sshdrive`, where an
+    /// earlier connection left the helper. `remove` of `nas` keeps it for `fqdn`, though
+    /// the two were typed differently; `remove` of `fqdn`, the last location on that
+    /// account, removes the binary and its directory.
+    @Test func q21RemoveKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
+        async throws
+    {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        bed.server.putDirectory(directory)
+        bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        try bed.stub.setResolvedHostname("nas.example.internal", forAlias: "nas")
+        for (destination, name) in [
+            ("alec@nas:2201", "nas"), ("alec@nas.example.internal:2201", "fqdn"),
+        ] {
+            _ = try await bed.add(
+                destination, ScriptedTerminal([.init(match: "password", answer: "")]),
+                nickname: name)
+        }
+
+        let first = try await bed.harness.control("remove", ["name": "nas"])
+        #expect(first["helperRemoved"] as? [String] == [], "Q21: fqdn logs in to the same account")
+        #expect(bed.server.exists("\(directory)/\(binary)"))
+
+        let last = try await bed.harness.control("remove", ["name": "fqdn"])
+        #expect(last["helperRemoved"] as? [String] == [binary], "Q21: it goes with the last")
+        #expect(!bed.server.exists(directory), "and its directory with it")
     }
 }
 
