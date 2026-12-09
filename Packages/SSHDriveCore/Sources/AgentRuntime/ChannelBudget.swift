@@ -292,6 +292,18 @@ public enum ChannelProbe {
 public struct CapabilityCache: Sendable {
     public let container: GroupContainer
 
+    /// Held across every read-modify-write of a location's file in this process
+    /// (`update`). The writers run on different actors at once - a connect storing its
+    /// probe and channel budget, a lost connection marking the budget suspect, `add`
+    /// storing the server's version - and each rewrites the whole object, so two that
+    /// read it together each write back only their own change and the second drops the
+    /// first's. A cache is made wherever one is needed (`AgentEnvironment.capabilityCache`),
+    /// so the locks are the type's. There is one per location rather than one for all: a
+    /// write in the container can block on file coordination for minutes
+    /// (`GroupContainer`), and one location's write must not hold up another's connect.
+    /// Only the agent writes the file.
+    private static let locks = LocationLocks()
+
     public init(container: GroupContainer) {
         self.container = container
     }
@@ -305,16 +317,28 @@ public struct CapabilityCache: Sendable {
     }
 
     public func merge(locationID: String, _ values: [String: Any]) {
-        var object = read(locationID: locationID)
-        for (key, value) in values { object[key] = value }
-        do {
-            try container.createDomainDirectory(locationID: locationID)
-            let url = try container.capabilitiesURL(locationID: locationID)
-            let data = try JSONSerialization.data(
-                withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-            try data.write(to: url, options: .atomic)
-        } catch {
-            Log.agent.error("cannot write capabilities.json: \(error, privacy: .public)")
+        update(locationID: locationID) { object in
+            for (key, value) in values { object[key] = value }
+            return true
+        }
+    }
+
+    /// Reads the object, lets `change` edit it and, when `change` answers true, writes it
+    /// back, all under the location's lock, so nothing another writer stores in between is
+    /// lost. `change` must not write the file itself: the lock is not recursive.
+    private func update(locationID: String, _ change: (inout [String: Any]) -> Bool) {
+        CapabilityCache.locks.lock(for: locationID).withLock {
+            var object = read(locationID: locationID)
+            guard change(&object) else { return }
+            do {
+                try container.createDomainDirectory(locationID: locationID)
+                let url = try container.capabilitiesURL(locationID: locationID)
+                let data = try JSONSerialization.data(
+                    withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
+                try data.write(to: url, options: .atomic)
+            } catch {
+                Log.agent.error("cannot write capabilities.json: \(error, privacy: .public)")
+            }
         }
     }
 
@@ -364,12 +388,14 @@ public struct CapabilityCache: Sendable {
     /// full one be asked again too, so a location that probed in a bad moment does not keep
     /// that answer. Two extra channel opens on the next connect is the whole cost.
     public func markChannelBudgetSuspect(locationID: String) {
-        guard var channels = read(locationID: locationID)["channels"] as? [String: Any] else {
-            return
+        update(locationID: locationID) { object in
+            guard var channels = object["channels"] as? [String: Any],
+                channels["suspect"] as? Bool != true
+            else { return false }
+            channels["suspect"] = true
+            object["channels"] = channels
+            return true
         }
-        guard channels["suspect"] as? Bool != true else { return }
-        channels["suspect"] = true
-        merge(locationID: locationID, ["channels": channels])
     }
 
     /// The capability report's own half of the file. The agent never sees a server banner
@@ -384,19 +410,15 @@ public struct CapabilityCache: Sendable {
         _ probe: ServerProbe.Result, extensions: SFTPServerExtensions,
         advertised: [String] = [], locationID: String
     ) {
-        if probe.unanswered,
-            var stored = read(locationID: locationID)["probe"] as? [String: Any],
-            stored["unanswered"] as? Bool != true
-        {
-            stored["sftpExtensions"] = SFTPExtensionNames.list(extensions)
-            stored["sftpExtensionsAdvertised"] = advertised
-            merge(locationID: locationID, ["probe": stored])
-            return
-        }
-        merge(
-            locationID: locationID,
-            [
-                "probe": [
+        update(locationID: locationID) { object in
+            if probe.unanswered, var stored = object["probe"] as? [String: Any],
+                stored["unanswered"] as? Bool != true
+            {
+                stored["sftpExtensions"] = SFTPExtensionNames.list(extensions)
+                stored["sftpExtensionsAdvertised"] = advertised
+                object["probe"] = stored
+            } else {
+                object["probe"] = [
                     "probedAt": Date().timeIntervalSince1970,
                     "uname": probe.uname,
                     "home": probe.home,
@@ -420,7 +442,9 @@ public struct CapabilityCache: Sendable {
                     "sftpExtensionsAdvertised": advertised,
                     "unanswered": probe.unanswered,
                 ] as [String: Any]
-            ])
+            }
+            return true
+        }
     }
 
     /// The cached probe, for a `status` that has no live connection: it is shown as
@@ -533,13 +557,25 @@ public struct CapabilityCache: Sendable {
     }
 
     public func forgetChannelBudget(locationID: String) {
-        var object = read(locationID: locationID)
-        object.removeValue(forKey: "channels")
-        guard let url = try? container.capabilitiesURL(locationID: locationID),
-            let data = try? JSONSerialization.data(
-                withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
-        else { return }
-        try? data.write(to: url, options: .atomic)
+        update(locationID: locationID) { object in
+            object.removeValue(forKey: "channels") != nil
+        }
+    }
+}
+
+/// A lock per location, made the first time it is asked for and kept for the life of the
+/// process.
+private final class LocationLocks: @unchecked Sendable {
+    private let lock = NSLock()
+    private var locks: [String: NSLock] = [:]
+
+    func lock(for locationID: String) -> NSLock {
+        lock.withLock {
+            if let existing = locks[locationID] { return existing }
+            let made = NSLock()
+            locks[locationID] = made
+            return made
+        }
     }
 }
 
