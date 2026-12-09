@@ -211,8 +211,9 @@ settles it.
 
 After `reimportItems(below:)`, or once the system has lost its synchronisation state (a restored
 backup, a migration), the system offers each item it holds on disk below the item, that item
-included, back as a `createItem` with `NSFileProviderCreateItemMayAlreadyExist`, a parent before
-its children (`MQ-089`). Apple's contract for the option:
+included unless it is the root container, back as a `createItem` with
+`NSFileProviderCreateItemMayAlreadyExist`, a parent before its children (`MQ-089`). Apple's
+contract for the option:
 
 - the extension matches the item on disk to one on the server where it can;
 - a field of the returned item that differs from the disk's is written to disk;
@@ -252,8 +253,9 @@ Finder tags and its row survive the reimport, and the row is written, with an an
 metadata version moved. Size and whole-second mtime decide, as in a save's
 [conflict check](#conflicts): an unedited file on disk has the mtime the system was given.
 
-The reimport carries no base version. A file that matches neither the server nor the row may be an
-edit the server never saw, or an older copy the system had not replaced yet when change detection
+The reimport carries no base version: the template's `itemVersion` is empty, as an ordinary
+create's is (`MQ-089`). A file that matches neither the server nor the row may be an edit the
+server never saw, or an older copy the system had not replaced yet when change detection
 moved the row on, so the conflict copy keeps both. It is named and placed as a save's is, and the
 working set is signalled for it. A file with content and nothing on the server is created again:
 that brings back a file the server deleted before a listing saw it go, where refusing it would
