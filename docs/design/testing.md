@@ -685,6 +685,7 @@ fault they apply.
 | H21 | A cycle reports the directories it could not list, the first three and a count |
 | H22 | A directory the sweep cannot read is listed once it can |
 | H23 | The sweep names every directory it cannot read |
+| H27 | A full sweep asked for while a cycle lists runs as soon as that cycle ends |
 
 ### J - remote execution and the helper
 
