@@ -15,6 +15,13 @@ use crate::fsmeta::{self, Stat};
 use crate::paths::{self, RootSet};
 use crate::proto::{Coalescer, Event, Meta, Op};
 use std::path::Path;
+use std::time::Duration;
+
+/// How often a watcher tries again each directory it could not watch, or could not read
+/// in full, for want of permission (`SQ-091`). The mode coming back raises nothing it can
+/// rely on: nothing watches a directory whose watch was refused, and a directory above a
+/// watched one regaining search permission raises no event on the watch below it.
+pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
 pub struct SweepOptions<'a> {
     pub root: &'a Path,
@@ -67,6 +74,11 @@ pub fn sweep_ticking(options: &SweepOptions, tick: &mut dyn FnMut()) -> Vec<Even
 /// itself is never pruned: it is a root, or a directory the caller has found the
 /// recursive watch reaches. `tick` is called at every directory and every entry, as in
 /// `sweep_ticking`.
+///
+/// A directory the walk cannot `lstat` for want of search permission on the one above
+/// it is still in the list, and nothing under it is: the watch on it is refused like
+/// the watch on a directory without read permission, and the watcher tries it again
+/// (`RETRY_INTERVAL`).
 pub fn directories_under(
     root: &Path,
     start: &[u8],
@@ -79,8 +91,12 @@ pub fn directories_under(
     while let Some(current) = stack.pop() {
         tick();
         let absolute = paths::absolute(root, &current);
-        match fsmeta::lstat(&absolute) {
-            Some(stat) if stat.is_dir && !stat.is_symlink => found.push(current.clone()),
+        match std::fs::symlink_metadata(&absolute) {
+            Ok(metadata) if metadata.is_dir() => found.push(current.clone()),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                found.push(current.clone());
+                continue;
+            }
             _ => continue,
         }
         if !recursive && current != start {
@@ -413,5 +429,25 @@ mod tests {
 
         let flat = directories_under(temp.path(), b"a", &roots, false, &mut || {});
         assert_eq!(flat.len(), 1);
+    }
+
+    /// `a/b` can be read and not searched: the walk sees `a/b/c` in it and cannot
+    /// `lstat` it, and lists it for a watch the watcher will be refused and try again.
+    #[test]
+    fn a_directory_the_walk_cannot_reach_is_listed_and_not_descended() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = Temp::new("unreachable");
+        fs::create_dir_all(temp.path().join("a/b/c/d")).unwrap();
+        let b = temp.path().join("a/b");
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o644)).unwrap();
+        let found = directories_under(temp.path(), b"a", &RootSet::default(), true, &mut || {});
+        fs::set_permissions(&b, fs::Permissions::from_mode(0o755)).unwrap();
+        let mut found =
+            found.into_iter().map(|p| String::from_utf8_lossy(&p).into_owned()).collect::<Vec<_>>();
+        found.sort();
+        assert_eq!(found, vec!["a", "a/b", "a/b/c"]);
     }
 }

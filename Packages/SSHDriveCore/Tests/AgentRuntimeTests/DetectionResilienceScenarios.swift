@@ -1540,6 +1540,77 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        /// **J20** on a Linux server, whose helper watches with inotify and names every
+        /// entry whatever the directory's mode (`SQ-091`). `docs/sub` loses its read
+        /// permission: a file deleted in it arrives as a delete and applies, and one created
+        /// in it arrives as a create, but the agent learns about a new name by listing the
+        /// directory, and that listing fails. Once the permission is back the helper says
+        /// `rescan` for the directory, and the new file gets a row. None of it waits for a
+        /// sweep.
+        @Test func j20TheInotifyHelperRescansADirectoryOnceItCanBeRead() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/sub")
+                host.writeFile("docs/sub/c.txt", text: "charlie\n")
+                host.writeFile("docs/sub/d.txt", text: "delta\n")
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+                }
+                let runtime = try await harness.currentRuntime()
+                try await harness.perform("listing docs") {
+                    for path in ["docs", "docs/sub"] {
+                        _ = await runtime.listOne(Data(path.utf8))
+                    }
+                }
+                let sent = try await harness.run(
+                    until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
+                    within: 130)
+                #expect(sent, "J20: the next cycle sent the helper the pin")
+                let kept = await harness.indexRow("docs/sub/c.txt")
+                #expect(kept != nil, "J20: the files in docs/sub have rows")
+
+                let sweeps = host.sweepCount
+                let opendir = "opendir \(host.root)/docs/sub"
+                host.changeMode("docs/sub", to: 0o311)
+                host.sftp.clearRequestLog()
+                host.delete("docs/sub/d.txt")
+                host.writeFile("docs/sub/e.txt", text: "echo\n")
+                let listed = try await harness.run(
+                    until: { host.sftp.requests.contains(opendir) }, within: 10)
+                #expect(listed, "J20: the new name sent the agent to list the directory")
+                try await harness.run(for: 5)
+                let deleted = await harness.indexRow("docs/sub/d.txt")
+                let unlisted = await harness.indexRow("docs/sub/e.txt")
+                #expect(deleted == nil, "J20: the delete the helper saw applied")
+                #expect(unlisted == nil, "J20: the listing failed, so the new file has no row")
+                #expect(
+                    !host.helperEvents.contains("rescan docs/sub"),
+                    "J20: no rescan while it cannot be read: \(host.helperEvents)")
+
+                host.changeMode("docs/sub", to: 0o755)
+                let found = try await harness.run(
+                    until: { await harness.indexRow("docs/sub/e.txt") != nil }, within: 10)
+                #expect(found, "J20: the new file gets a row once the directory can be read")
+                #expect(
+                    host.helperEvents.contains("rescan docs/sub"),
+                    "J20: on the helper's rescan: \(host.helperEvents)")
+                let stayed = await harness.indexRow("docs/sub/c.txt")
+                #expect(
+                    stayed?.identifier == kept?.identifier,
+                    "J20: and the file that stayed keeps its identifier")
+                #expect(host.sweepCount == sweeps, "J20: with no sweep")
+                let tier = await harness.detectorStatus()["tier"] as? String
+                #expect(tier == "helper", "J20: at tier 2 throughout")
+                await Self.expectConverged(harness, "J20")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: J21 - a directory the account cannot search lists as empty
 
         /// **J21** - the same pinned `docs` on the kqueue server, and `docs/sub` loses its

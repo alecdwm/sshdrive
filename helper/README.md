@@ -56,14 +56,20 @@ nearest directory the server still has, so the deletion goes through the mass-de
 guard and a renamed root is found under its new name
 (`docs/design/change-detection.md`).
 
-**`rescan`** says the helper cannot tell what changed in a directory it watches. The kqueue
-build learns that by reading the directory and comparing the reading with its last one, and
-a directory it cannot read in full - no read or search permission, an error part-way
-through - would otherwise read as one whose every entry was deleted. So it writes `rescan`,
-keeps its last complete reading for the next comparison, and writes `rescan` too for the
-first complete reading of a directory it could not read when its watch began. The agent
-lists the directory: a listing that fails keeps every row (`SQ-091` in
-`docs/quirks/servers.md`). The inotify build never writes it.
+**`rescan`** says the helper cannot tell what changed in a directory it watches, and the
+agent lists the directory: a listing that fails keeps every row (`SQ-091` in
+`docs/quirks/servers.md`). The kqueue build learns what changed by reading the directory
+and comparing the reading with its last one, and a directory it cannot read in full - no
+read or search permission, an error part-way through - would otherwise read as one whose
+every entry was deleted. So it writes `rescan`, keeps its last complete reading for the
+next comparison, and writes `rescan` too for the first complete reading of a directory it
+could not read when its watch began. The inotify build writes it for a directory a change
+arrived in while the account could not read or search it, once the account can. Both
+write it for a directory whose watch was refused for want of permission, once the watch is
+in place, and for every directory under it the watch then reaches. A refused directory
+has no watch of its own, and a directory above a watched one regaining search permission
+raises nothing on the watch below it, so every 15 s both builds try again what they could
+not watch or read.
 
 Paths are **relative to `--root`** and are in server bytes. A name that is valid UTF-8
 travels as `"path"`; one that is not travels as `"path_b64"`, base64 of the raw bytes,
