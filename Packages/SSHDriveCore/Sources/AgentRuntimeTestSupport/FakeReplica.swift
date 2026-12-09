@@ -313,12 +313,17 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
             .appendingPathComponent("Preserved \(domain.displayName)").path
     }
 
+    /// The domain's replica goes with it, in either mode: its materialized set and every
+    /// change it held for upload. A preserved copy is a folder outside the domain. This is
+    /// what `remove`, and a `set` that re-creates the domain, cost (docs/design/cli.md).
     public func removeDomain(
         _ domain: ReplicaDomain, mode: DomainRemovalMode
     ) async throws -> String? {
         lock.lock()
         record(.removeDomain(identifier: domain.identifier, mode: mode))
         _domains.removeAll { $0.identifier == domain.identifier }
+        _materialized[domain.identifier] = nil
+        _pending[domain.identifier] = nil
         lock.unlock()
         return mode == .preserveDownloadedUserData ? preservedPath(for: domain) : nil
     }
