@@ -104,7 +104,11 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
                     Log.extensionLog.notice(
                         "\(domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchor, privacy: .public) -> syncAnchorExpired, source=agent"
                     )
-                    service.reportAnchorExpired(freshAnchor: String(anchor))
+                    // The agent's answer carries no anchor. The fresh one is what the system
+                    // is handed when it asks for the current anchor, as it does next.
+                    service.currentAnchor { fresh in
+                        service.reportAnchorExpired(freshAnchor: fresh.rawValue)
+                    }
                 }
                 Log.extensionLog.notice(
                     "\(domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchor, privacy: .public) reader=\(readerState, privacy: .public) -> \(String(describing: failure), privacy: .public), source=agent"

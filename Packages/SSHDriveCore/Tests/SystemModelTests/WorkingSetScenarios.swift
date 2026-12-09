@@ -233,6 +233,34 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertEqual(domain.throttleState, .none)
         XCTAssertEqual(
             domain.heldWorkingSetAnchor?.sequence, try harness.writer.currentSequence())
+        XCTAssertEqual(
+            harness.agent.anchorExpiryReports,
+            [String(try harness.writer.currentSequence())],
+            "the report names the anchor the system is handed")
+    }
+
+    /// The same expiry with the reader not ready, so the agent answers it. Its answer
+    /// carries no anchor, and the report still names the fresh one the system is handed,
+    /// never the anchor that expired.
+    func testA5_AnExpiryTheAgentAnswersReportsTheFreshAnchor() throws {
+        let harness = try ScenarioHarness()
+        harness.agent.indexReadyAnswer = false
+        let domain = try harness.addDomain()
+        let expired = try XCTUnwrap(domain.heldWorkingSetAnchor)
+
+        for index in 0..<5 { try harness.serverCreates("f\(index).txt") }
+        try harness.writer.pruneAnchors(maximumRows: 2)
+
+        domain.signalWorkingSet()
+
+        let current = try harness.writer.currentSequence()
+        XCTAssertTrue(
+            harness.agent.calls.contains("enumerateWorkingSetChanges(\(expired.rawValue))"),
+            "the agent answered the working set")
+        XCTAssertEqual(harness.agent.anchorExpiryReports, [String(current)])
+        XCTAssertEqual(harness.agent.fullSweeps, 1)
+        XCTAssertTrue(domain.calls.contains(.enumerationFailed("syncAnchorExpired")))
+        XCTAssertEqual(domain.heldWorkingSetAnchor?.sequence, current)
     }
 
     // MARK: A6 - A folder is enumerated once, ever
