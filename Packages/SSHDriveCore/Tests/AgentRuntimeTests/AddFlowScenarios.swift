@@ -3075,9 +3075,95 @@ extension AgentScenarios.AddFlowScenarios {
         idle.mounted = false
         try await bed.harness.manager.mutateConfiguration { $0.locations.append(idle) }
         #expect(
-            try await helperOff("idle")
-                == ["Helper kept for idle (not connected, so its server was not checked)"],
+            try await helperOff("idle") == [
+                "Helper removal waits for the next connection of idle "
+                    + "(not connected, so its server was not checked)"
+            ],
             "Q34: nothing reached the server")
+    }
+}
+
+// MARK: - Q35: the removal `set helper off` owes
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q35** - `set helper off` on a location with no connection saves the removal it
+    /// owes in `config.json`, and the location's next connection makes it, once.
+    ///
+    /// `nas` is the only location on its account, and an earlier connection left the
+    /// helper in `~/.cache/sshdrive`. Unmounted, it has no connection: `set nas helper off`
+    /// leaves the binary where it is, says with `-v` that the removal waits, and saves the
+    /// debt, which a fresh read of `config.json` finds as an agent restart would. `mount
+    /// nas` brings a connection up, which removes the binary and its directory and clears
+    /// the debt. A copy put back afterwards, as another Mac's deployment would, outlives
+    /// the runtime's next connection: its own copy of the settings still says the removal
+    /// is owed, and `config.json` says it is made.
+    @Test func q35TheNextConnectionMakesTheRemovalSetHelperOffOwes() async throws {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        func deployed() {
+            bed.server.putDirectory(directory)
+            bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        }
+        deployed()
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "nas")
+        let nas = try #require(try await bed.locations.first)
+        _ = try await bed.harness.control("unmount", ["name": "nas"])
+
+        let reply = try await bed.harness.control(
+            "set", ["name": "nas", "key": "helper", "value": "off", "verbose": "true"])
+        #expect(
+            reply["notes"] as? [String] == [
+                "Helper removal waits for the next connection of nas "
+                    + "(not connected, so its server was not checked)"
+            ],
+            "Q35: set -v says the removal waits")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "Q35: nothing reached the server")
+        let configURL = try bed.harness.environment.container.configURL()
+        #expect(
+            try ConfigStore(url: configURL).load().locations.map(\.helperRemovalOwed) == [true],
+            "Q35: the debt is in config.json, where the next agent reads it")
+
+        _ = try await bed.harness.control("mount", ["name": "nas"])
+        await bed.harness.settle { !bed.server.exists(directory) }
+        #expect(!bed.server.exists(directory), "Q35: the next connection removed the helper")
+        await bed.harness.settle {
+            (try? await bed.locations.map(\.helperRemovalOwed)) == [false]
+        }
+        #expect(try await bed.locations.map(\.helperRemovalOwed) == [false], "Q35: and the debt")
+        let runtime = try #require(await bed.harness.manager.startedRuntime(locationID: nas.id))
+        #expect(await runtime.location.helperRemovalOwed, "the runtime was started owing it")
+
+        deployed()
+        let gate = try #require(await bed.harness.manager.gate(locationID: nas.id))
+        let generation = await gate.connectionGeneration
+        bed.harness.replica.resetCalls()
+        await gate.drop(reason: "the master was killed")
+        await bed.harness.settle {
+            bed.harness.replica.calls.contains(.signalErrorResolved(locationID: nas.id))
+        }
+        #expect(await gate.connectionGeneration != generation, "a new connection came up")
+        await bed.harness.settle(timeoutSeconds: 0.5) { false }
+        #expect(
+            bed.server.exists("\(directory)/\(binary)"),
+            "Q35: the removal is made once, and this connection owes nothing")
     }
 }
 

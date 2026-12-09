@@ -39,6 +39,8 @@ connection.
   "watchMode": "auto",               // auto | poll | sweep | helper (change-detection.md)
   "helper": true,                    // default on: deploy the remote helper where the server supports it
                                      // (change-detection.md, tier 2)
+  "helperRemovalOwed": false,        // set by `set helper off` until a connection has taken the helper
+                                     // off the server or found it still in use (cli.md)
   "mounted": true                    // whether a File Provider domain currently exists for it
 }
 ```

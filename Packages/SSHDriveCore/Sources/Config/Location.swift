@@ -81,6 +81,11 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
     public var permissions: PermissionsMode
     public var watchMode: WatchMode
     public var helper: Bool
+    /// Set by `set <name> helper off`, and cleared once the agent has removed the helper
+    /// from the server, or found that another location of this Mac still runs it, over
+    /// one of the location's connections: at once when it is connected, and otherwise on
+    /// its next connection (docs/design/cli.md). `set <name> helper on` clears it.
+    public var helperRemovalOwed: Bool
     public var createCheck: CreateCheck
     /// Whether a File Provider domain currently exists for it.
     public var mounted: Bool
@@ -102,6 +107,7 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
         permissions: PermissionsMode = .mode,
         watchMode: WatchMode = .auto,
         helper: Bool = true,
+        helperRemovalOwed: Bool = false,
         createCheck: CreateCheck = .auto,
         mounted: Bool = false,
         backend: LocationBackend = .sftp
@@ -121,6 +127,7 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
         self.permissions = permissions
         self.watchMode = watchMode
         self.helper = helper
+        self.helperRemovalOwed = helperRemovalOwed
         self.createCheck = createCheck
         self.mounted = mounted
         self.backend = backend
@@ -150,6 +157,7 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
         permissions = try c.decodeIfPresent(PermissionsMode.self, forKey: .permissions) ?? .mode
         watchMode = try c.decodeIfPresent(WatchMode.self, forKey: .watchMode) ?? .auto
         helper = try c.decodeIfPresent(Bool.self, forKey: .helper) ?? true
+        helperRemovalOwed = try c.decodeIfPresent(Bool.self, forKey: .helperRemovalOwed) ?? false
         createCheck = try c.decodeIfPresent(CreateCheck.self, forKey: .createCheck) ?? .auto
         mounted = try c.decodeIfPresent(Bool.self, forKey: .mounted) ?? false
         backend = try c.decodeIfPresent(LocationBackend.self, forKey: .backend) ?? .sftp

@@ -1072,6 +1072,9 @@ public actor DomainManager {
         }
         Log.agent.notice(
             "\(locationID, privacy: .public): connection \(connected.generation, privacy: .public) is applied")
+        // A `set <name> helper off` made while the location had no connection owes the
+        // removal it could not make, and this connection makes it.
+        startOwedHelperRemoval(locationID: locationID, generation: connected.generation)
         // A probe refused a session says the budget on record may be wrong. It is marked
         // suspect for the next connect, and measured again on this one.
         startRecheck(
