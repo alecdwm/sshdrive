@@ -5,6 +5,10 @@ import Foundation
 /// On macOS this is `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)`
 /// and nothing else; the seam exists so the package compiles and tests off Darwin, where
 /// there is no app group and no entitlement to check. See `docs/design/testing.md`.
+///
+/// A locator is the one thing that creates the container. Nothing that writes in the
+/// container creates it (`ConfigStore`, `GroupContainer.createDomainDirectory`), so a
+/// container a test has removed stays removed.
 public protocol GroupContainerLocating: Sendable {
     /// The container directory for `identifier`, or nil when this process has none.
     func containerURL(forGroupIdentifier identifier: String) -> URL?
@@ -12,12 +16,19 @@ public protocol GroupContainerLocating: Sendable {
 
 #if canImport(Darwin)
     /// The real thing: the app-group container the entitlement grants, from the one
-    /// call that reads it.
+    /// call that reads it. The directory is created if it is missing, because the agent
+    /// writes its first `config.json` there and nothing else creates it.
     public struct SystemGroupContainerLocator: GroupContainerLocating {
         public init() {}
 
         public func containerURL(forGroupIdentifier identifier: String) -> URL? {
-            FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+            let url = FileManager.default.containerURL(
+                forSecurityApplicationGroupIdentifier: identifier)
+            if let url {
+                try? FileManager.default.createDirectory(
+                    at: url, withIntermediateDirectories: true)
+            }
+            return url
         }
     }
 #endif

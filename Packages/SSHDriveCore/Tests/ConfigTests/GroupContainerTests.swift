@@ -56,6 +56,28 @@ final class GroupContainerTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
+    /// Creating a domain directory never creates the container. A task can look the
+    /// container up a moment before it goes; the directory it then creates fails, and the
+    /// container stays gone.
+    func testADomainDirectoryNeverCreatesTheContainer() throws {
+        let container = GroupContainer(locator: AnsweringLocator(url: directory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        XCTAssertThrowsError(try container.createDomainDirectory(locationID: "abc"))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let created = try container.createDomainDirectory(locationID: "abc")
+        XCTAssertEqual(created.path, directory.appendingPathComponent("domains/abc").path)
+        XCTAssertEqual(try container.createDomainDirectory(locationID: "abc"), created)
+    }
+
+    /// A locator that names a directory whether or not it is there.
+    private struct AnsweringLocator: GroupContainerLocating {
+        let url: URL
+        func containerURL(forGroupIdentifier identifier: String) -> URL? { url }
+    }
+
     /// No container is the honest answer for a process without the entitlement, and it is
     /// an error rather than a path nobody owns.
     func testNoContainerIsAnError() {
