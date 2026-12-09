@@ -2998,6 +2998,82 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q34: `set helper off` and a helper another location runs
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q34** - `set helper off` takes the helper off the server by `remove`'s rule: it
+    /// stays while another location logs in to the same account, as `ssh -G` resolves it,
+    /// and goes with the last one.
+    ///
+    /// `nas` and `fqdn` share one account and one `~/.cache/sshdrive`, as in Q21, where an
+    /// earlier connection left the helper. `set nas helper off` keeps the binary and its
+    /// directory for `fqdn`, which runs from them, and `set -v` says why in `remove -v`'s
+    /// words. Once `nas` is removed, `fqdn` is the last location on that account, and
+    /// `set fqdn helper off` removes both and names the file. A location that is not
+    /// connected keeps its helper and says so.
+    @Test func q34HelperOffKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
+        async throws
+    {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        bed.server.putDirectory(directory)
+        bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        try bed.stub.setResolvedHostname("nas.example.internal", forAlias: "nas")
+        for (destination, name) in [
+            ("alec@nas:2201", "nas"), ("alec@nas.example.internal:2201", "fqdn"),
+        ] {
+            _ = try await bed.add(
+                destination, ScriptedTerminal([.init(match: "password", answer: "")]),
+                nickname: name)
+        }
+        /// `set <name> helper off -v`, and the notes `-v` prints.
+        func helperOff(_ name: String) async throws -> [String] {
+            let reply = try await bed.harness.control(
+                "set", ["name": name, "key": "helper", "value": "off", "verbose": "true"])
+            return reply["notes"] as? [String] ?? []
+        }
+
+        let why = "fqdn logs in to alec@nas.example.internal:2201 too"
+        #expect(
+            try await helperOff("nas") == ["Helper kept for nas (\(why))"],
+            "Q34: fqdn logs in to the same account")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "Q34: the helper is still there")
+        #expect(try await bed.locations.map(\.helper) == [false, true])
+
+        _ = try await bed.harness.control("remove", ["name": "nas"])
+        #expect(bed.server.exists("\(directory)/\(binary)"))
+        #expect(
+            try await helperOff("fqdn") == ["Helper files removed: \(binary)"],
+            "Q34: it goes with the last")
+        #expect(!bed.server.exists(directory), "and its directory with it")
+
+        var idle = Location(nickname: "idle", host: "nas", user: "alec", port: 2201)
+        idle.mounted = false
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(idle) }
+        #expect(
+            try await helperOff("idle")
+                == ["Helper kept for idle (not connected, so its server was not checked)"],
+            "Q34: nothing reached the server")
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

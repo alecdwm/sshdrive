@@ -552,7 +552,7 @@ public enum LocationCommands {
                 // over two locations on one host would leave the binary behind for a sibling
                 // that is being removed in the same breath. Without a connection nothing is
                 // removed, and the reply says so for a location whose helper is on.
-                let notConnected = "not connected, so its server was not checked"
+                let notConnected = helperNotConnected
                 if let detector = await AgentCommandContext.manager.detector(locationID: location.id) {
                     let targetIDs = Set(targets.map(\.id))
                     let others = file.locations.filter { !targetIDs.contains($0.id) }
@@ -698,13 +698,20 @@ public enum LocationCommands {
         let saved = updated
         try await save(saved, settling: check.collected, arguments: arguments, relay: relay)
 
-        // `helper off` stops the stream and removes the binary on the next connection.
-        // The connection is still up right now, so it happens here.
-        if key == .helper, !updated.helper,
-            let detector = await AgentCommandContext.manager.detector(locationID: location.id)
-        {
-            if let taken = await detector.shutDownHelper(removeFromServer: true), !taken.isEmpty {
-                notes.append("removed \(taken.count) helper file(s) from the server.")
+        // `helper off` stops the stream, and takes the binary and its directory off the
+        // server over the connection that is still up, as `remove` does: only when no
+        // other location of this Mac logs in to the same user@hostname:port
+        // (`HelperCleanup`). `-v` prints what went or why it stays, as `remove -v` does.
+        if key == .helper, !updated.helper {
+            let helper = await turnHelperOff(location)
+            if !helper.removed.isEmpty {
+                notes.append("Helper files removed: \(helper.removed.joined(separator: ", "))")
+            }
+            if let kept = helper.kept {
+                Log.agent.notice(
+                    "set helper off left the helper on the server for \(location.displayName, privacy: .public): \(kept, privacy: .public)"
+                )
+                notes.append("Helper kept for \(location.displayName) (\(kept))")
             }
         }
 
@@ -797,6 +804,43 @@ public enum LocationCommands {
             "secretsRemoved": keychain.removed,
             "secretsKept": keychain.kept.map { ["item": $0.item, "reason": $0.reason] },
         ])
+    }
+
+    /// Why a location's helper stays on its server when it has no connection to remove it
+    /// over, as `remove -v` and `set -v` print it.
+    private static let helperNotConnected = "not connected, so its server was not checked"
+
+    /// `set <name> helper off` on the server (docs/design/cli.md), for a location whose
+    /// helper was on: when `HelperCleanup` allows it, stops the stream and removes the
+    /// binary and its directory over the location's live connection, which `set` drops
+    /// straight after. Answers the files removed, or why the helper stays: a location on
+    /// the same account, an `ssh -G` that failed, or no connection.
+    private static func turnHelperOff(_ location: Location) async
+        -> (removed: [String], kept: String?)
+    {
+        guard location.backend == .sftp else { return ([], nil) }
+        let manager = AgentCommandContext.manager
+        guard let detector = await manager.detector(locationID: location.id) else {
+            return ([], helperNotConnected)
+        }
+        let resolver = KeychainCleanup.CommandResolver()
+        let decision: HelperCleanup.Decision
+        if let all = try? await manager.configuration().locations {
+            decision = await HelperCleanup.decide(
+                location, others: all.filter { $0.id != location.id },
+                destination: { await resolver.destination(of: $0) })
+        } else {
+            decision = .keep("config.json could not be read")
+        }
+        switch decision {
+        case .remove:
+            guard let taken = await detector.shutDownHelper(removeFromServer: true) else {
+                return ([], helperNotConnected)
+            }
+            return (taken, nil)
+        case .keep(let why):
+            return ([], why)
+        }
     }
 
     /// `ssh -G` of the location as it is and with the change made, compared. A location on
