@@ -324,6 +324,8 @@ public enum LocationCommands {
                 "name": location.displayName,
                 "destination": destinationText(location),
                 "secrets": location.secrets.compactMap { SecretKey(account: $0)?.report },
+                "secretsInQuestion":
+                    location.secretsInQuestion.compactMap { SecretKey(account: $0)?.report },
                 "mounted": mounted,
                 "cacheTTL": location.cacheTTL.rawValue,
                 "state": await stateWord(location),
@@ -398,6 +400,8 @@ public enum LocationCommands {
             "sshOptions": location.sshOptions,
             // Secrets present by kind, never their values.
             "secrets": location.secrets.compactMap { SecretKey(account: $0)?.report },
+            "secretsInQuestion":
+                location.secretsInQuestion.compactMap { SecretKey(account: $0)?.report },
             "ssh": SSHProcess.sshVersion() ?? "cannot run \(SSHProcess.sshBinaryPath)",
             "sshBinary": SSHProcess.sshBinaryPath,
             "environment": snapshotReport(snapshot),
@@ -575,7 +579,7 @@ public enum LocationCommands {
                     try? FileManager.default.removeItem(at: url)
                 }
                 removed.append(location.displayName)
-                named.formUnion(location.secrets)
+                named.formUnion(location.secrets + location.secretsInQuestion)
             } catch {
                 refusal = error
                 break
@@ -814,7 +818,9 @@ public enum LocationCommands {
     /// (docs/design/cli.md). It fails, changing nothing, when the connection does not
     /// authenticate. Otherwise `updated` records the pass that did and names what both
     /// connections used, so a `set` that fails after the save leaves every item named
-    /// until the change has gone through.
+    /// until the change has gone through. An item the location had in question that the
+    /// connection used moves to its `secrets`; the rest are settled with the items the old
+    /// settings used, since they were in question under those settings.
     private static func recheck(
         _ updated: inout Location, from location: Location, relay: (any TerminalRelaying)?
     ) async throws -> Recheck {
@@ -826,9 +832,11 @@ public enum LocationCommands {
         }
         updated.agentDependent = outcome.agentDependent
         updated.secrets = Array(Set(updated.secrets + outcome.storedKeys)).sorted()
+        updated.secretsInQuestion.removeAll { outcome.storedKeys.contains($0) }
+        let named = Set(location.secrets + location.secretsInQuestion)
         return Recheck(
-            released: Set(location.secrets).subtracting(outcome.storedKeys),
-            collected: Set(outcome.storedKeys).subtracting(location.secrets))
+            released: named.subtracting(outcome.storedKeys),
+            collected: Set(outcome.storedKeys).subtracting(named))
     }
 
     /// Saves a `set`'s change before anything is torn down, because the teardown cannot be
@@ -957,12 +965,15 @@ public enum LocationCommands {
         var updated = location
         updated.agentDependent = outcome.agentDependent
         updated.secrets = Array(Set(location.secrets + outcome.storedKeys)).sorted()
+        // An item the location had in question that its own connection used is one it uses.
+        updated.secretsInQuestion.removeAll { outcome.storedKeys.contains($0) }
         let saved = updated
         if saved != location {
             try await manager.mutateConfiguration { file in
                 if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
                     file.locations[index].agentDependent = saved.agentDependent
                     file.locations[index].secrets = saved.secrets
+                    file.locations[index].secretsInQuestion = saved.secretsInQuestion
                 }
             }
         }
@@ -992,7 +1003,8 @@ public enum LocationCommands {
         if !stored.isEmpty {
             for other in try await manager.configuration().locations where other.id != saved.id {
                 guard let gate = await manager.gate(locationID: other.id) else { continue }
-                let retry = await gate.retryAfterStoring(stored, recorded: Set(other.secrets))
+                let retry = await gate.retryAfterStoring(
+                    stored, recorded: Set(other.secrets + other.secretsInQuestion))
                 guard retry.retried else { continue }
                 alsoReconnecting.append(other.displayName)
                 // Recorded on this location too, so the item is deleted with whichever of
@@ -1004,6 +1016,7 @@ public enum LocationCommands {
                     if let index = file.locations.firstIndex(where: { $0.id == id }) {
                         file.locations[index].secrets =
                             Array(Set(file.locations[index].secrets).union(missing)).sorted()
+                        file.locations[index].secretsInQuestion.removeAll { missing.contains($0) }
                     }
                 }
             }

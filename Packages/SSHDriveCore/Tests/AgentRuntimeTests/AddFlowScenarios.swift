@@ -1925,13 +1925,13 @@ extension AgentScenarios.AddFlowScenarios {
 extension AgentScenarios.AddFlowScenarios {
 
     /// **Q20** - `remove` records an item an identity file's `%` token could name on the
-    /// location with that identity file.
+    /// location with that identity file, in question.
     ///
     /// `ssh -G` prints an identity file before `ssh` expands its tokens, so `two`'s
     /// `%d/.ssh/id_shared` could be the key whose passphrase `one` names, and `remove` of
-    /// `one` keeps the item. It is recorded on `two`, so `remove` of `two`, the last
-    /// location that might use it, deletes it rather than leaving an item no location
-    /// names.
+    /// `one` keeps the item. It is recorded in `two`'s `secretsInQuestion`, since `two` may
+    /// never have used it, so `remove` of `two`, the last location that might use it,
+    /// deletes it rather than leaving an item no location names.
     @Test func q20RemoveRecordsAnItemAnIdentityFilePatternCouldName() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -1948,8 +1948,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(first["secretsRemoved"] as? [String] == [])
         #expect(
             first["secretsKept"] as? [[String: String]]
-                == [["item": item, "reason": "two can use it"]])
-        #expect(try await bed.locations.map(\.secrets) == [[item]], "Q20: recorded on two")
+                == [["item": item, "reason": "two might use it"]])
+        #expect(try await bed.locations.map(\.secrets) == [[]], "Q20: two does not name it")
+        #expect(
+            try await bed.locations.map(\.secretsInQuestion) == [[item]],
+            "Q20: two might use it")
 
         let last = try await bed.harness.control("remove", ["name": "two"])
         #expect(last["secretsRemoved"] as? [String] == [item], "Q20: it goes with two")
@@ -1961,7 +1964,8 @@ extension AgentScenarios.AddFlowScenarios {
     ///
     /// `far`'s `ProxyJump` names a hop with an empty user name, which the agent cannot
     /// read, so `far` might use any item and `remove` of `one` keeps the password `one`
-    /// stored. It is recorded on `far`, so `remove` of `far` deletes it.
+    /// stored. It is recorded in `far`'s `secretsInQuestion`, so `remove` of `far` deletes
+    /// it.
     @Test func q20RemoveRecordsWhatALocationItCannotResolveMightUse() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -1981,7 +1985,10 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             first["secretsKept"] as? [[String: String]]
                 == [["item": nas, "reason": "the ProxyJump of far cannot be read"]])
-        #expect(try await bed.locations.map(\.secrets) == [[nas]], "Q20: recorded on far")
+        #expect(try await bed.locations.map(\.secrets) == [[]])
+        #expect(
+            try await bed.locations.map(\.secretsInQuestion) == [[nas]],
+            "Q20: in question on far")
 
         let last = try await bed.harness.control("remove", ["name": "far"])
         #expect(last["secretsRemoved"] as? [String] == [nas], "Q20: it goes with far")
@@ -2461,6 +2468,106 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             show["jumpChain"] as? [String] == ["alec@bastion-a:2301", "bob@bastion-b:2302"],
             "Q25: show prints the chain the agent built")
+    }
+}
+
+// MARK: - Q27, Q28: items kept in question
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q27** - an item a `set` keeps in question is listed apart from `secrets`.
+    ///
+    /// `far`'s `ProxyJump` names a hop with an empty user name, which the agent cannot
+    /// read, so when `set host` moves `one` off `nas`, `far` might use `nas`'s password and
+    /// it is kept. `far` never used it, so it goes into `far`'s `secretsInQuestion` and not
+    /// its `secrets`: `show` carries the two lists apart, and so does `list --json`, whose
+    /// table prints `secrets` alone.
+    @Test func q27AnItemASetKeepsInQuestionIsListedApart() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "one")
+        let nas = SecretKey.password(SSHDestination(user: "alec", hostname: "nas", port: 2201))
+        let lab = SecretKey.password(SSHDestination(user: "alec", hostname: "lab", port: 2201))
+        let far = Location(
+            nickname: "far", host: "far", user: "alec", port: 2201,
+            sshOptions: ["-o", "ProxyJump=@bastion"])
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(far) }
+
+        let typed = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "lab-password")
+        ])
+        let moved = try await bed.harness.control(
+            "set", ["name": "one", "key": "host", "value": "lab"], relay: typed)
+        #expect(moved["secretsRemoved"] as? [String] == [])
+        #expect(
+            moved["secretsKept"] as? [[String: String]]
+                == [["item": nas.account, "reason": "the ProxyJump of far cannot be read"]])
+        let locations = try await bed.locations
+        #expect(locations.map(\.secrets) == [[lab.account], []], "Q27: far does not name it")
+        #expect(
+            locations.map(\.secretsInQuestion) == [[], [nas.account]],
+            "Q27: far might use it")
+
+        let show = try await bed.harness.control("show", ["name": "far"])
+        #expect(show["secrets"] as? [String] == [])
+        #expect(show["secretsInQuestion"] as? [String] == [nas.report])
+
+        let list = try await bed.harness.control("list")
+        let rows = list["locations"] as? [[String: Any]] ?? []
+        #expect(rows.compactMap { $0["secrets"] as? [String] } == [[lab.report], []])
+        #expect(
+            rows.compactMap { $0["secretsInQuestion"] as? [String] } == [[], [nas.report]])
+    }
+
+    /// **Q28** - an item a location has in question moves to its `secrets` once its own
+    /// collect connection, or its `auth`, uses it.
+    ///
+    /// `lab` logs in to `nas`'s account through a `ProxyJump` the agent cannot read, so
+    /// `remove` of `one` keeps `nas`'s password in question on `lab`. Taking the
+    /// `ProxyJump` out runs `lab`'s collect connection, which the stored password answers,
+    /// so the item is one `lab` uses. `docs`, holding the same item in question, gets there
+    /// by `auth`.
+    @Test func q28AnItemInQuestionMovesToSecretsWhenTheLocationUsesIt() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "one")
+        let nas = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let lab = Location(
+            nickname: "lab", host: "nas", user: "alec", port: 2201,
+            sshOptions: ["-o", "ProxyJump=@bastion"])
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(lab) }
+        _ = try await bed.harness.control("remove", ["name": "one"])
+        #expect(try await bed.locations.map(\.secretsInQuestion) == [[nas]])
+
+        let set = ScriptedTerminal()
+        let edited = try await bed.harness.control(
+            "set",
+            ["name": "lab", "key": "option", "value": "remove", "option": "ProxyJump=@bastion"],
+            relay: set)
+        #expect(edited["changed"] as? Bool == true)
+        #expect(set.prompts.isEmpty, "Q28: the stored password answered")
+        #expect(edited["secretsRemoved"] as? [String] == [])
+        #expect(try await bed.locations.map(\.secrets) == [[nas]], "Q28: lab uses it")
+        #expect(try await bed.locations.map(\.secretsInQuestion) == [[]])
+
+        let docs = Location(
+            nickname: "docs", host: "nas", user: "alec", port: 2201, secretsInQuestion: [nas])
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(docs) }
+        let auth = ScriptedTerminal()
+        _ = try await bed.harness.control("auth", ["name": "docs"], relay: auth)
+        #expect(auth.prompts.isEmpty)
+        let after = try await bed.locations
+        #expect(after.map(\.secrets) == [[nas], [nas]], "Q28: docs uses it")
+        #expect(after.map(\.secretsInQuestion) == [[], []])
+        #expect(try bed.store.accounts() == [nas])
     }
 }
 

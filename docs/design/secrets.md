@@ -94,9 +94,10 @@ Items are keyed `password:<user>@<hostname>:<port>` and `passphrase:<keypath>`, 
   whether or not that location's `secrets` names it ([the location model](locations.md)): a
   location added by key or through the key agent names no password, and its `ssh` still falls
   back to the password another location's `auth` stores later. So `remove` deletes an item only
-  when no remaining location names it and `ssh -G` shows none can use it ([cli](cli.md#remove)),
-  and a `set` that moves a location to another account or key does the same with the items the
-  old settings used, the location under its new settings included ([cli](cli.md#set)).
+  when no remaining location names it, in `secrets` or `secretsInQuestion`, and `ssh -G` shows
+  none can use it ([cli](cli.md#remove)), and a `set` that moves a location to another account,
+  key or route does the same with the items the old settings used, the location under its new
+  settings included ([cli](cli.md#set)).
 
 ## Prompts with no stored answer
 
@@ -206,7 +207,7 @@ connection runs at most twice.
 The collect connection of `set host|user|port|identity`, and of a `set option` that changes the
 account, key or route, repeats the same two passes. Once the change has gone through, each item
 the location named that this connection did not use is deleted unless some location names it or
-can use it ([cli](cli.md#set)).
+can or might use it ([cli](cli.md#set)).
 
 Pass 1 sees every passphrase because every `ssh` the agent authenticates with runs
 `-o UseKeychain=no` ([SSH process management](ssh.md)). With `UseKeychain yes` in the user's config,
@@ -260,16 +261,17 @@ Only that item is masked:
 - A location whose last refusal was not of a stored password, a passphrase that was not stored or
   a refused key, has nothing masked, and its stored password is offered as `add` would offer it.
 
-On success it records the stored items in the location's `secrets` and the pass that authenticated
-in `agentDependent`, and leaves the domain alone: nothing in Finder is re-created and no cached file
-is dropped. A location whose connection is not up clears its stop and connects at once; one whose
+On success it records the stored items in the location's `secrets`, taking any it had in question
+out of `secretsInQuestion` ([cli](cli.md#remove)), and the pass that authenticated in
+`agentDependent`, and leaves the domain alone: nothing in Finder is re-created and no cached file is
+dropped. A location whose connection is not up clears its stop and connects at once; one whose
 `agentDependent` changed starts its connection again from the saved location, because the master's
 `IdentityAgent` follows it. Every other location stopped by a refusal that the stored items answer -
-its last attempt found one of them missing, or it names one in its own `secrets` - clears its stop
-and connects too, and records an item it found missing. Two locations behind one key, or on one
-account, are fixed by one `auth`. A location whose gate holds a refused stored password that this
-`auth` did not replace stays stopped, since connecting would send that password again; it waits
-for its own `auth`.
+its last attempt found one of them missing, or it names one in either of its lists - clears its stop
+and connects too, and records an item it found missing in its `secrets`. Two locations behind one
+key, or on one account, are fixed by one `auth`. A location whose gate holds a refused stored
+password that this `auth` did not replace stays stopped, since connecting would send that password
+again; it waits for its own `auth`.
 
 ### The terminal's environment versus the agent's
 

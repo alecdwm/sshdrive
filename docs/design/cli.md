@@ -97,17 +97,25 @@ In order, `add`:
 An `add` that fails at step 5, on a `--remote-path` the server does not have for one, removes the
 domain, the config entry and the domain directory again, and the keychain items its collect
 connection used are decided as [`remove`](#remove) decides a removed location's: an item no
-location names or can use is deleted, and one a location can use stays and is recorded on that
-location. `-v` prints the items deleted, and each item kept with the reason.
+location names or can use is deleted, and one a location can or might use stays and is recorded on
+that location. `-v` prints the items deleted, and each item kept with the reason.
 
 ### `list`, `show`
 
-`list [--json]` prints one row per location: name, host, secrets, mounted, TTL, state.
+`list [--json]` prints one row per location: name, host, secrets, mounted, TTL, state. The secrets
+column is the location's `secrets`. The items it has in question, which it might use and may never
+have used ([`remove`](#remove)), are left out of the table, where another host's password would
+read as this location's; `--json` carries them as `secretsInQuestion`, so a script that audits the
+keychain sees every item a location keeps.
 
 `show <name> [--json]` prints the `ssh` binary and version, the `ssh -G` resolution, the
 environment snapshot ([ssh](ssh.md)), whether the location runs with `IdentityAgent=none` or
 through the key agent ([ssh](ssh.md)), the `ProxyJump` chain the agent built, the mount path and
-the last error.
+the last error. Its `Auth` line prints the location's `secrets`, and a `Might use` line under it
+the items it has in question, with one reason for all of them: `ssh -G` could not show whether
+the location uses them. The cause for each item is in the `-v` output of the command that kept it
+and in the log; a reason stored with the item would describe a configuration the user may since
+have changed. `--json` carries the two lists as `secrets` and `secretsInQuestion`.
 
 ### `remove`
 
@@ -117,20 +125,22 @@ sshdrive remove --all
 ```
 
 - Removes the domain and the config entry.
-- Removes each keychain item the location's `secrets` names that no remaining location can use.
-  Items are keyed on what `ssh -G` resolves, never on a location
+- Removes each keychain item the location names, in `secrets` or `secretsInQuestion`, that no
+  remaining location can use. Items are keyed on what `ssh -G` resolves, never on a location
   ([secrets](secrets.md#keychain-keys)), and a location can use an item it does not name. So an
-  item is kept when a remaining location names it, and also when `ssh -G` of a remaining
-  location, or of a hop it reaches its server through, resolves to the item's account or to the
-  key file the item is the passphrase of, or when an identity file of its resolution has `%`
-  tokens or `${…}` variables that could expand to the item's path: `ssh -G` prints the file
-  before `ssh` expands it. A kept item of the second kind is added to that location's `secrets`,
-  so it goes with the last location that might use it.
+  item is kept when a remaining location names it in either list, and also when `ssh -G` of a
+  remaining location, or of a hop it reaches its server through, resolves to the item's account
+  or to the key file the item is the passphrase of. A kept item of the second kind is added to
+  that location's `secrets`, so it goes with the last location that uses it.
 - Keeps every item still in question when `ssh -G` fails for a remaining location or one of its
   hops, or when a remaining location reaches its server through a hand-written `ProxyCommand`
-  that runs `ssh`, and adds those items to that location's `secrets`, since it might use any of
-  them. A remaining location is resolved only while an item is undecided, so a `remove` whose
-  items the remaining locations name, or that leaves no location, resolves none for the keychain.
+  that runs `ssh`, and adds those items to that location's `secretsInQuestion`, since it might
+  use any of them. A passphrase is in question the same way on a remaining location with an
+  identity file whose `%` tokens or `${…}` variables could expand to the item's path: `ssh -G`
+  prints the file before `ssh` expands it. An item in question goes with the last location that
+  might use it. A remaining location is resolved only while an item is undecided, so a `remove`
+  whose items the remaining locations name, or that leaves no location, resolves none for the
+  keychain.
 - On the location's last connection, removes the helper binary and its directory from the
   server when no other location of this Mac logs in to the same `user@hostname:port`, as `ssh -G`
   resolves it: an alias and the hostname it stands for are one server. When `ssh -G` fails for
@@ -188,9 +198,13 @@ as [`remove`](#remove) decides a removed location's, with the location, under it
 asked first among the locations that may still use it:
 
 - An item no location names or can use is deleted.
-- An item another location names stays, and the location stops naming it.
+- An item another location names, in either list, stays, and the location stops naming it.
 - An item a location can use stays and is recorded on that location, this one included: a
   `set host` that keeps the same `ProxyJump` keeps the bastion's password.
+- An item a location might use stays and is recorded in that location's `secretsInQuestion`.
+
+The items the location had in question are decided with them, since they were in question under
+its old settings, except one the new collect connection used, which moves to its `secrets`.
 
 This happens only once the change has gone through: the new settings are saved and, for a mounted
 location, its domain is back. Until then the location names what both connections used, so a
@@ -218,8 +232,9 @@ refuses is asked for again. If it does not authenticate nothing is stored, and t
 with `ssh`'s words.
 
 - The domain and the cache are left alone.
-- The location records the stored items in its `secrets` and the pass that authenticated in
-  `agentDependent`, and connects at once, clearing a stopped breaker.
+- The location records the stored items in its `secrets`, taking any it had in question out of
+  `secretsInQuestion`, and the pass that authenticated in `agentDependent`, and connects at once,
+  clearing a stopped breaker.
 - Any other location stopped by a refusal that the stored items answer connects at once too,
   unless it was refused a stored password that this `auth` did not replace.
 - Prints nothing on success. `-v` prints what was stored, a change of `agentDependent`, and the

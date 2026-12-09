@@ -783,13 +783,15 @@ is a stub of ours:
 | Q17 | `remove` reads `ssh -G` of each remaining location and its hops, and keeps what they use |
 | Q18 | `set host` settles the items the old account used: deletes what no location can use, keeps the rest |
 | Q19 | A failed `add` settles the items its collect connection used: deletes what no location can use, keeps the rest |
-| Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, on that location |
+| Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, in that location's `secretsInQuestion` |
 | Q21 | `remove` keeps the helper while another location resolves to the same account, says why in its reply, and removes it with the last one |
 | Q22 | A `set` that cannot save `config.json` leaves the location running as it was and settles what its collect connection stored |
 | Q23 | `set option` with an option the account does not depend on asks for nothing and brings a mounted location's runtime back at once |
 | Q24 | `set option` with an option that moves the account runs the collect connection first: a refusal changes nothing, a success settles the old account's password |
 | Q25 | A `ProxyJump` hop written `ssh://user@host:port` reaches the hop's command line, its prompt and its keychain item as the user, port and host it names |
 | Q26 | `remove` of a location that is not connected says the helper stays on its server |
+| Q27 | An item a `set` keeps in question goes into `secretsInQuestion`, which `show` and `list --json` carry apart from `secrets` |
+| Q28 | An item in question moves to `secrets` once the location's own collect connection or `auth` uses it |
 
 ## What stays a manual check
 

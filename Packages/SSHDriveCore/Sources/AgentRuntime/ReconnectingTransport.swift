@@ -1072,10 +1072,10 @@ public actor ConnectionGate {
     /// stopped by a refusal one of them can answer, the stop is cleared and it attempts
     /// at once, as `auth` does for its own location: its last attempt asked for one and
     /// found nothing stored, or one is among `recorded`, the items this location itself
-    /// uses, whose stored value may be what the server refused. A location refused a
-    /// stored password that none of `accounts` replaced stays stopped, because the attempt
-    /// would send that password again. Answers whether it attempted, and which of
-    /// `accounts` its last attempt found missing.
+    /// uses or might use, whose stored value may be what the server refused. A location
+    /// refused a stored password that none of `accounts` replaced stays stopped, because
+    /// the attempt would send that password again. Answers whether it attempted, and
+    /// which of `accounts` its last attempt found missing.
     public func retryAfterStoring(_ accounts: Set<String>, recorded: Set<String>) async
         -> (retried: Bool, missing: [String])
     {

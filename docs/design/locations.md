@@ -25,6 +25,13 @@ connection.
                                      // the alias (secrets.md); an item is shared by every
                                      // location that resolves to it, named here or not, and
                                      // deleted with the last one (cli.md)
+  "secretsInQuestion": ["password:alec@lab:22"],
+                                     // items kept because this location might use them
+                                     // and ssh -G cannot show whether it does: it fails,
+                                     // a ProxyCommand runs ssh, or an identity file has %
+                                     // tokens; named here as in secrets, so each is
+                                     // deleted with the last location that might use it
+                                     // (cli.md); read as empty when missing
   "agentDependent": false,           // set by add when only the key agent could authenticate (secrets.md)
   "cacheTTL": "1h",                  // 15m | 1h | 12h | 1d | 1w | 1mo | never
   "permissions": "mode",             // mode | none: whether server mode bits become Finder capabilities
