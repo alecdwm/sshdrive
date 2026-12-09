@@ -10,8 +10,8 @@ import Logging
 /// the stderr read as soon as the exit is seen, and the thread need not have run by then:
 /// the line that makes an exit a refused key rather than a transient failure, or a
 /// channel that did not open a refused session or a dead master, can be in the pipe and
-/// nowhere else. Waiting for end of file instead would wait on every other holder of the
-/// write end, and a child spawned at the same moment can inherit one.
+/// nowhere else. End of file comes only once every holder of the write end has closed
+/// it, and a master shares its stderr with the `ProxyCommand` hops and askpass it starts.
 ///
 /// The thread and `text` both read under the lock and never wait inside it, so the bytes
 /// land in the order the child wrote them. Only the thread closes the descriptor.

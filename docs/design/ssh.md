@@ -291,6 +291,15 @@ nearly every signal; it also inherits every signal the agent ignores, and the ag
 SIGTERM to take it on a dispatch source. `ssh` neither unblocks a signal nor handles one it starts
 out ignoring, so a TERM would reach none of them (MQ-085, gotcha 116).
 
+And every one of them holds its own stdin, stdout and stderr and no other descriptor of the
+agent's: the spawn names those three, and everything it does not name is closed in the child
+(`POSIX_SPAWN_CLOEXEC_DEFAULT`). Otherwise a child inherits every descriptor open at the moment it
+is spawned: our ends of other channels' pipes, and both ends of a pipe another thread is setting
+up for a child of its own. A pipe end held by a second child keeps the pipe open for as long as
+that child runs, so a channel's end of file, or the end of the input written to it, waits for a
+process that has nothing to do with it. `ssh` closes what it inherits as it starts, but a login
+shell keeps it, and so does whatever its rc files leave running (K15).
+
 ## Dead connections
 
 Keepalive alone leaves a 30 s window (`15 s × 2`) in which every request stalls, so a dead
