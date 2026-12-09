@@ -2876,6 +2876,128 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q32, Q33: commands that save before they act
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q32** - an `unmount` that cannot save `config.json` leaves the location mounted.
+    ///
+    /// `docs` is mounted with a cached file. With `config.json` unwritable, `unmount docs`
+    /// fails before it touches anything: `docs` is still mounted, its domain is there with
+    /// the cached file, and the runtime it had is still running. With the file writable
+    /// again it goes through: `mounted` is saved false, the domain goes and the runtime is
+    /// dropped. `debug fake remove`, which tears a location down the same way, saves first
+    /// too.
+    @Test func q32AnUnmountThatCannotBeSavedLeavesTheLocationMounted() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let manager = bed.harness.manager
+        let replica = bed.harness.replica
+        replica.setMaterialized(["notes-item"], locationID: docs.id)
+        replica.resetCalls()
+        let runtime = try #require(await manager.startedRuntime(locationID: docs.id))
+
+        bed.harness.configWritable = false
+        await #expect(throws: (any Error).self) {
+            _ = try await bed.harness.control("unmount", ["name": "docs"])
+        }
+        bed.harness.configWritable = true
+        #expect(try await bed.locations == [docs], "Q32: docs is still mounted")
+        #expect(!Self.touchesADomain(replica.calls), "Q32: its domain was left alone")
+        #expect(await replica.materializedIdentifiers(locationID: docs.id) == ["notes-item"])
+        #expect(
+            await manager.startedRuntime(locationID: docs.id) === runtime,
+            "Q32: and its runtime is still running")
+
+        _ = try await bed.harness.control("unmount", ["name": "docs"])
+        #expect(try await bed.locations.map(\.mounted) == [false])
+        #expect(try await replica.domains().isEmpty, "the domain goes once it is saved")
+        #expect(await manager.startedRuntime(locationID: docs.id) == nil)
+
+        _ = try await bed.harness.control("debug.fake.add", ["name": "scratch"])
+        let scratch = try #require(
+            try await bed.locations.first { $0.displayName == "scratch" })
+        replica.resetCalls()
+        bed.harness.configWritable = false
+        await #expect(throws: (any Error).self) {
+            _ = try await bed.harness.control("debug.fake.remove", ["name": "scratch"])
+        }
+        bed.harness.configWritable = true
+        #expect(try await bed.locations.map(\.displayName) == ["docs", "scratch"])
+        #expect(!Self.touchesADomain(replica.calls), "Q32: scratch's domain was left alone")
+        #expect(try await replica.domains().map(\.identifier) == [scratch.id])
+    }
+
+    /// **Q33** - a `remove` that cannot save `config.json` leaves the location, its domain,
+    /// its helper and its keychain items as they were.
+    ///
+    /// `docs` is mounted on `nas`, the only location on its account, so `remove docs`
+    /// takes the helper an earlier connection left on the server, the domain and `nas`'s
+    /// password with it. With `config.json` unwritable it fails before any of that: the
+    /// binary is on the server, the domain, the cached file and the runtime are there and
+    /// the password is stored. With the file writable again `remove docs` takes all of
+    /// them.
+    @Test func q33ARemoveThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        bed.server.putDirectory(directory)
+        bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let nas = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let manager = bed.harness.manager
+        let replica = bed.harness.replica
+        replica.setMaterialized(["notes-item"], locationID: docs.id)
+        replica.resetCalls()
+        let runtime = try #require(await manager.startedRuntime(locationID: docs.id))
+
+        bed.harness.configWritable = false
+        await #expect(throws: (any Error).self) {
+            _ = try await bed.harness.control("remove", ["name": "docs"])
+        }
+        bed.harness.configWritable = true
+        #expect(try await bed.locations == [docs], "Q33: docs is still a location")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "Q33: the helper is still there")
+        #expect(!Self.touchesADomain(replica.calls), "Q33: the domain was left alone")
+        #expect(await replica.materializedIdentifiers(locationID: docs.id) == ["notes-item"])
+        #expect(await manager.startedRuntime(locationID: docs.id) === runtime)
+        #expect(try bed.store.accounts() == [nas], "Q33: the password is still stored")
+
+        let removed = try await bed.harness.control("remove", ["name": "docs"])
+        #expect(removed["removed"] as? [String] == ["docs"])
+        #expect(removed["helperRemoved"] as? [String] == [binary])
+        #expect(removed["secretsRemoved"] as? [String] == [nas])
+        #expect(try await bed.locations.isEmpty)
+        #expect(!bed.server.exists(directory))
+        #expect(try await replica.domains().isEmpty)
+        #expect(await manager.startedRuntime(locationID: docs.id) == nil)
+        #expect(try bed.store.accounts() == [])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

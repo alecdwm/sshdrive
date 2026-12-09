@@ -1059,13 +1059,14 @@ public enum ControlCommands {
         ])
     }
 
+    /// Saved first, as `remove` is: a save that fails leaves the location and its domain.
     private static func removeLocation(_ arguments: [String: String]) async throws -> Data {
         let location = try await resolveLocation(arguments)
-        try await AgentCommandContext.manager.removeDomain(for: location)
-        await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         try await AgentCommandContext.manager.mutateConfiguration { file in
             file.locations.removeAll { $0.id == location.id }
         }
+        try await AgentCommandContext.manager.removeDomain(for: location)
+        await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         if let url = try? container.domainURL(locationID: location.id) {
             try? FileManager.default.removeItem(at: url)
         }
