@@ -233,10 +233,12 @@ re-created as for `remote-path`: refused while uploads are pending (unless `--fo
 warning that the cache is dropped, and with `--force` that the pending uploads are lost. Unlike
 `remote-path` it keeps the pins: the index drops every row of the old server but the ones that carry
 a pin marker, and each marker waits for a listing to find its path on the new server ([item
-index](item-index.md#a-server-move), [pinning](pinning.md#where-markers-live)). An `ssh -G` that
-fails before or after counts as such a change. Any other change, a new key or another way to log in,
-reaches the same files: the domain, its cache and its pending uploads are kept, and only the
-connection restarts.
+index](item-index.md#a-server-move), [pinning](pinning.md#where-markers-live)). `capabilities.json`
+keeps nothing the old server answered - the channel budget, the probe and the free space - and the
+server's version only as the move's own collect connection read it ([ssh](ssh.md#the-cache)), so
+the first connection probes the new server. An `ssh -G` that fails before or after counts as such a
+change. Any other change, a new key or another way to log in, reaches the same files: the domain,
+its cache and its pending uploads are kept, and only the connection restarts.
 
 A `set` of the host, port, user or identity, or of an option that runs the collect connection,
 can leave the location's old account or key behind, and with it keychain items the location

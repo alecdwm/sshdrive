@@ -741,7 +741,7 @@ public enum LocationCommands {
         } else if change.movesServer {
             // Another server or account: the index keeps the pin markers, waiting for
             // their paths there, and nothing else of the old server's.
-            forgetServer(of: location)
+            forgetServer(of: location, keepingServerVersion: check.serverVersion)
             await AgentCommandContext.manager.forgetRecordedRoot(locationID: location.id)
         }
         // The eviction loop reads the TTL on every pass, and a mounted location
@@ -812,7 +812,7 @@ public enum LocationCommands {
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         if change.movesServer {
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
-            forgetServer(of: location)
+            forgetServer(of: location, keepingServerVersion: check.serverVersion)
             await AgentCommandContext.manager.forgetRecordedRoot(locationID: location.id)
         }
         if location.mounted { try await remount(saved) }
@@ -938,6 +938,9 @@ public enum LocationCommands {
     private struct Recheck {
         var released: Set<String> = []
         var collected: Set<String> = []
+        /// The server's version as the collect connection read it, which a server move
+        /// keeps in `capabilities.json` (`forgetServer(of:keepingServerVersion:)`).
+        var serverVersion: String?
     }
 
     /// The collect connection a `set` runs before it saves a change the login can depend
@@ -962,7 +965,8 @@ public enum LocationCommands {
         let named = Set(location.secrets + location.secretsInQuestion)
         return Recheck(
             released: named.subtracting(outcome.storedKeys),
-            collected: Set(outcome.storedKeys).subtracting(named))
+            collected: Set(outcome.storedKeys).subtracting(named),
+            serverVersion: outcome.serverVersion)
     }
 
     /// Saves a `set`'s change before anything is torn down, because the teardown cannot be
@@ -1016,15 +1020,23 @@ public enum LocationCommands {
         if let listing { throw listing }
     }
 
-    /// What a `set` that moves the location to another server or account does to the
-    /// index, once the domain has gone and before the location runs again
-    /// (docs/design/item-index.md#a-server-move): every row of the old server goes, and
-    /// the rows that carry a pin marker stay, waiting for their paths
+    /// What a `set` that moves the location to another server or account does to what
+    /// the agent knows of the old server, once the domain has gone and before the location
+    /// runs again. `capabilities.json` keeps nothing the old server answered, and the
+    /// server's version only as `serverVersion`, the move's own collect connection read it
+    /// (`CapabilityCache.forgetServer`): a cached full channel budget is otherwise taken
+    /// on trust as soon as the bulk channel opens, which a server with `MaxSessions 2`
+    /// allows. In the index (docs/design/item-index.md#a-server-move) every row of the
+    /// old server goes, and the rows that carry a pin marker stay, waiting for their paths
     /// (`IndexWriter.forgetServer`). The backup goes too, since a restore from it would
     /// bring the old server's rows back; `pins.json` holds the same markers and stays. An
     /// index that cannot be opened or written goes as `remote-path` takes it, and
     /// `pins.json` keeps the markers for `pins --import`.
-    private static func forgetServer(of location: Location) {
+    private static func forgetServer(of location: Location, keepingServerVersion serverVersion: String?) {
+        capabilityCache.forgetServer(locationID: location.id, keepingServerVersion: serverVersion)
+        Log.agent.notice(
+            "\(location.id, privacy: .public): capabilities.json forgot the old server; the next connection probes the new one"
+        )
         guard let indexURL = try? container.indexURL(locationID: location.id),
             FileManager.default.fileExists(atPath: indexURL.path)
         else { return }
@@ -1067,7 +1079,10 @@ public enum LocationCommands {
     private static func recollect(
         for location: Location, relay: (any TerminalRelaying)?, masked: Set<String> = []
     ) async throws
-        -> (authenticated: Bool, agentDependent: Bool, failure: AddFlow.Failure?, storedKeys: [String])
+        -> (
+            authenticated: Bool, agentDependent: Bool, failure: AddFlow.Failure?,
+            storedKeys: [String], serverVersion: String?
+        )
     {
         let environment = await AgentSSHEnvironment.shared.environment()
         let target = SSHProcess.target(for: location)
@@ -1081,11 +1096,15 @@ public enum LocationCommands {
             broker: AgentCommandContext.manager.secrets.broker, relay: relay)
         let outcome = await AddFlow.run(
             masked: masked, note: { [weak relay] in relay?.note($0) }, runner: collector)
-        capabilityCache.storeServerVersion(
-            collector.remoteSoftwareVersion, locationID: location.id)
+        // Only a server the location now uses: a `set` that does not authenticate changes
+        // nothing, so the server it tried is not the location's.
+        if outcome.authenticated {
+            capabilityCache.storeServerVersion(
+                collector.remoteSoftwareVersion, locationID: location.id)
+        }
         return (
             outcome.authenticated, outcome.agentDependent, outcome.failure,
-            collector.committedKeys
+            collector.committedKeys, collector.remoteSoftwareVersion
         )
     }
 
