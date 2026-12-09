@@ -588,6 +588,11 @@ struct Status: ParsableCommand {
                         + "\(last["held"] as? Int ?? 0) held, "
                         + "\(last["directoriesListed"] as? Int ?? 0) listed, "
                         + String(format: "%.2fs", seconds))
+                    // Why the cycle listed over SFTP rather than sweep: a sweep that could
+                    // not run, or the backoff after sweeps that timed out.
+                    if let note = last["note"] as? String, !note.isEmpty {
+                        print("           note: \(note)")
+                    }
                 }
             }
             // The Cache line: "1.2 GB materialized (312 files), 480 MB kept
