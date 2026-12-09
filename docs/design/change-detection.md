@@ -383,7 +383,9 @@ tree with no time test (`SQ-093`, measured on a loaded machine, so the ratios ar
 over). On GNU `find` it took 0.59-0.70 s against 4.2-7.0 s for the `-cmin` sweep of a million
 files in 1,000 directories, and 4.5-5.5 s against 9.1-9.9 s for a million files in 100,000
 directories; on busybox, which `stat`s every entry either way, about as long as the sweep itself;
-on BSD `find`, 0.27 s against 0.29 s over 200,000 files.
+on BSD `find`, 0.27 s against 0.29 s over 200,000 files. A directory that never becomes readable,
+another account's private directory or a `lost+found` inside a pinned tree, makes its batch pay
+the second walk on every sweep, and excluding it stops that.
 
 ## Lifetime of anything we start on the server
 
