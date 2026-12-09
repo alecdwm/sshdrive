@@ -59,7 +59,7 @@ extension FakeRemoteHost {
                 [weak host] in
                 guard let host else { return (Data(), 1, "") }
                 switch kind {
-                case .probe: return (host.probeOutput(), 0, "")
+                case .probe: return (host.probeOutput(script), 0, "")
                 case .interrogate: return (host.interrogationOutput(script), 0, "")
                 default: return (Self.record("\(Int64(host.serverNow))"), 0, "")
                 }
@@ -82,9 +82,12 @@ extension FakeRemoteHost {
     // MARK: The server probe
 
     /// The eleven records of `ServerProbe.script`, from the profile and the cache
-    /// directory's state. The probe's `mkdir -p` is real: the directory exists afterwards
-    /// whenever the state lets it be made.
-    func probeOutput() -> Data {
+    /// directory's state. The script tests the directory only when it is asked to
+    /// (`check`) and removes whatever it made for the test, so the tree is the same
+    /// afterwards either way: the deployment makes the directory (`helperMkdir`).
+    func probeOutput(_ script: RemoteScript) -> Data {
+        let checks = script.arguments.first == "check"
+        noteProbe(checksHelperDirectory: checks)
         let profile = self.profile
         let flavour = profile.findFlavour
         var versionLines: [String] = []
@@ -92,19 +95,7 @@ extension FakeRemoteHost {
         if let banner = flavour.busyboxBanner { versionLines.append(banner) }
         let directory = cacheDirectory
         let state = cacheDirectoryState
-        let cacheLine: String
-        switch state {
-        case .nodir:
-            cacheLine = "nodir \(directory)"
-        case .exec, .noexec, .unwritable:
-            let now = Int64(serverNow)
-            var path = ""
-            for component in directory.split(separator: "/") {
-                path += "/\(component)"
-                if sftp.node(path) == nil { sftp.makeDirectory(path, at: now) }
-            }
-            cacheLine = "\(state.rawValue) \(directory)"
-        }
+        let cacheLine = checks ? "\(state.rawValue) \(directory)" : "unchecked \(directory)"
         var out = Data()
         for value in [
             profile.unameSM, "\(uid)", "\(gid)", "\(gid)", user, profile.home,

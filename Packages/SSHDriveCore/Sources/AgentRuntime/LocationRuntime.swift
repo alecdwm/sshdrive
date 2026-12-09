@@ -2061,7 +2061,8 @@ public actor LocationRuntime {
             return false
         }
         let probe = await ServerProbe.run(
-            locationID: location.id, master: master, clock: environment.clock)
+            locationID: location.id, master: master,
+            checksHelperDirectory: HelperCleanup.runsHelper(location), clock: environment.clock)
         if probe.sessionRefused {
             environment.capabilityCache.markChannelBudgetSuspect(locationID: location.id)
         }

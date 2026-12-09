@@ -888,6 +888,7 @@ is a stub of ours:
 | Q39 | A `set` that moves the server drops the old server's rows and keeps every pin marker, waiting for its path: a listing that finds the path takes the row back with its identifier, and `unpin` or a create at the path takes a waiting one |
 | Q40 | A `set` that moves the server leaves `capabilities.json` only the version its collect connection read, so a full channel budget cached for the old server is not believed on a new one with `MaxSessions 2` |
 | Q42 | A `set` that moves the server clears the helper removal a `helper off` owes the old one in the same save: `-v` says on which account and in which directory the helper stays, and the new server's first connection removes nothing |
+| Q43 | The server probe of a location that does not run the helper writes nothing on the server, and the probe of one that does leaves no directory it did not find: the deployment makes `~/.cache/sshdrive` |
 
 ## What stays a manual check
 

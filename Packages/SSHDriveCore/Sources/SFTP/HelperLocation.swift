@@ -41,8 +41,8 @@ public struct HelperDirectory: Sendable, Equatable, Hashable {
         return HelperFile(directory: self, name: name)
     }
 
-    /// The parent, for the `mkdir -p` the deployment does one level at a time. Nil at the
-    /// filesystem root.
+    /// The parent, for the `mkdir -p` the deployment does one level at a time
+    /// (`helperMkdir`). Nil at the filesystem root.
     public var parent: HelperDirectory? {
         var components = path.split(separator: "/").map(String.init)
         guard components.count > 1 else { return nil }
@@ -78,11 +78,20 @@ extension RealSFTPTransport {
         try await client.lstat(directory.serverPath)
     }
 
-    /// The directory is created with mode 0700. SFTP has no `-p`, so a missing parent is
-    /// created first; an existing directory answers `FAILURE` and is not an error here.
+    /// The directory is created with mode 0700. SFTP has no `-p`, so every missing parent
+    /// is created first, outermost first, also 0700; an existing directory answers
+    /// `FAILURE` and is not an error here. The server probe leaves no directory behind
+    /// (`ServerProbe`), so on a server the helper has never run on this makes
+    /// `~/.cache/sshdrive`, and `~/.cache` when the account has none.
     public func helperMkdir(_ directory: HelperDirectory, mode: UInt32 = 0o700) async throws {
-        if let parent = directory.parent, (try? await helperLstat(parent)) == nil {
-            try? await client.mkdir(parent.serverPath, mode: 0o700)
+        var missing: [HelperDirectory] = []
+        var parent = directory.parent
+        while let candidate = parent, (try? await helperLstat(candidate)) == nil {
+            missing.append(candidate)
+            parent = candidate.parent
+        }
+        for ancestor in missing.reversed() {
+            try? await client.mkdir(ancestor.serverPath, mode: 0o700)
         }
         try? await client.mkdir(directory.serverPath, mode: mode)
         // Whether it existed already or was just made, it has to be there now.

@@ -482,6 +482,8 @@ in brackets is a page of `docs/design/`.
 
 186. **A helper removal is owed to one server.** `helperRemovalOwed` is made over the location's next connection, and after a `set` that moves the location that connection reaches another server, which is owed nothing, while the old one keeps its copy with nothing to say so. The move clears the debt in the same save: over a connection to the old server that is still up the removal is made there first, and without one the old server keeps the helper and `set -v` says on which account and in which directory, as `remove` does for a location that is not connected (`cli.md`, `change-detection.md`).
 
+187. **The server probe leaves nothing on the server.** It tests the helper's directory by running a program written there only for a location that runs the helper (`HelperCleanup.runsHelper`, passed as the script's `check` argument), and removes the program, the directory and every parent it made for the test. Any other location's probe names the directory and writes nothing. The deployment makes the directory, missing parents included (`helperMkdir`), so `~/.cache/sshdrive` exists only on an account the helper has been deployed to, and a removal reads the directory a probe named (`knownHelperDirectory`), not only one it tested (`change-detection.md`, `cli.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

@@ -831,6 +831,14 @@ public final class FakeRemoteHost: @unchecked Sendable {
     func noteUnrecognised(_ body: String) { lock.withLock { _unrecognised.append(body) } }
     func noteSweep() { lock.withLock { _sweeps += 1 } }
 
+    private var _probeChecks: [Bool] = []
+    func noteProbe(checksHelperDirectory: Bool) {
+        lock.withLock { _probeChecks.append(checksHelperDirectory) }
+    }
+    /// For every server probe run here, oldest first, whether it was asked to test the
+    /// helper's directory, which writes on the server for as long as the test takes.
+    public var probeChecks: [Bool] { lock.withLock { _probeChecks } }
+
     private var _sweepsStarted = 0
     func noteSweepStarted() { lock.withLock { _sweepsStarted += 1 } }
     /// Every sweep script an exec channel was opened for, finished or stalled.

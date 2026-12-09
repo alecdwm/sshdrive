@@ -291,7 +291,9 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
             // the budget itself was inconclusive.
             var probe = ServerProbe.Result()
             if granted.allowsExecChannel {
-                probe = await ServerProbe.run(locationID: location.id, master: master, clock: clock)
+                probe = await ServerProbe.run(
+                    locationID: location.id, master: master,
+                    checksHelperDirectory: HelperCleanup.runsHelper(location), clock: clock)
                 if probe.sessionRefused {
                     capabilityCache.markChannelBudgetSuspect(locationID: location.id)
                 }
