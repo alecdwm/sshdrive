@@ -187,7 +187,7 @@ public enum KeychainCleanup {
                 return .unknown("the ProxyJump chain of \(name) does not end")
             }
             for (index, hop) in chain.enumerated() {
-                let spec = Self.spec(hop)
+                let spec = hop.spec
                 guard case .success(let hopResolved) = lookUp(hop) else {
                     return .unknown("ssh -G failed for the hop \(spec) of \(name)")
                 }
@@ -209,20 +209,13 @@ public enum KeychainCleanup {
         /// `ssh -G` of a hop as its command line names it: the chain entry's user and port
         /// and nothing of the destination's (`ProxyChainBuilder.hopArguments`).
         private func lookUp(_ hop: JumpHop) -> Result<SSHConfigResolution, any Error> {
-            let spec = Self.spec(hop)
+            let spec = hop.spec
             if let known = hops[spec] { return known }
             let result = Result {
                 try resolve(SSHTarget(host: hop.host, user: hop.user, port: hop.port))
             }
             hops[spec] = result
             return result
-        }
-
-        static func spec(_ hop: JumpHop) -> String {
-            var text = hop.host
-            if let user = hop.user { text = "\(user)@\(text)" }
-            if let port = hop.port { text += ":\(port)" }
-            return text
         }
     }
 }

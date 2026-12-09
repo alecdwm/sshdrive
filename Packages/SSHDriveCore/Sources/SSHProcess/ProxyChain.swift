@@ -1,7 +1,7 @@
 import Foundation
 
-/// One entry of a `ProxyJump` chain: `[user@]host[:port]`, or a bare `~/.ssh/config`
-/// alias, which is the usual case.
+/// One entry of a `ProxyJump` chain: `[user@]host[:port]`, `ssh://[user@]host[:port]`, or a
+/// bare `~/.ssh/config` alias, which is the usual case.
 ///
 /// User and port stay separate from the host because `ssh` does not parse the
 /// `user@host:port` form itself — `ssh -G alec@10.0.0.1:2222` resolves the host to the
@@ -20,12 +20,35 @@ public struct JumpHop: Sendable, Equatable {
         self.port = port
     }
 
+    /// The hop as `show` prints it and `--jump` takes it: `[user@]host[:port]`, with a host
+    /// that holds a `:` in brackets so that it parses back to the same hop.
+    public var spec: String {
+        var text = host.contains(":") ? "[\(host)]" : host
+        if let user { text = "\(user)@\(text)" }
+        if let port { text += ":\(port)" }
+        return text
+    }
+
     /// Parses one comma-separated element of a resolved `proxyjump` value, or of the
     /// `--jump` sugar the CLI accepts. IPv6 literals are written `[::1]:22` as `ssh`
-    /// writes them.
+    /// writes them. `ssh -G` prints the last hop of a chain as `[user@]host[:port]` and
+    /// every hop before it as it was written (SQ-090), so an `ssh://` hop reaches this
+    /// from any position but the last, and from a `--jump`.
+    ///
+    /// The host runs to the first `:`, or past the `]` of a bracketed one, and the port
+    /// after it is a number from 1 to 65535, or none when it is empty (`bastion:`), as
+    /// `ssh` reads them. `ssh` also takes a service name for the port, which it looks up in
+    /// the services database; that hop is refused here, in either form, rather than read
+    /// as a host whose name holds a `:`.
     public static func parse(_ specification: String) throws -> JumpHop {
         var rest = specification.trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty, rest != "none" else { throw SSHProcessError.malformedJumpHost(specification) }
+        if rest.hasPrefix(uriScheme) {
+            guard let hop = parseURI(rest.dropFirst(uriScheme.count)) else {
+                throw SSHProcessError.malformedJumpHost(specification)
+            }
+            return hop
+        }
         var user: String?
         if let at = rest.lastIndex(of: "@") {
             user = String(rest[rest.startIndex ..< at])
@@ -40,25 +63,155 @@ public struct JumpHop: Sendable, Equatable {
             let host = String(rest[rest.index(after: rest.startIndex) ..< close])
             let after = rest[rest.index(after: close)...]
             if after.hasPrefix(":") {
-                guard let value = Int(after.dropFirst()), value > 0, value < 65536 else {
-                    throw SSHProcessError.malformedJumpHost(specification)
-                }
-                port = value
+                port = try portNumber(after.dropFirst(), of: specification)
             } else if !after.isEmpty {
                 throw SSHProcessError.malformedJumpHost(specification)
             }
             guard !host.isEmpty else { throw SSHProcessError.malformedJumpHost(specification) }
             return JumpHop(host: host, user: user, port: port)
         }
-        if let colon = rest.lastIndex(of: ":") {
-            let tail = String(rest[rest.index(after: colon)...])
-            if let value = Int(tail), value > 0, value < 65536 {
-                port = value
-                rest = String(rest[rest.startIndex ..< colon])
-            }
+        if let colon = rest.firstIndex(of: ":") {
+            port = try portNumber(rest[rest.index(after: colon)...], of: specification)
+            rest = String(rest[rest.startIndex ..< colon])
         }
         guard !rest.isEmpty else { throw SSHProcessError.malformedJumpHost(specification) }
         return JumpHop(host: rest, user: user, port: port)
+    }
+
+    /// The port of a plain hop: none when empty, otherwise a number from 1 to 65535.
+    private static func portNumber(_ text: Substring, of specification: String) throws -> Int? {
+        guard !text.isEmpty else { return nil }
+        guard let value = Int(text), value > 0, value < 65536 else {
+            throw SSHProcessError.malformedJumpHost(specification)
+        }
+        return value
+    }
+
+    /// The scheme OpenSSH reads a hop as a URI by. The match is case-sensitive: `ssh` reads
+    /// `SSH://alec@bastion` as a plain hop whose user is `SSH://alec`.
+    static let uriScheme = "ssh://"
+
+    /// `[user[;parameters]@]host[:port][/]`, the part of an `ssh://` hop after the scheme,
+    /// read as OpenSSH's `parse_ssh_uri` reads it (SQ-090):
+    ///
+    /// - the user runs to the first `@`, loses anything from a `;` on, may not be empty,
+    ///   and is percent-decoded, with `+` read as a space;
+    /// - the host runs to the first `:` or `/`, or past the `]` of a bracketed one, and
+    ///   loses its brackets; it must be a hostname or an IPv4 address (`hostname(_:)`),
+    ///   and a trailing dot is dropped, so an IPv6 address is refused in this form, as
+    ///   `ssh` refuses it;
+    /// - the port is a number from 1 to 65535, and an empty one is none;
+    /// - a path is refused, and an empty one, `ssh://bastion/`, is no path.
+    ///
+    /// Nil where `ssh` refuses the hop, and for two hops it reads: a port given as a
+    /// service name, and a user that decodes to bytes that are not UTF-8.
+    static func parseURI(_ uri: Substring) -> JumpHop? {
+        var rest = uri
+        var user: String?
+        if let at = rest.firstIndex(of: "@") {
+            var info = rest[rest.startIndex ..< at]
+            if let semicolon = info.firstIndex(of: ";") {
+                info = info[info.startIndex ..< semicolon]
+            }
+            guard !info.isEmpty, let decoded = percentDecoded(info) else { return nil }
+            user = decoded
+            rest = rest[rest.index(after: at)...]
+        }
+
+        var host: Substring
+        var delimiter: Character?
+        if rest.hasPrefix("[") {
+            guard let close = rest.firstIndex(of: "]") else { return nil }
+            host = rest[rest.index(after: rest.startIndex) ..< close]
+            rest = rest[rest.index(after: close)...]
+            if let next = rest.first {
+                guard next == ":" || next == "/" else { return nil }
+                delimiter = next
+                rest = rest.dropFirst()
+            }
+        } else if let cut = rest.firstIndex(where: { $0 == ":" || $0 == "/" }) {
+            host = rest[rest.startIndex ..< cut]
+            delimiter = rest[cut]
+            rest = rest[rest.index(after: cut)...]
+        } else {
+            host = rest
+            rest = rest[rest.endIndex...]
+        }
+        guard let name = hostname(host) else { return nil }
+
+        var port: Int?
+        if delimiter == ":", !rest.isEmpty {
+            let digits: Substring
+            if let slash = rest.firstIndex(of: "/") {
+                digits = rest[rest.startIndex ..< slash]
+                rest = rest[rest.index(after: slash)...]
+            } else {
+                digits = rest
+                rest = rest[rest.endIndex...]
+            }
+            guard let value = Int(digits), value > 0, value < 65536 else { return nil }
+            port = value
+        }
+        guard rest.isEmpty else { return nil }
+        return JumpHop(host: name, user: user, port: port)
+    }
+
+    /// `%XX` and `+` decoded as OpenSSH's `urldecode` decodes them; nil for a `%` that two
+    /// hex digits do not follow, for `%00`, and for bytes that are not UTF-8.
+    static func percentDecoded(_ text: Substring) -> String? {
+        var bytes: [UInt8] = []
+        var input = Array(text.utf8)[...]
+        while let byte = input.popFirst() {
+            switch byte {
+            case UInt8(ascii: "+"):
+                bytes.append(UInt8(ascii: " "))
+            case UInt8(ascii: "%"):
+                guard input.count >= 2,
+                    let high = hexValue(input[input.startIndex]),
+                    let low = hexValue(input[input.startIndex + 1])
+                else { return nil }
+                let decoded = (high << 4) | low
+                guard decoded != 0 else { return nil }
+                bytes.append(decoded)
+                input = input.dropFirst(2)
+            default:
+                bytes.append(byte)
+            }
+        }
+        return String(bytes: bytes, encoding: .utf8)
+    }
+
+    private static func hexValue(_ byte: UInt8) -> UInt8? {
+        switch byte {
+        case UInt8(ascii: "0") ... UInt8(ascii: "9"): return byte - UInt8(ascii: "0")
+        case UInt8(ascii: "a") ... UInt8(ascii: "f"): return byte - UInt8(ascii: "a") + 10
+        case UInt8(ascii: "A") ... UInt8(ascii: "F"): return byte - UInt8(ascii: "A") + 10
+        default: return nil
+        }
+    }
+
+    /// A URI hop's host as Apple's `ssh` checks it (`valid_domain`), case kept: ASCII
+    /// letters, digits, `_`, `-` and `.`, with no `-` or `.` first and no two dots
+    /// together, and a trailing dot dropped. Nil for anything else.
+    static func hostname(_ host: Substring) -> String? {
+        func isNameCharacter(_ byte: UInt8) -> Bool {
+            (UInt8(ascii: "a") ... UInt8(ascii: "z")).contains(byte | 0x20)
+                || (UInt8(ascii: "0") ... UInt8(ascii: "9")).contains(byte)
+                || byte == UInt8(ascii: "_")
+        }
+        let bytes = Array(host.utf8)
+        guard let first = bytes.first, isNameCharacter(first) else { return nil }
+        var previous: UInt8 = 0
+        for byte in bytes {
+            let allowed = isNameCharacter(byte) || byte == UInt8(ascii: "-")
+                || byte == UInt8(ascii: ".")
+            guard allowed, !(byte == UInt8(ascii: ".") && previous == UInt8(ascii: "."))
+            else { return nil }
+            previous = byte
+        }
+        var name = String(host)
+        if name.hasSuffix(".") { name.removeLast() }
+        return name
     }
 
     /// Splits a resolved `proxyjump` value: `spike-bastion-a,spike-bastion-b`.

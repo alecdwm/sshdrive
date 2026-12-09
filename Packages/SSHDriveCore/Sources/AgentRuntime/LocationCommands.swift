@@ -417,12 +417,7 @@ public enum LocationCommands {
                     overrideKeywords: SSHConfigDisplay.overrideKeywords(for: target))
                 report["resolution"] = display.lines.map(\.text)
                 report["overridden"] = display.overridden.map(\.text)
-                report["jumpChain"] = display.jumpChain.map { hop -> String in
-                    var text = hop.host
-                    if let user = hop.user { text = "\(user)@\(text)" }
-                    if let port = hop.port { text += ":\(port)" }
-                    return text
-                }
+                report["jumpChain"] = display.jumpChain.map(\.spec)
                 if let hand = display.handWrittenProxyCommand {
                     report["proxyCommandWarning"] =
                         "the resolved ProxyCommand runs ssh itself (\(hand)); that inner ssh "
