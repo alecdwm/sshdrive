@@ -748,9 +748,9 @@ instead is retried on its own, after 6, 9 and then about 20 s, and needs nothing
 ### What the system never retries
 
 An operation that fails `.cannotSynchronize` is held, `next:'never'` in `fileproviderctl dump`,
-until the extension or macOS is updated or the provider calls
-`signalErrorResolved(.cannotSynchronize)`, which retries every such operation in the domain once,
-at once (`MQ-087`). Nothing else retries it: not `signalErrorResolved(.serverUnreachable)`, not a
+until macOS is updated, the app is installed again, the same build included, or the provider calls
+`signalErrorResolved(.cannotSynchronize)`, which retries every such operation in the domain once, at
+once (`MQ-087`). Nothing else retries it: not `signalErrorResolved(.serverUnreachable)`, not a
 working-set signal, not a new extension process. The extension answers `.cannotSynchronize` for
 everything the agent cannot do, so this is a save into a directory the account cannot write to, a
 pinned directory's eager listing of a subdirectory it cannot read, a full disk.

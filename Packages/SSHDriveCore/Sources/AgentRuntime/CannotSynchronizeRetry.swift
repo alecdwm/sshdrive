@@ -6,12 +6,12 @@ import ProviderCore
 ///
 /// The system never retries an operation that failed `.cannotSynchronize` on its own: an
 /// upload the server refused, or a pinned directory's eager listing of a subdirectory the
-/// account could not read, stays failed until the extension or macOS is updated or the
-/// provider calls `signalErrorResolved(.cannotSynchronize)`, which retries every such
-/// operation in the domain once, at once (`MQ-087`). The agent cannot see why an operation
-/// failed or whether the cause has gone: it sees what the pending set lists and what
-/// changed on the server. So while the set lists an item that may be waiting on such a
-/// failure, the signal goes out
+/// account could not read, stays failed until macOS is updated, the app is installed again,
+/// the same build included, or the provider calls `signalErrorResolved(.cannotSynchronize)`,
+/// which retries every such operation in the domain once, at once (`MQ-087`). The agent
+/// cannot see why an operation failed or whether the cause has gone: it sees what the
+/// pending set lists and what changed on the server. So while the set lists an item that
+/// may be waiting on such a failure, the signal goes out
 ///
 /// - after a reconnect, which includes the first connection of an agent that has just
 ///   started;
