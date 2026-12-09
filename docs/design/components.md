@@ -120,6 +120,8 @@ domains/<location-id>/
                              extension.md)
     index.sqlite.bak         the agent's periodic backup of the index, restored into the live
                              database when the index is corrupt (item-index.md)
+    index.sqlite.reconciling while a restore or a rebuild is under way: the reconcile walk it
+                             owes, until the index's own flag holds that (item-index.md)
     pins.json                write-only copy of the pin markers, read only to restore them
                              after a rebuild (pinning.md, item-index.md)
     reader-state.json        the extension's last word on its read-only reader; the one file

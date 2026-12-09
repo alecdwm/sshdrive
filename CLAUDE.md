@@ -434,6 +434,8 @@ in brackets is a page of `docs/design/`.
 
 162. **A helper stream is sent the root set again when it is installed.** It starts with the set as it is then, `ready` comes seconds later, and a cycle sends a new set only to a stream that is running. The walk of a rebuild puts the viewed set back exactly while the reconnect's stream is starting, so without the second send the folders it restores are unwatched by the helper until the next cycle, ten minutes away on an idle location (R42) (`change-detection.md`).
 
+163. **The walk a recovery owes is written down before the recovery touches the database.** `index.sqlite.reconciling` holds the replaced anchor sequence. It goes in before a restore or a truncate and comes out once `meta.reconciling` is set. A start that finds it resumes: the sequence goes past the marker's number, the anchors expire, the flag is set, and only then is the reader reopened. Without it, a start that emptied the file and died, or could not reopen it, leaves an index that opens and passes its check with no flag. The next start then answers every row the replica holds `.noSuchItem` (R40) (`item-index.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

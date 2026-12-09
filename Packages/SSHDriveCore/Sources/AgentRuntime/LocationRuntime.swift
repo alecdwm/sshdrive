@@ -249,7 +249,8 @@ public actor LocationRuntime {
         // inode after the extension's reader has been asked to close. Either way the flag
         // is left set and the replica walk below is owed. The flag also outlives a crash:
         // an agent that starts and finds it set redoes the walk, since the extension is
-        // stalled on that flag and nothing else will clear it.
+        // stalled on that flag and nothing else will clear it. Until the flag is set, the
+        // debt is a marker file beside the index, which a crash leaves behind as well.
         let wasReconciling = index.isReconciling
         let indexPath = indexURL.path
         let environment = self.environment
@@ -276,9 +277,10 @@ public actor LocationRuntime {
             })
         startRecovery = recovery.report
         walkRecovery = nil
-        // No writer back means the file could not be emptied and opened again, and the
-        // one this runtime held was closed before the truncate. The location does not
-        // start: the next request or command naming it starts it again from the top.
+        // No writer back means the index must not be served: the file could not be
+        // emptied and opened again, or the walk could not be recorded as owed. The writer
+        // this runtime held is closed by then. The location does not start: the next
+        // request or command naming it starts it again from the top.
         guard let recovered = recovery.writer else {
             let detail = recovery.report.errors.last ?? "the index could not be recovered"
             throw SSHDriveAgentError.serverUnreachable.asNSError(
