@@ -1735,10 +1735,13 @@ public actor LocationRuntime {
 
     /// The agent treats handing out a fresh working-set anchor exactly as it treats a
     /// reconnect: one full sweep of the root set at once, every difference becoming an
-    /// anchor after the fresh one. Every root is read as the directory it is and a root
-    /// the server no longer has through its nearest surviving ancestor, the same way a
-    /// tier 0 cycle reads them (`listingDirectory`, `reconcileNearest`), and in the same
-    /// order: parents before their children.
+    /// anchor after the fresh one. It lists what a full tier 0 cycle lists
+    /// (`tier0Paths`): every root with the rotation suspended, and every known directory
+    /// under a pin root, which the root set leaves to the pin root's recursive watch.
+    /// Every path is read as the directory it is and one the server no longer has through
+    /// its nearest surviving ancestor, the same way a tier 0 cycle reads them
+    /// (`listingDirectory`, `reconcileNearest`), and in the same order: parents before
+    /// their children.
     ///
     /// A listing that fails `.serverUnreachable` ends the walk. A lost connection, no
     /// connection and a missed request deadline all map to it (`mapped`), and every
@@ -1755,8 +1758,8 @@ public actor LocationRuntime {
         }
         var changes = 0
         var directories: Set<Data> = [Data()]
-        for root in try currentRootSet().tier0Cycle(fullSweep: true) {
-            if let directory = listingDirectory(for: root) { directories.insert(directory) }
+        for path in try tier0Paths(fullSweep: true) {
+            if let directory = listingDirectory(for: path) { directories.insert(directory) }
         }
         let ordered = directories.sorted {
             $0.count == $1.count ? $0.lexicographicallyPrecedes($1) : $0.count < $1.count

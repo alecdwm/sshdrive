@@ -367,6 +367,8 @@ in brackets is a page of `docs/design/`.
 
 129. **`remove` takes the helper off a server by the account `ssh -G` resolves, never by what was typed.** An alias and the hostname it stands for share one `~/.cache/sshdrive`; two locations typed alike whose `-o User=` differs do not. A resolution that fails keeps the helper. The helper check and the keychain step share one `ssh -G` per command line per `remove` (`KeychainCleanup.CommandResolver`) (`HelperCleanup`, Q21) (`cli.md`).
 
+130. **The catch-up sweep lists what a full tier 0 cycle lists, and the root set is not all of that.** A pinned directory is one recursive root, and tier 0 adds every directory the index knows under it to each cycle (`pinnedSubtreeDirectories`, excluded subtrees skipped). A catch-up that lists `RootSet.tier0Cycle` alone reads the pin root and stops, and a change deeper in the pinned tree waits for the full sweep the fresh anchor asked for, the wait the catch-up exists to save. Both read `tier0Paths(fullSweep:)` (H20) (`change-detection.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

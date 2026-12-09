@@ -332,29 +332,38 @@ extension LocationRuntime {
 
     // MARK: Tier 0 - the SFTP poll
 
-    /// One tier 0 cycle: `readdir` every `viewed`, `pinned` and `holdsPin` root and at
-    /// most 64 `materialized`-only roots, round-robin by least recent listing. `fullSweep`
-    /// suspends the rotation for that one cycle, which is what a reconnect and a fresh
-    /// working-set anchor both ask for.
+    /// The paths one tier 0 cycle lists: the root set's own cycle (`RootSet.tier0Cycle`)
+    /// and every known directory under a pin root. A pin root is watched *recursively*,
+    /// and at tier 0 that means a `readdir` of every directory beneath it per cycle -
+    /// every directory in the location, for a pin on the root - which `pin` warns about
+    /// along with the size. The root set holds the pin root itself; the directories under
+    /// it are expanded here, with excluded subtrees skipped (docs/design/pinning.md).
+    /// Tier 1 needs none of this - the pin roots go to `find` as recursive roots.
+    ///
+    /// The catch-up sweep lists what a full cycle lists, so both read the paths here.
+    func tier0Paths(fullSweep: Bool) throws -> [Data] {
+        var paths = try currentRootSet().tier0Cycle(fullSweep: fullSweep)
+        let pinned = try pinnedSubtreeDirectories()
+        if !pinned.isEmpty {
+            var seen = Set(paths)
+            for path in pinned where seen.insert(path).inserted { paths.append(path) }
+        }
+        return paths
+    }
+
+    /// One tier 0 cycle: `readdir` every `viewed`, `pinned` and `holdsPin` root, every
+    /// known directory under a pin root, and at most 64 `materialized`-only roots,
+    /// round-robin by least recent listing (`tier0Paths`). `fullSweep` suspends the
+    /// rotation for that one cycle, which is what a reconnect and a fresh working-set
+    /// anchor both ask for.
     public func runPollCycle(fullSweep: Bool, now: Double? = nil) async
         -> ChangeApplication
     {
         let now = now ?? environment.clock.now()
         var application = ChangeApplication()
-        var paths: [Data]
+        let paths: [Data]
         do {
-            paths = try currentRootSet().tier0Cycle(fullSweep: fullSweep)
-            // A pin root is watched *recursively*, and at tier 0 that means a `readdir`
-            // of every directory beneath it per cycle - every directory in the location,
-            // for a pin on the root - which `pin` warns about along with the size. The
-            // root set holds the pin root itself; the directories under it are expanded
-            // here, with excluded subtrees skipped (docs/design/pinning.md). Tier 1 needs
-            // none of this - the pin roots go to `find` as recursive roots.
-            let pinned = try pinnedSubtreeDirectories()
-            if !pinned.isEmpty {
-                var seen = Set(paths)
-                for path in pinned where seen.insert(path).inserted { paths.append(path) }
-            }
+            paths = try tier0Paths(fullSweep: fullSweep)
         } catch {
             application.errors.append("\(error)")
             return application
