@@ -996,11 +996,14 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
         // The opening sentinel crosses the link like everything else: a half-open
         // connection never delivers it, and the open fails at its readiness deadline the
         // way `SSHMaster.openExecChannel` fails, "shell output unusable" with nothing
-        // received.
+        // received. The deadline is on the clock that counts sleep, as `SSHMaster`'s is
+        // (`TimeSource.deadline(after:)`), so a step of the wall clock neither ends the
+        // wait early nor holds it open.
         let clock = host.clock
-        let deadline = clock.now() + readinessDeadline
-        while isStalled, alive, clock.now() < deadline {
-            await clock.sleep(seconds: min(0.5, max(0.01, deadline - clock.now())))
+        let deadline = clock.continuousTime() + readinessDeadline
+        while isStalled, alive, clock.continuousTime() < deadline {
+            await clock.sleep(
+                continuousSeconds: min(0.5, max(0.01, deadline - clock.continuousTime())))
             if Task.isCancelled { break }
         }
         guard alive else {
