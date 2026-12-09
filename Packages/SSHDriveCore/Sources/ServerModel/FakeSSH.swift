@@ -545,6 +545,7 @@ public final class FakeSSH: @unchecked Sendable {
         control_persist=no
         identity_agent=""
         host_key_alias=""
+        host_name=""
         proxy_jump=""
         identity_files=""
         session_user=""
@@ -582,6 +583,9 @@ public final class FakeSSH: @unchecked Sendable {
                 # which is exactly why the keychain key is built from the `ssh -G`
                 # resolution and never parsed out of the prompt text.
                 HostKeyAlias) host_key_alias="$__v" ;;
+                # SQ-038: readconf keeps the first setting of a keyword, so a `HostName=`
+                # in the location's options takes the alias's place in every resolution.
+                HostName) [ -z "$host_name" ] && host_name="$__v" ;;
                 IdentityAgent) identity_agent="$__v" ;;
                 IdentityFile) identity_files="$identity_files$(printf '\\001')$__v" ;;
                 # SQ-038: ProxyCommand and ProxyJump write the same field, and readconf
@@ -617,9 +621,9 @@ public final class FakeSSH: @unchecked Sendable {
           if [ -f "$STATE/$1/$__n" ]; then cat "$STATE/$1/$__n"; else printf '%s' "$3"; fi
         }
 
-        # `ssh -G`'s `hostname`: the alias the user typed resolves to it, and a keychain
-        # password is keyed on **this**, never on the alias.
-        resolved_host=$(table alias "$host" "$host")
+        # `ssh -G`'s `hostname`: a `HostName=` option, or what the alias the user typed
+        # resolves to. A keychain password is keyed on **this**, never on the alias.
+        resolved_host=${host_name:-$(table alias "$host" "$host")}
         # SQ-063: the password is the asking host's own, so two hops of one chain really
         # can carry different ones.
         host_password=$(table pw "$resolved_host" "$PASSWORD")

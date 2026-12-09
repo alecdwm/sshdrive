@@ -599,7 +599,7 @@ public enum LocationCommands {
 
         // `set <name> option add|remove <SSHOPTION>` is its own shape.
         if keyText == "option" {
-            return try await setOption(location: location, arguments: arguments)
+            return try await setOption(location: location, arguments: arguments, relay: relay)
         }
 
         let key = try LocationSettingKey.named(keyText)
@@ -658,11 +658,7 @@ public enum LocationCommands {
             warnings.append(notes.last!)
         }
 
-        // The items the location named under its old settings that the new collect
-        // connection did not use, settled once the change has gone through, and the ones
-        // it stored that the old settings did not name, settled if the change is not saved.
-        var released: Set<String> = []
-        var collected: Set<String> = []
+        var check = Recheck()
         if key.requiresCollectConnection {
             // host, user, port and identity change what the stored secrets are keyed on
             // or which key is offered, so they re-run the collect connection `add` makes,
@@ -670,42 +666,10 @@ public enum LocationCommands {
             notes.append("\(key.rawValue) changes what the stored secrets are keyed on; "
                 + "checking the connection before saving.")
             CommandRelay(relay, arguments: arguments).narrate(notes.last!)
-            let outcome = try await recollect(for: updated, relay: relay)
-            guard outcome.authenticated else {
-                throw SSHDriveAgentError.notAuthenticated.asNSError(
-                    outcome.failure?.message(identityHint: nil)
-                        ?? "Could not authenticate with the new setting; nothing was changed.")
-            }
-            updated.agentDependent = outcome.agentDependent
-            // Saved naming what both connections used, so a `set` that fails after the
-            // save leaves every item named until the change has gone through.
-            updated.secrets = Array(Set(updated.secrets + outcome.storedKeys)).sorted()
-            released = Set(location.secrets).subtracting(outcome.storedKeys)
-            collected = Set(outcome.storedKeys).subtracting(location.secrets)
+            check = try await recheck(&updated, from: location, relay: relay)
         }
-
-        // Saved before anything is torn down, because the teardown cannot be undone:
-        // removing the domain drops the replica, every cached file and any pending upload,
-        // and a new remote path deletes the index. A save that fails leaves the location
-        // running and mounted with its old settings and its old `secrets`, and the items
-        // the collect connection stored are settled as a failed `add` settles its own.
         let saved = updated
-        do {
-            try await AgentCommandContext.manager.mutateConfiguration { file in
-                if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
-                    file.locations[index] = saved
-                }
-            }
-        } catch {
-            if !collected.isEmpty {
-                narrate(
-                    await KeychainCleanup.run(
-                        named: collected, command: "set", manager: AgentCommandContext.manager),
-                    to: CommandRelay(relay, arguments: arguments))
-            }
-            throw SSHDriveAgentError.notImplemented.asNSError(
-                "Could not save config.json: \(error.localizedDescription) Nothing was changed.")
-        }
+        try await save(saved, settling: check.collected, arguments: arguments, relay: relay)
 
         // `helper off` stops the stream and removes the binary on the next connection.
         // The connection is still up right now, so it happens here.
@@ -736,22 +700,8 @@ public enum LocationCommands {
         if key == .cacheTTL {
             await AgentCommandContext.manager.applyCacheTTL(locationID: saved.id, ttl: saved.cacheTTL)
         }
-        if wasMounted {
-            let runtime = try await AgentCommandContext.manager.runtime(for: saved)
-            await AgentCommandContext.manager.noteUserAtTerminal(locationID: saved.id)
-            _ = try await runtime.enumerateItems(
-                container: IndexWriter.rootIdentifier, pageToken: nil)
-            try await AgentCommandContext.manager.addDomain(for: saved)
-        }
-        // The change has gone through, so the items the old settings used are settled as
-        // `remove` settles a removed location's, with this location, as it is now, among
-        // those that may still use them (`KeychainCleanup`).
-        var keychain: (removed: [String], kept: [KeychainCleanup.Plan.Kept]) = ([], [])
-        if !released.isEmpty {
-            keychain = await KeychainCleanup.run(
-                named: released, releasing: saved.id, command: "set",
-                manager: AgentCommandContext.manager)
-        }
+        if wasMounted { try await remount(saved) }
+        let keychain = await settle(check.released, of: saved)
         return try ControlCommands.json([
             "name": saved.displayName, "key": key.rawValue, "value": value, "changed": true,
             "notes": notes, "warnings": warnings,
@@ -760,9 +710,18 @@ public enum LocationCommands {
         ])
     }
 
-    private static func setOption(location: Location, arguments: [String: String]) async throws
-        -> Data
-    {
+    /// `set <name> option add|remove <SSHOPTION>` (docs/design/cli.md). The location is
+    /// resolved with its `-o` list as it is and as it will be (`OptionChange`). An edit
+    /// that moves the account, the key or the route is checked with the collect connection
+    /// before it is saved and re-creates the domain, as a `set` of the host, user, port or
+    /// identity does; an edit that moves none of them is saved without connecting. Either
+    /// way the connection restarts with the new list, and a mounted location's runtime is
+    /// back before the command returns: nothing else would start its change detection and
+    /// eviction again until a File Provider call, which an idle mount may not make for
+    /// hours.
+    private static func setOption(
+        location: Location, arguments: [String: String], relay: (any TerminalRelaying)?
+    ) async throws -> Data {
         guard let operation = arguments["value"], let option = arguments["option"] else {
             throw SSHDriveAgentError.notImplemented.asNSError(
                 "sshdrive set <name> option add|remove <SSHOPTION>")
@@ -776,16 +735,141 @@ public enum LocationCommands {
         default:
             throw SSHDriveAgentError.notImplemented.asNSError("option takes add or remove.")
         }
+        guard updated != location else {
+            return try ControlCommands.json([
+                "name": location.displayName, "sshOptions": location.sshOptions,
+                "changed": false,
+            ])
+        }
+
+        var notes: [String] = []
+        var check = Recheck()
+        let change = await optionChange(from: location, to: updated)
+        if let reason = change.reason {
+            notes.append("\(option): \(reason); checking the connection before saving.")
+            CommandRelay(relay, arguments: arguments).narrate(notes.last!)
+            check = try await recheck(&updated, from: location, relay: relay)
+        }
         let saved = updated
-        try await AgentCommandContext.manager.mutateConfiguration { file in
-            if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
-                file.locations[index] = saved
+        try await save(saved, settling: check.collected, arguments: arguments, relay: relay)
+
+        await AgentCommandContext.manager.dropRuntime(locationID: location.id)
+        if change.requiresCollectConnection {
+            _ = try? await AgentCommandContext.manager.removeDomain(for: location)
+        }
+        if location.mounted { try await remount(saved) }
+        let keychain = await settle(check.released, of: saved)
+        return try ControlCommands.json([
+            "name": saved.displayName, "sshOptions": saved.sshOptions, "changed": true,
+            "notes": notes,
+            "secretsRemoved": keychain.removed,
+            "secretsKept": keychain.kept.map { ["item": $0.item, "reason": $0.reason] },
+        ])
+    }
+
+    /// `ssh -G` of the location with its `-o` list as it is and with the edit made,
+    /// compared. A location on the fake backend runs no `ssh`, so nothing it resolves can
+    /// move.
+    private static func optionChange(from location: Location, to updated: Location) async
+        -> OptionChange
+    {
+        guard location.backend == .sftp else { return .unchanged }
+        let environment = await AgentSSHEnvironment.shared.environment()
+        func resolved(_ location: Location, _ which: String) -> SSHConfigResolution? {
+            do {
+                return try SSHConfigResolver.resolve(
+                    target: SSHProcess.target(for: location), environment: environment)
+            } catch {
+                Log.agent.notice(
+                    "set option: ssh -G failed for \(location.displayName, privacy: .public) \(which, privacy: .public) the edit: \(error, privacy: .public)"
+                )
+                return nil
             }
         }
-        await AgentCommandContext.manager.dropRuntime(locationID: saved.id)
-        return try ControlCommands.json([
-            "name": saved.displayName, "sshOptions": saved.sshOptions,
-        ])
+        return OptionChange(
+            before: resolved(location, "before"), after: resolved(updated, "after"))
+    }
+
+    /// What the collect connection of a `set` leaves to settle: the items the location
+    /// named that the connection did not use, settled once the change has gone through,
+    /// and the ones it stored that the location did not name, settled if the change cannot
+    /// be saved.
+    private struct Recheck {
+        var released: Set<String> = []
+        var collected: Set<String> = []
+    }
+
+    /// The collect connection a `set` runs before it saves a new account, key or route
+    /// (docs/design/cli.md). It fails, changing nothing, when the connection does not
+    /// authenticate. Otherwise `updated` records the pass that did and names what both
+    /// connections used, so a `set` that fails after the save leaves every item named
+    /// until the change has gone through.
+    private static func recheck(
+        _ updated: inout Location, from location: Location, relay: (any TerminalRelaying)?
+    ) async throws -> Recheck {
+        let outcome = try await recollect(for: updated, relay: relay)
+        guard outcome.authenticated else {
+            throw SSHDriveAgentError.notAuthenticated.asNSError(
+                outcome.failure?.message(identityHint: nil)
+                    ?? "Could not authenticate with the new setting; nothing was changed.")
+        }
+        updated.agentDependent = outcome.agentDependent
+        updated.secrets = Array(Set(updated.secrets + outcome.storedKeys)).sorted()
+        return Recheck(
+            released: Set(location.secrets).subtracting(outcome.storedKeys),
+            collected: Set(outcome.storedKeys).subtracting(location.secrets))
+    }
+
+    /// Saves a `set`'s change before anything is torn down, because the teardown cannot be
+    /// undone: removing the domain drops the replica, every cached file and any pending
+    /// upload, a new remote path deletes the index, and `helper off` takes the binary off
+    /// the server. A save that fails leaves the location running and mounted with its old
+    /// settings and its old `secrets`, and `collected`, the items the collect connection
+    /// stored that the location did not name, are settled as a failed `add` settles its
+    /// own.
+    private static func save(
+        _ updated: Location, settling collected: Set<String>, arguments: [String: String],
+        relay: (any TerminalRelaying)?
+    ) async throws {
+        do {
+            try await AgentCommandContext.manager.mutateConfiguration { file in
+                if let index = file.locations.firstIndex(where: { $0.id == updated.id }) {
+                    file.locations[index] = updated
+                }
+            }
+        } catch {
+            if !collected.isEmpty {
+                narrate(
+                    await KeychainCleanup.run(
+                        named: collected, command: "set", manager: AgentCommandContext.manager),
+                    to: CommandRelay(relay, arguments: arguments))
+            }
+            throw SSHDriveAgentError.notImplemented.asNSError(
+                "Could not save config.json: \(error.localizedDescription) Nothing was changed.")
+        }
+    }
+
+    /// A mounted location back after a `set` has dropped its runtime: a new runtime, with
+    /// change detection and eviction, its root listed, and its domain added again or, when
+    /// the system still holds it, renamed in place.
+    private static func remount(_ saved: Location) async throws {
+        let runtime = try await AgentCommandContext.manager.runtime(for: saved)
+        await AgentCommandContext.manager.noteUserAtTerminal(locationID: saved.id)
+        _ = try await runtime.enumerateItems(container: IndexWriter.rootIdentifier, pageToken: nil)
+        try await AgentCommandContext.manager.addDomain(for: saved)
+    }
+
+    /// The items the location named under its old settings that its collect connection
+    /// did not use, once the change has gone through: settled as `remove` settles a
+    /// removed location's, with this location, as it is now, among those that may still
+    /// use them (`KeychainCleanup`).
+    private static func settle(_ released: Set<String>, of saved: Location) async
+        -> (removed: [String], kept: [KeychainCleanup.Plan.Kept])
+    {
+        guard !released.isEmpty else { return ([], []) }
+        return await KeychainCleanup.run(
+            named: released, releasing: saved.id, command: "set",
+            manager: AgentCommandContext.manager)
     }
 
     /// The collect connection again, for `set host|user|port|identity` and `auth`. Same

@@ -155,7 +155,18 @@ sshdrive set <name> option add|remove <SSHOPTION>
 ```
 
 Every change restarts the location's connection, which also clears a stopped breaker
-([offline](offline.md)). `option add|remove` edits the extra `-o` list.
+([offline](offline.md)). A mounted location is back before the command returns, with its change
+detection and eviction running.
+
+`option add|remove` edits the extra `-o` list. `ssh -G` resolves the location with the list as it
+is and as it will be, and an edit that changes the account, the key or the route - the resolved
+`user`, `hostname` or `port`, the identity files, the `ProxyJump` chain or the `ProxyCommand` - is
+checked as a `set` of the host, port, user or identity is: the collect connection runs before
+anything is saved, nothing changes if it does not authenticate, the domain is re-created, and the
+keychain items the old settings used are settled as below. An `ssh -G` that fails, with the list
+as it is or as it will be, counts as such a change. An edit that changes none of them, such as
+`ServerAliveInterval=15`, is saved without connecting and asks for nothing. An edit that leaves the
+list as it was changes nothing, and the CLI says so.
 
 | Key | Values | Effect |
 |---|---|---|
@@ -168,10 +179,11 @@ Every change restarts the location's connection, which also clears a stopped bre
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
 
-A `set` of the host, port, user or identity can leave the location's old account or key behind,
-and with it keychain items the location named. Each item it named before the change that the new
-collect connection did not use is decided as [`remove`](#remove) decides a removed location's,
-with the location, under its new settings, asked first among the locations that may still use it:
+A `set` of the host, port, user or identity, or of an option that changes the account, key or
+route, can leave the location's old account or key behind, and with it keychain items the location
+named. Each item it named before the change that the new collect connection did not use is decided
+as [`remove`](#remove) decides a removed location's, with the location, under its new settings,
+asked first among the locations that may still use it:
 
 - An item no location names or can use is deleted.
 - An item another location names stays, and the location stops naming it.
@@ -537,10 +549,10 @@ pieces of evidence exist:
 - **The identification string.** `ssh` prints `remote software version <x>` only at `DEBUG1` and
   above (SQ-036). Masters run at `LogLevel=ERROR` and mux clients never speak to the server
   ([ssh](ssh.md)), so only the collect connection ([secrets](secrets.md)) - a fresh `ssh` made
-  once per `add` or `set host|user|port|identity` - can read it. That connection alone runs at
-  `DEBUG1`; the version is taken from its stderr and the `debug1:`/`debug2:`/`debug3:` lines are
-  stripped before the exit classifier or `add`'s message sees them, so the higher level changes
-  no decision. The string is kept in `capabilities.json` beside the probe.
+  once per `add`, `auth` or `set` that checks the connection - can read it. That connection alone
+  runs at `DEBUG1`; the version is taken from its stderr and the `debug1:`/`debug2:`/`debug3:`
+  lines are stripped before the exit classifier or `add`'s message sees them, so the higher level
+  changes no decision. The string is kept in `capabilities.json` beside the probe.
 - **The SFTP extension fingerprint**, free on every connection. OpenSSH's `sftp-server`
   advertises a long list including `fsync@openssh.com` and `lsetstat@openssh.com` (SQ-025).
   Go's `pkg/sftp`, which is what a Tailscale SSH node answers with, advertises exactly

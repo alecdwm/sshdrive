@@ -786,6 +786,8 @@ is a stub of ours:
 | Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, on that location |
 | Q21 | `remove` keeps the helper while another location resolves to the same account, and removes it with the last one |
 | Q22 | A `set` that cannot save `config.json` leaves the location running as it was and settles what its collect connection stored |
+| Q23 | `set option` with an option the account does not depend on asks for nothing and brings a mounted location's runtime back at once |
+| Q24 | `set option` with an option that moves the account runs the collect connection first: a refusal changes nothing, a success settles the old account's password |
 
 ## What stays a manual check
 

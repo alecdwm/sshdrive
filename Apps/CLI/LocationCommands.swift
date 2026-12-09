@@ -319,7 +319,9 @@ struct SetCommand: ParsableCommand {
             ~/Library/CloudStorage with it, in place: cached files and pending uploads are
             kept. remote-path re-creates the File Provider domain, so the cache is dropped
             and every path in the index is invalidated. host, user, port and identity re-run
-            the connection check before the change is saved.
+            the connection check before the change is saved, and so does an option that
+            changes the user, hostname, port, identity files, ProxyJump or ProxyCommand
+            ssh -G resolves.
             """)
 
     @Argument var name: String
@@ -342,15 +344,23 @@ struct SetCommand: ParsableCommand {
             try AgentClient.send(
                 command: "set", arguments: arguments,
                 timeout: AgentClient.interactiveTimeoutSeconds))
+        let shown = report["name"] as? String ?? name
+        let changed = report["changed"] as? Bool == true
         if let options = report["sshOptions"] as? [String] {
-            global.detail("\(report["name"] as? String ?? name): ssh options are now \(options.joined(separator: " "))")
-            return
-        }
-        if report["changed"] as? Bool == true {
-            global.detail("\(report["name"] as? String ?? name): \(key) is now \(value)")
+            if changed {
+                global.detail("\(shown): ssh options are now \(options.joined(separator: " "))")
+            } else {
+                // Nothing happened, which is the one thing silence would hide.
+                global.warn(
+                    value == "add"
+                        ? "\(shown): ssh options already include \(option ?? "")"
+                        : "\(shown): ssh options do not include \(option ?? "")")
+            }
+        } else if changed {
+            global.detail("\(shown): \(key) is now \(value)")
         } else {
             // Nothing happened, which is the one thing silence would hide.
-            global.warn("\(report["name"] as? String ?? name): \(key) was already \(value)")
+            global.warn("\(shown): \(key) was already \(value)")
         }
         if global.verbose {
             for note in report["notes"] as? [String] ?? [] { print("  \(note)") }
@@ -359,8 +369,8 @@ struct SetCommand: ParsableCommand {
             // consequences a user has to know about even when they asked for the change.
             for warning in report["warnings"] as? [String] ?? [] { global.warn(warning) }
         }
-        // The keychain items the old host, user, port or identity used, as `remove`
-        // reports a removed location's.
+        // The keychain items the old host, user, port, identity or option used, as
+        // `remove` reports a removed location's.
         let secrets = report["secretsRemoved"] as? [String] ?? []
         if !secrets.isEmpty {
             global.detail("Keychain items removed: \(secrets.joined(separator: ", "))")

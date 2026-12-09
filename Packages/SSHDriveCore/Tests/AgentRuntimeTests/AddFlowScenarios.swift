@@ -2194,6 +2194,175 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q23, Q24: `set option`
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// `set docs option add|remove <option>`, with a terminal attached; `verbose` is
+    /// `set -v`.
+    private static func setOption(
+        _ bed: Bed, _ operation: String, _ option: String, _ terminal: ScriptedTerminal,
+        verbose: Bool = false
+    ) async throws -> [String: Any] {
+        var arguments = ["name": "docs", "key": "option", "value": operation, "option": option]
+        if verbose { arguments["verbose"] = "true" }
+        return try await bed.harness.control("set", arguments, relay: terminal)
+    }
+
+    /// **Q23** - a `set option` that moves nothing the account depends on brings the
+    /// location's runtime back with the new list, and asks for nothing.
+    ///
+    /// `docs` is mounted and idle. A folder is enumerated once ever (gotcha 29), so an
+    /// idle mount makes no File Provider call, and nothing here makes one. `ssh -G`
+    /// resolves the same account, keys and route with `ServerAliveInterval=15` as without
+    /// it, so `set docs option add ServerAliveInterval=15` saves the option without
+    /// connecting first: no prompt, no collect connection, and the domain is left alone.
+    /// The runtime it drops is back before the command returns, built from the saved
+    /// location, with change detection and eviction, and it is still there an hour later.
+    /// Nothing else would have started it again: the agent's own timers belong to the
+    /// runtime the `set` dropped, and only a File Provider call, `mount`, `status --probe`
+    /// or an agent restart builds a new one. The same `set` again changes nothing and says
+    /// so.
+    @Test func q23ASetOptionBringsTheRuntimeBack() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let manager = bed.harness.manager
+        let before = try #require(await manager.startedRuntime(locationID: docs.id))
+        bed.harness.replica.resetCalls()
+        let masters = bed.masterInvocations.count
+        let asked = bed.stub.askpassPrompts.count
+        let attempts = bed.harness.launcher.attempts
+
+        let terminal = ScriptedTerminal()
+        let reply = try await Self.setOption(bed, "add", "ServerAliveInterval=15", terminal)
+        let options = ["-o", "ServerAliveInterval=15"]
+        #expect(reply["changed"] as? Bool == true)
+        #expect(reply["sshOptions"] as? [String] == options)
+        #expect(try await bed.locations.map(\.sshOptions) == [options])
+        #expect(terminal.prompts.isEmpty, "Q23: nothing the account depends on moved")
+        #expect(bed.stub.askpassPrompts.count == asked)
+        #expect(bed.masterInvocations.count == masters, "Q23: no collect connection")
+        #expect(
+            !bed.harness.replica.calls.contains {
+                if case .removeDomain = $0 { return true } else { return false }
+            },
+            "Q23: the domain was left alone")
+        #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
+
+        let after = try #require(
+            await manager.startedRuntime(locationID: docs.id), "Q23: the runtime is back")
+        #expect(after !== before, "a new one")
+        #expect(await after.location.sshOptions == options, "built from the saved location")
+        #expect(bed.harness.launcher.attempts > attempts, "Q23: the connection restarted")
+        #expect(await manager.detector(locationID: docs.id) != nil)
+        #expect(await manager.evictor(locationID: docs.id) != nil)
+
+        await bed.harness.clock.advanceAndSettle(60 * 60)
+        #expect(
+            await manager.startedRuntime(locationID: docs.id) === after,
+            "Q23: still running an hour later, with no File Provider call")
+        #expect(await manager.detector(locationID: docs.id) != nil)
+
+        let again = try await Self.setOption(
+            bed, "add", "ServerAliveInterval=15", ScriptedTerminal())
+        #expect(again["changed"] as? Bool == false, "Q23: the option was there already")
+        #expect(await manager.startedRuntime(locationID: docs.id) === after)
+    }
+
+    /// **Q24** - a `set option` that moves the account is checked with the collect
+    /// connection before it is saved, as `set host` is, and settles the old account's
+    /// password.
+    ///
+    /// `docs` is mounted on `nas` and names `nas`'s password. With `HostName=lab`,
+    /// `ssh -G` of `docs` resolves `lab`, so `set docs option add HostName=lab` runs the
+    /// collect connection, prompts relayed. A wrong password for `lab` authenticates
+    /// nothing, and nothing changes: the options, the domain, the runtime and the
+    /// keychain are as they were. The right one is stored, the option is saved, the
+    /// domain is re-created and the runtime comes back on `lab`, and `nas`'s password,
+    /// which no location names or can use any more, is deleted; the reply says so, which
+    /// is what `set -v` prints. Removing the option moves the account back to `nas` and
+    /// is checked the same way.
+    @Test func q24ASetOptionThatMovesTheAccountChecksItFirst() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        func password(_ host: String) -> String {
+            SecretKey.password(SSHDestination(user: "alec", hostname: host, port: 2201)).account
+        }
+        let nas = password("nas")
+        let lab = password("lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let manager = bed.harness.manager
+        let before = try #require(await manager.startedRuntime(locationID: docs.id))
+        bed.harness.replica.resetCalls()
+        let removedDomain = {
+            bed.harness.replica.calls.contains {
+                if case .removeDomain = $0 { return true } else { return false }
+            }
+        }
+
+        // Twice, because a failed first pass earns the key-agent pass and that one asks
+        // again (Q6).
+        let wrong = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "not-the-password", uses: 2),
+        ])
+        var refusal = ""
+        do {
+            _ = try await Self.setOption(bed, "add", "HostName=lab", wrong, verbose: true)
+            Issue.record("Q24: a wrong password must not change the location")
+        } catch {
+            refusal = error.localizedDescription
+        }
+        #expect(refusal.contains("Permission denied"), "Q24: ssh's own sentence is shown")
+        #expect(
+            wrong.notes.contains {
+                $0.hasPrefix("HostName=lab: ssh -G resolves a different hostname with it")
+            },
+            "Q24: set -v says why it connects")
+        #expect(try await bed.locations == [docs], "Q24: nothing was saved")
+        #expect(try bed.store.accounts() == [nas], "Q24: nothing was stored")
+        #expect(!removedDomain(), "Q24: the domain was left alone")
+        #expect(await manager.startedRuntime(locationID: docs.id) === before)
+
+        let typed = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "lab-password"),
+        ])
+        let moved = try await Self.setOption(bed, "add", "HostName=lab", typed)
+        #expect(typed.prompts.count == 1, "Q24: the collect connection asked for lab's")
+        #expect(moved["changed"] as? Bool == true)
+        #expect(moved["secretsRemoved"] as? [String] == [nas], "Q24: no location can use it")
+        #expect((moved["secretsKept"] as? [[String: String]])?.isEmpty == true)
+        #expect(try bed.store.accounts() == [lab])
+        let saved = try await bed.locations
+        #expect(saved.map(\.sshOptions) == [["-o", "HostName=lab"]])
+        #expect(saved.map(\.secrets) == [[lab]], "Q24: docs names what it uses now")
+        #expect(removedDomain(), "Q24: the domain was re-created")
+        #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
+        let after = try #require(await manager.startedRuntime(locationID: docs.id))
+        #expect(await after.location.sshOptions == ["-o", "HostName=lab"])
+        #expect(await manager.detector(locationID: docs.id) != nil)
+
+        let back = ScriptedTerminal([
+            .init(match: "alec@nas's password: ", answer: "spike-password"),
+        ])
+        let returned = try await Self.setOption(bed, "remove", "HostName", back)
+        #expect(back.prompts.count == 1, "nas's password was deleted, so it is asked for again")
+        #expect(returned["secretsRemoved"] as? [String] == [lab])
+        #expect(try bed.store.accounts() == [nas])
+        #expect(try await bed.locations.map(\.sshOptions) == [[]])
+        #expect(try await bed.locations.map(\.secrets) == [[nas]])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {
