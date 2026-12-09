@@ -19,8 +19,12 @@ extension KeychainCleanup {
     /// has now, and the write that records what it keeps takes the rest out of its
     /// `secrets`. It names all of them until that write: a failure before it leaves no
     /// item that no location names, and a write that fails deletes nothing.
+    ///
+    /// `resolver` is the command's own, so a location the command has resolved already is
+    /// not resolved again.
     static func run(
-        named: Set<String>, releasing: String? = nil, command: String, manager: DomainManager
+        named: Set<String>, releasing: String? = nil, command: String,
+        resolver: CommandResolver = CommandResolver(), manager: DomainManager
     ) async -> (removed: [String], kept: [Plan.Kept]) {
         let store = manager.secrets.store
         let items = Set(named.filter { SecretKey(account: $0) != nil })
@@ -48,17 +52,8 @@ extension KeychainCleanup {
             remaining.insert(released, at: 0)
         }
 
-        // `ssh -G` runs in the environment every master is spawned with, which is taken
-        // only once a location has to be resolved.
-        var resolver: Resolver?
         let plan = await plan(named: candidates, remaining: remaining) { location in
-            if resolver == nil {
-                let environment = await AgentSSHEnvironment.shared.environment()
-                resolver = Resolver { target in
-                    try SSHConfigResolver.resolve(target: target, environment: environment)
-                }
-            }
-            return resolver!.reach(of: location)
+            await resolver.reach(of: location)
         }
 
         if !plan.records.isEmpty || releasing != nil {
@@ -104,5 +99,30 @@ extension KeychainCleanup {
             }
         }
         return (removed, plan.kept)
+    }
+
+    /// `ssh -G` for one command, run in the environment every master is spawned with,
+    /// which is taken only once a location has to be resolved. `remove` hands the same one
+    /// to its helper check and to its keychain step, so each location is resolved once.
+    final class CommandResolver {
+        private var resolver: Resolver?
+
+        func reach(of location: Location) async -> Reach {
+            await shared().reach(of: location)
+        }
+
+        func destination(of location: Location) async -> SSHDestination? {
+            await shared().destination(of: location)
+        }
+
+        private func shared() async -> Resolver {
+            if let resolver { return resolver }
+            let environment = await AgentSSHEnvironment.shared.environment()
+            let made = Resolver { target in
+                try SSHConfigResolver.resolve(target: target, environment: environment)
+            }
+            resolver = made
+            return made
+        }
     }
 }

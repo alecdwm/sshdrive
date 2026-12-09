@@ -229,6 +229,30 @@ final class KeychainCleanupTests: XCTestCase {
             "a ProxyCommand that runs no ssh asks nothing of its own")
     }
 
+    /// One `ssh -G` per command line, whoever asks: `remove` asks about a location for
+    /// its helper and again for the keychain, and two locations with the same settings
+    /// run the same command.
+    func testALocationIsResolvedOnceWhoeverAsks() {
+        let table = Table()
+        table.add("nas", hostname: "NAS.example")
+        let resolver = KeychainCleanup.Resolver(resolve: table.resolve)
+        let account = SSHDestination(user: "alec", hostname: "nas.example", port: 22)
+        XCTAssertEqual(resolver.destination(of: location("nas")), account)
+        XCTAssertTrue(includes(resolver.reach(of: location("nas")), nasPassword))
+        XCTAssertEqual(resolver.destination(of: location("nas-docs", host: "nas")), account)
+        XCTAssertEqual(table.calls, ["nas"])
+    }
+
+    func testADestinationThatCannotBeReadIsNil() {
+        let table = Table()
+        table.entries["bare"] = ["user": ["alec"], "port": ["22"]]
+        let resolver = KeychainCleanup.Resolver(resolve: table.resolve)
+        XCTAssertNil(resolver.destination(of: location("broken", host: "broken")))
+        XCTAssertNil(resolver.destination(of: location("bare", host: "bare")), "no hostname")
+        XCTAssertNil(resolver.destination(of: location("fake", backend: .fake)))
+        XCTAssertEqual(table.calls, ["broken", "bare"], "the fake backend runs no ssh")
+    }
+
     func testAFakeLocationRunsNoSSH() {
         let table = Table()
         let resolver = KeychainCleanup.Resolver(resolve: table.resolve)

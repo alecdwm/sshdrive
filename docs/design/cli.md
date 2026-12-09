@@ -129,12 +129,15 @@ sshdrive remove --all
 - Keeps every item still in question when `ssh -G` fails for a remaining location or one of its
   hops, or when a remaining location reaches its server through a hand-written `ProxyCommand`
   that runs `ssh`, and adds those items to that location's `secrets`, since it might use any of
-  them. `ssh -G` runs at most once for each remaining location and each hop, and stops once every
-  item is decided, so a `remove` whose items the remaining locations name, or that leaves no
-  location, runs none.
+  them. A remaining location is resolved only while an item is undecided, so a `remove` whose
+  items the remaining locations name, or that leaves no location, resolves none for the keychain.
 - On the location's last connection, removes the helper binary and its directory from the
-  server when no other location of this Mac on the same `user@hostname:port` uses them. Another
-  Mac's helper running from there keeps its inode and re-uploads on its next connection.
+  server when no other location of this Mac logs in to the same `user@hostname:port`, as `ssh -G`
+  resolves it: an alias and the hostname it stands for are one server. When `ssh -G` fails for
+  the location or for another one, the helper stays. Another Mac's helper running from there
+  keeps its inode and re-uploads on its next connection.
+- Runs `ssh -G` at most once for each command line and each hop, shared by the keychain decision
+  and the helper check.
 - Refuses while uploads are pending unless `--force`.
 - `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
   kept in a folder the system chooses.

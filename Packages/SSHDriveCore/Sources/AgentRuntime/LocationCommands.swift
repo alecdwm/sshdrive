@@ -506,6 +506,8 @@ public enum LocationCommands {
         var refusal: (any Error)?
         let keepFiles = arguments["keepFiles"] == "true"
         let removalMode: DomainRemovalMode = keepFiles ? .preserveDownloadedUserData : .removeAll
+        // `ssh -G` of each location, shared by the helper check and the keychain step.
+        let resolver = KeychainCleanup.CommandResolver()
         for location in targets {
             do {
                 // Refuses while uploads are pending unless --force.
@@ -517,20 +519,27 @@ public enum LocationCommands {
                         "\(location.displayName) has uploads in flight. Wait, or pass --force.")
                 }
                 // On its last connection the helper binary and its directory come off the
-                // server, when no other location of this Mac on the same user@hostname:port
-                // uses them. The stream has to stop before the file goes, and both need the
-                // connection that is about to be dropped.
+                // server, when no other location of this Mac logs in to the same
+                // user@hostname:port as `ssh -G` resolves it (`HelperCleanup`). The stream
+                // has to stop before the file goes, and both need the connection that is
+                // about to be dropped.
                 // Everything this command is about to remove counts as gone, or `remove --all`
                 // over two locations on one host would leave the binary behind for a sibling
                 // that is being removed in the same breath.
-                let targetIDs = Set(targets.map(\.id))
-                let remainingAfter = file.locations.filter {
-                    !targetIDs.contains($0.id) && HelperCleanup.sharesHelperDirectory($0, with: location)
-                }
-                if remainingAfter.isEmpty,
-                    let detector = await AgentCommandContext.manager.detector(locationID: location.id)
-                {
-                    helperRemoved += await detector.shutDownHelper(removeFromServer: true)
+                if let detector = await AgentCommandContext.manager.detector(locationID: location.id) {
+                    let targetIDs = Set(targets.map(\.id))
+                    let others = file.locations.filter { !targetIDs.contains($0.id) }
+                    switch await HelperCleanup.decide(
+                        location, others: others,
+                        destination: { await resolver.destination(of: $0) })
+                    {
+                    case .remove:
+                        helperRemoved += await detector.shutDownHelper(removeFromServer: true)
+                    case .keep(let why):
+                        Log.agent.notice(
+                            "remove left the helper on the server for \(location.displayName, privacy: .public): \(why, privacy: .public)"
+                        )
+                    }
                 }
                 if let path = try? await AgentCommandContext.manager.removeDomain(
                     for: location, mode: removalMode)
@@ -558,7 +567,8 @@ public enum LocationCommands {
         // can be answered from, decided once against the locations that are left, so a
         // location removed in the same command keeps nothing alive (`KeychainCleanup`).
         let keychain = await KeychainCleanup.run(
-            named: named, command: "remove", manager: AgentCommandContext.manager)
+            named: named, command: "remove", resolver: resolver,
+            manager: AgentCommandContext.manager)
         if let refusal { throw refusal }
         return try ControlCommands.json([
             "removed": removed,
