@@ -586,6 +586,53 @@ extension AgentScenarios {
                 "E12: the location root is the most recently seen")
         }
 
+        /// **E12**, the restore's one transaction: the extension's reader is not shut while
+        /// a backup goes into an index that opened, so the flag has to arrive with the
+        /// backup's rows. At the first statement after the copy, a reader asked for a row
+        /// created since the backup stalls on the flag rather than answer `.noSuchItem`,
+        /// though the backup was written with the flag clear; the backup is left as it was
+        /// and the copy that went in is gone.
+        @Test func e12TheFlagGoesInWithTheBackupsRows() async throws {
+            let directory = try Self.scratchDirectory("e12-flag")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let indexURL = directory.appendingPathComponent("index.sqlite")
+            let backupURL = directory.appendingPathComponent("index.sqlite.bak")
+            let path = indexURL.path
+            do {
+                let writer = try IndexWriter(path: path)
+                _ = try writer.ensureRoot()
+                try writer.upsert(
+                    IndexItem(
+                        identifier: "kept", path: Data("kept.txt".utf8),
+                        parent: IndexWriter.rootIdentifier, type: "file"))
+                try writer.backup(to: backupURL)
+                try writer.upsert(
+                    IndexItem(
+                        identifier: "later", path: Data("later.txt".utf8),
+                        parent: IndexWriter.rootIdentifier, type: "file"))
+                writer.close()
+            }
+            try Self.damage(indexURL)
+            let live = try IndexWriter(path: path)
+            let watch = AnswerAfterTheCopy(path: path, identifier: "later")
+            live.observeStatements { sql, _ in watch.saw(sql) }
+            let result = await IndexReconcile.recoverIfNeeded(
+                locationID: "e12", indexURL: indexURL, backupURL: backupURL, writer: live,
+                wasReconciling: false, closeReader: {}, reopenReader: {},
+                reopen: { try IndexWriter(path: path) })
+            live.observeStatements(nil)
+
+            #expect(result.report.state == "restored", "\(result.report.asJSON)")
+            #expect(
+                watch.answer == "\(IndexError.reconciling)",
+                "E12: the restored rows came in with the flag")
+            #expect(try IndexReader(path: backupURL.path).isReconciling() == false)
+            let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
+            #expect(
+                !left.contains { $0.hasPrefix("index.sqlite.bak.restoring") },
+                "the copy that went in is gone: \(left)")
+        }
+
         /// **E12** - the walk holds the runtime. Every change-detection cycle, eviction
         /// pass, upkeep pass and request goes through the location's runtime and its one
         /// `IndexWriter`, whose connection and statement cache are not safe on two threads
@@ -1262,6 +1309,45 @@ private final class ReaderCalls: @unchecked Sendable {
     func reopen() {
         let flag = (try? IndexReader(path: path).isReconciling()) ?? false
         lock.withLock { list.append(flag ? "reopen after the flag" : "reopen before the flag") }
+    }
+}
+
+/// What a reader of its own answers for `identifier`, as the extension's `item(for:)` asks
+/// it, at the first statement the writer runs after the restore's copy. The recovery's last
+/// statement before the copy is its read of the replaced sequence, and the copy itself runs
+/// no statement of the writer's.
+private final class AnswerAfterTheCopy: @unchecked Sendable {
+    private let lock = NSLock()
+    private let path: String
+    private let identifier: String
+    private var sequenceRead = false
+    private var recorded: String?
+
+    init(path: String, identifier: String) {
+        self.path = path
+        self.identifier = identifier
+    }
+
+    var answer: String? { lock.withLock { recorded } }
+
+    func saw(_ sql: String) {
+        let ask = lock.withLock { () -> Bool in
+            guard recorded == nil else { return false }
+            if !sequenceRead {
+                sequenceRead = sql.contains("sqlite_sequence")
+                return false
+            }
+            return true
+        }
+        guard ask else { return }
+        let answer: String
+        do {
+            _ = try IndexReader(path: path).item(identifier: identifier)
+            answer = "the row"
+        } catch {
+            answer = "\(error)"
+        }
+        lock.withLock { recorded = answer }
     }
 }
 

@@ -436,6 +436,8 @@ in brackets is a page of `docs/design/`.
 
 163. **The walk a recovery owes is written down before the recovery touches the database.** `index.sqlite.reconciling` holds the replaced anchor sequence. It goes in before a restore or a truncate and comes out once `meta.reconciling` is set. A start that finds it resumes: the sequence goes past the marker's number, the anchors expire, the flag is set, and only then is the reader reopened. Without it, a start that emptied the file and died, or could not reopen it, leaves an index that opens and passes its check with no flag. The next start then answers every row the replica holds `.noSuchItem` (R40) (`item-index.md`).
 
+164. **The flag goes in with the backup's rows.** The extension's reader stays open on the restore path, and every backup carries `meta.reconciling = 0`. A flag set after the copy leaves a window in which a row created since the backup reads as `.noSuchItem` (gotcha 11). The restore copies the backup to `index.sqlite.bak.restoring`, sets the flag there, and restores from the copy (E12) (`item-index.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
