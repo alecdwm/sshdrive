@@ -71,18 +71,52 @@ extension LocationRuntime {
     /// backup that follows pin changes (`backupAfterPinChange`).
     public func writePinsSidecar() {
         backupAfterPinChange()
-        guard let url = try? environment.container.pinsURL(locationID: location.id),
-            let rows = try? exportPins()
-        else { return }
-        let payload: [String: Any] = [
-            "location": location.id,
-            "writtenAt": Date().timeIntervalSince1970,
-            "pins": rows,
-        ]
-        guard let data = try? JSONSerialization.data(
-            withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
-        else { return }
-        try? data.write(to: url, options: .atomic)
+        writePinsFile()
+    }
+
+    /// The eviction pass's retry of a `pins.json` write that failed. Nothing while the
+    /// reconcile walk runs: it is what reads the file, and the markers are not back in
+    /// the index until it has. A retry is no marker change and arms no backup.
+    public func retryPinsSidecar() {
+        guard pinsSidecarFailure != nil, !index.isReconciling else { return }
+        writePinsFile()
+    }
+
+    /// A write that fails leaves the copy an index restore would take its markers from
+    /// older than the index, so it is not dropped: it is logged at error level, `status`
+    /// shows it (`pinsSidecarFailure`), and the next marker change or eviction pass writes
+    /// the whole list again. A failure that repeats the one before it is logged at debug
+    /// level, so a pass every five minutes does not fill the log.
+    private func writePinsFile() {
+        do {
+            let url = try environment.container.pinsURL(locationID: location.id)
+            let payload: [String: Any] = [
+                "location": location.id,
+                "writtenAt": Date().timeIntervalSince1970,
+                "pins": try exportPins(),
+            ]
+            let data = try JSONSerialization.data(
+                withJSONObject: payload, options: [.prettyPrinted, .sortedKeys])
+            try data.write(to: url, options: .atomic)
+        } catch {
+            let text = error.localizedDescription
+            if pinsSidecarFailure?.error == text {
+                Log.agent.debug(
+                    "\(self.location.id, privacy: .public): pins.json still cannot be written: \(text, privacy: .public)"
+                )
+            } else {
+                Log.agent.error(
+                    "\(self.location.id, privacy: .public): pins.json cannot be written, so a restored index would take its pin markers from an older copy; the next pin change or eviction pass writes it again: \(text, privacy: .public)"
+                )
+            }
+            pinsSidecarFailure = (text, pinsSidecarFailure?.since ?? environment.clock.now())
+            return
+        }
+        if pinsSidecarFailure != nil {
+            pinsSidecarFailure = nil
+            Log.agent.notice(
+                "\(self.location.id, privacy: .public): pins.json is written again")
+        }
     }
 
     /// A deleted item takes its pin marker with it, whichever path deleted it: the

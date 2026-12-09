@@ -710,6 +710,13 @@ struct Status: ParsableCommand {
                     + "   (a leading ! is an exclusion; sshdrive pins "
                     + "\(row["name"] as? String ?? "") shows the tree)")
             }
+            // The copy of the markers a restored index takes them back from, when the
+            // agent cannot write it (docs/design/pinning.md).
+            if let copy = row["pinsCopy"] as? [String: Any] {
+                print("         note: pins.json cannot be written since "
+                    + CapabilityRendering.clock(copy["since"] as? Double ?? 0)
+                    + " (\(copy["error"] as? String ?? "")); each eviction pass tries again")
+            }
             // "0 held deletions" on the Sync line, and "14 deletions held in Photos,
             // re-check at 14:32" when there are any (docs/design/change-detection.md). The
             // agent groups them and says what releases each group: a re-check, at a time or

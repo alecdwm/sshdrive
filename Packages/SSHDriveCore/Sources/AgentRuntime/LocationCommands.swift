@@ -1388,6 +1388,11 @@ public enum LocationCommands {
         if let identity = facts.identity { row.fields["identityProbe"] = identity }
         row.fields["transfers"] = facts.transfers
         row.fields["lastError"] = facts.lastError ?? "none"
+        // A restore of the index takes its markers back from `pins.json`, so a copy that
+        // cannot be written is the user's to know about (docs/design/pinning.md).
+        if let failure = facts.pinsSidecarFailure {
+            row.fields["pinsCopy"] = ["error": failure.error, "since": failure.since]
+        }
         if let capability = try? await capabilityReport(
             location: location, runtime: runtime, forceProbe: forceProbe, detector: detector,
             facts: forceProbe ? nil : facts)

@@ -450,7 +450,8 @@ written at a time; a second waits for the first and then writes its own. No back
 when it is done. A backup that is put off this way, or that fails, is tried again an hour later.
 
 `pins.json` beside the index is a second, human-readable copy of the pin markers, written on every
-change, a deletion that takes a marker included.
+change, a deletion that takes a marker included. A write that fails is shown by `status` and made
+again by every eviction pass until one succeeds ([pinning](pinning.md#where-markers-live)).
 
 ## Restore
 

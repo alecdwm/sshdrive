@@ -133,6 +133,9 @@ public actor CacheEvictor {
         let clock = environment.clock
         defer { running = false; lastRun = clock.continuousTime() }
         let now = now ?? clock.now()
+        // A `pins.json` write that failed is tried again on every pass until one
+        // succeeds (docs/design/pinning.md).
+        await runtime.retryPinsSidecar()
 
         let started = clock.uptime()
         guard let identifiers = await environment.replica.materializedIdentifiers(

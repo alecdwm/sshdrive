@@ -41,6 +41,9 @@ unsynced local changes.
 4. **`sshdrive evict <location> [path]`** runs the same routine on demand; see
    [`evict` on demand](#evict-on-demand).
 
+Every pass, `cacheTTL` `never` included, also writes `pins.json` again while its last write has
+failed ([pinning](pinning.md#where-markers-live)).
+
 ## TTL values
 
 `15m`, `1h`, `12h`, `1d`, `1w`, `1mo` (30 days), `never`. Default: `1h`.

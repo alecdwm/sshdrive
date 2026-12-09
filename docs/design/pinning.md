@@ -94,6 +94,13 @@ Markers live in the index (`pin_state`), which is the only authority. `pins.json
 healthy. Every pin change, from the CLI or from Finder, is one XPC call to the agent, so there is
 one writer and no second store to keep in sync.
 
+A `pins.json` write that fails is logged at error level, and `status` shows it until a write
+succeeds: the reconcile walk after a restore takes the markers from this file ([item
+index](item-index.md#restore)), so an old copy would bring back old markers. The next marker change
+writes the whole list again, and so does every eviction pass while the failure lasts, whatever the
+cache TTL. The failure is held in memory only: after an agent restart, the next marker change is the
+next write.
+
 `sshdrive pins --export` writes the marker list as JSON and `--import` reads it back, for a
 rebuilt index or a new Mac.
 
