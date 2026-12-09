@@ -434,6 +434,10 @@ public enum ControlCommands {
                     [
                         "path": String(decoding: $0.path, as: UTF8.self),
                         "reasons": $0.reasons.map(\.rawValue).sorted(),
+                        // The two orders the cap and the rotation sort by, and the wall
+                        // clock at the same moments.
+                        "seenOrder": $0.seenOrder,
+                        "listedOrder": $0.listedOrder,
                         "lastSeen": $0.lastSeen,
                         "lastListed": $0.lastListed,
                         // `covered`: a recursive root above it already walks it.
@@ -1146,7 +1150,8 @@ public enum ControlCommands {
             return try json([
                 "roots": roots.map {
                     ["path": String(decoding: $0.path, as: UTF8.self), "reason": $0.reason,
-                     "lastSeen": $0.lastSeen] as [String: Any]
+                     "seenOrder": $0.seenOrder, "listedOrder": $0.listedOrder,
+                     "lastSeen": $0.lastSeen, "lastListed": $0.lastListed] as [String: Any]
                 }
             ])
         default:

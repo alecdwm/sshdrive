@@ -2,21 +2,22 @@ import Foundation
 import XCTest
 @testable import AgentCore
 
-/// The root-set rules (docs/design/root-set.md), rule by rule. Times are arguments, so
-/// the rotation and the cap are exact and nothing sleeps.
+/// The root-set rules (docs/design/root-set.md), rule by rule. The orders are arguments,
+/// so the rotation and the cap are exact and nothing sleeps.
 final class RootSetTests: XCTestCase {
 
     private func path(_ text: String) -> Data { Data(text.utf8) }
 
     private func entry(_ text: String, _ reasons: Set<RootReason>,
-                       lastSeen: Double = 0, lastListed: Double = 0) -> RootSet.Entry {
-        RootSet.Entry(path: path(text), reasons: reasons, lastSeen: lastSeen, lastListed: lastListed)
+                       seenOrder: Int64 = 0, listedOrder: Int64 = 0) -> RootSet.Entry {
+        RootSet.Entry(
+            path: path(text), reasons: reasons, seenOrder: seenOrder, listedOrder: listedOrder)
     }
 
     // MARK: The tier 0 rotation
 
     func testACycleTakesAtMostSixtyFourMaterializedOnlyRoots() {
-        let entries = (0..<200).map { entry("m/\($0)", [.materialized], lastListed: Double($0)) }
+        let entries = (0..<200).map { entry("m/\($0)", [.materialized], listedOrder: Int64($0)) }
         let set = RootSet(entries: entries)
         let cycle = set.tier0Cycle()
         XCTAssertEqual(cycle.count, RootSet.materializedPerCycle)
@@ -26,20 +27,20 @@ final class RootSetTests: XCTestCase {
 
     func testTheRotationPicksTheLeastRecentlyListedAndNotTheOrderOfTheTable() {
         let set = RootSet(entries: [
-            entry("a", [.materialized], lastListed: 300),
-            entry("b", [.materialized], lastListed: 100),
-            entry("c", [.materialized], lastListed: 200),
+            entry("a", [.materialized], listedOrder: 300),
+            entry("b", [.materialized], listedOrder: 100),
+            entry("c", [.materialized], listedOrder: 200),
         ])
         XCTAssertEqual(set.tier0Cycle(perCycle: 2), [path("b"), path("c")])
     }
 
     func testViewedAndPinnedRootsAreAlwaysInTheCycle() {
-        var entries = (0..<100).map { entry("m/\($0)", [.materialized], lastListed: Double($0)) }
+        var entries = (0..<100).map { entry("m/\($0)", [.materialized], listedOrder: Int64($0)) }
         entries.append(entry("Photos", [.pinned]))
-        entries.append(entry("Docs", [.viewed], lastSeen: 5))
+        entries.append(entry("Docs", [.viewed], seenOrder: 5))
         // A directory that holds cached files *and* has been enumerated is not rotated:
         // it is in every cycle for its `viewed` reason and takes no rotation slot.
-        entries.append(entry("Both", [.materialized, .viewed], lastSeen: 5))
+        entries.append(entry("Both", [.materialized, .viewed], seenOrder: 5))
         let set = RootSet(entries: entries)
         let cycle = set.tier0Cycle(perCycle: 4)
         XCTAssertEqual(Array(cycle.prefix(3)), [path("Photos"), path("Docs"), path("Both")])
@@ -49,7 +50,7 @@ final class RootSetTests: XCTestCase {
     }
 
     func testAFullSweepSuspendsTheRotationForThatOneCycle() {
-        let entries = (0..<200).map { entry("m/\($0)", [.materialized], lastListed: Double($0)) }
+        let entries = (0..<200).map { entry("m/\($0)", [.materialized], listedOrder: Int64($0)) }
         let set = RootSet(entries: entries)
         // A full sweep does a tier 0 readdir of every root, with the rotation suspended
         // for that one cycle (docs/design/change-detection.md).
@@ -76,8 +77,8 @@ final class RootSetTests: XCTestCase {
     // MARK: The 256-entry viewed cap
 
     func testTheViewedCapEvictsTheLeastRecentlyEnumerated() {
-        // 260 enumerated directories, `lastSeen` ascending with the index.
-        let entries = (0..<260).map { entry("v/\($0)", [.viewed], lastSeen: Double($0)) }
+        // 260 enumerated directories, `seenOrder` ascending with the index.
+        let entries = (0..<260).map { entry("v/\($0)", [.viewed], seenOrder: Int64($0)) }
         let set = RootSet(entries: entries)
         let evicted = set.viewedEvictions()
         XCTAssertEqual(evicted.count, 4)
@@ -86,7 +87,7 @@ final class RootSetTests: XCTestCase {
     }
 
     func testTheViewedCapEvictsNothingUnderIt() {
-        let entries = (0..<RootSet.viewedCap).map { entry("v/\($0)", [.viewed], lastSeen: Double($0)) }
+        let entries = (0..<RootSet.viewedCap).map { entry("v/\($0)", [.viewed], seenOrder: Int64($0)) }
         XCTAssertEqual(RootSet(entries: entries).viewedEvictions(), [])
     }
 
@@ -163,12 +164,12 @@ final class RootSetTests: XCTestCase {
 
     /// A pin root (docs/design/root-set.md) is never rotated and is never dropped from a
     /// cycle, however long ago it was listed, and it takes none of the sixty-four rotation
-    /// slots from the directories that do rotate. Times are arguments, so "however long
-    /// ago" is exact.
+    /// slots from the directories that do rotate. The orders are arguments, so "however
+    /// long ago" is exact.
     func testAPinRootIsSweptEveryCycleAndTakesNoRotationSlot() {
-        var entries = (0..<200).map { entry("m/\($0)", [.materialized], lastListed: 1_000 + Double($0)) }
+        var entries = (0..<200).map { entry("m/\($0)", [.materialized], listedOrder: 1_000 + Int64($0)) }
         // Listed longer ago than anything else in the set, and holding cached files too.
-        entries.append(entry("Photos", [.pinned, .materialized], lastListed: 0))
+        entries.append(entry("Photos", [.pinned, .materialized], listedOrder: 0))
         let set = RootSet(entries: entries)
         let cycle = set.tier0Cycle()
         XCTAssertTrue(cycle.contains(path("Photos")))
@@ -247,9 +248,9 @@ final class RootSetTests: XCTestCase {
     /// rotation slot: a kept file is downloaded eagerly, so it is the one the user has
     /// said must not go stale.
     func testADirectoryHoldingAPinnedFileIsNeverRotated() {
-        var stored = (0..<200).map { entry("m/\($0)", [.materialized], lastListed: 1_000 + Double($0)) }
+        var stored = (0..<200).map { entry("m/\($0)", [.materialized], listedOrder: 1_000 + Int64($0)) }
         // Holding cached files too, and listed longer ago than anything else.
-        stored.append(entry("Docs", [.materialized], lastListed: 0))
+        stored.append(entry("Docs", [.materialized], listedOrder: 0))
         let set = RootSet(
             stored: stored, markers: markers([("Docs/report.pdf", .pinned)]), directoryPins: [])
 
@@ -261,11 +262,33 @@ final class RootSetTests: XCTestCase {
         XCTAssertEqual(cycle.count, RootSet.materializedPerCycle + 1)
     }
 
+    /// Two reason rows for one directory merge into one entry with the later of each order,
+    /// and with the wall-clock reading taken at that same moment: the wall clock may have
+    /// stepped back between the two, so the larger reading need not be the later one.
+    func testAMergeKeepsTheLaterOfEachOrderWithItsOwnWallClockReading() {
+        let set = RootSet(
+            stored: [
+                RootSet.Entry(
+                    path: path("Docs"), reasons: [.viewed], seenOrder: 40, listedOrder: 12,
+                    lastSeen: 1_000, lastListed: 900),
+                RootSet.Entry(
+                    path: path("Docs"), reasons: [.materialized], seenOrder: 41, listedOrder: 12,
+                    lastSeen: 400, lastListed: 900),
+            ],
+            markers: markers([]), directoryPins: [])
+        let docs = set.entries.first { $0.path == path("Docs") }
+        XCTAssertEqual(docs?.reasons, [.viewed, .materialized])
+        XCTAssertEqual(docs?.seenOrder, 41)
+        XCTAssertEqual(docs?.lastSeen, 400, "the reading of the later refresh, not the larger one")
+        XCTAssertEqual(docs?.listedOrder, 12)
+        XCTAssertEqual(docs?.lastListed, 900)
+    }
+
     /// Several pinned files in one directory are one root, and a pinned file at the top
     /// level makes the location root a shallow root.
     func testPinnedFilesShareTheirParentAndATopLevelOneUsesTheLocationRoot() {
         let set = RootSet(
-            stored: [entry("Docs", [.viewed], lastSeen: 7, lastListed: 9)],
+            stored: [entry("Docs", [.viewed], seenOrder: 7, listedOrder: 9)],
             markers: markers([
                 ("Docs/a.pdf", .pinned), ("Docs/b.pdf", .pinned), ("notes.txt", .pinned),
             ]),
@@ -274,8 +297,8 @@ final class RootSetTests: XCTestCase {
         XCTAssertEqual(set.entries[0].reasons, [.holdsPin])
         XCTAssertEqual(set.entries[1].reasons, [.viewed, .holdsPin])
         // The stored row's bookkeeping survives the merge.
-        XCTAssertEqual(set.entries[1].lastSeen, 7)
-        XCTAssertEqual(set.entries[1].lastListed, 9)
+        XCTAssertEqual(set.entries[1].seenOrder, 7)
+        XCTAssertEqual(set.entries[1].listedOrder, 9)
         XCTAssertEqual(set.sweepRoots().shallow, [Data(), path("Docs")])
         XCTAssertTrue(set.sweepRoots().recursive.isEmpty)
     }

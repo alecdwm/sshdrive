@@ -30,18 +30,28 @@ public struct RootSet: Sendable {
         /// Index path bytes; empty `Data` is the location root.
         public var path: Data
         public var reasons: Set<RootReason>
-        /// The most recent time any reason was refreshed. This is the `viewed` LRU key:
-        /// the cap evicts the least recently enumerated.
+        /// The most recent refresh of any reason, in the index's count
+        /// (`IndexWriter.nextRootOrder`). This is the `viewed` LRU key: the cap evicts the
+        /// least recently enumerated.
+        public var seenOrder: Int64
+        /// When tier 0 last `readdir`'d it, in the same count. This is the rotation key,
+        /// and it is separate from `seenOrder` on purpose: a directory can be re-enumerated
+        /// by the extension without the agent having listed it, and it is the listing that
+        /// the round-robin is fair about.
+        public var listedOrder: Int64
+        /// The wall clock at those two moments, for `debug roots` to show. Nothing here
+        /// orders by them: a step of the wall clock would reorder the set.
         public var lastSeen: Double
-        /// When tier 0 last `readdir`'d it. This is the rotation key, and it is separate
-        /// from `lastSeen` on purpose: a directory can be re-enumerated by the extension
-        /// without the agent having listed it, and it is the listing that the round-robin
-        /// is fair about.
         public var lastListed: Double
 
-        public init(path: Data, reasons: Set<RootReason>, lastSeen: Double = 0, lastListed: Double = 0) {
+        public init(
+            path: Data, reasons: Set<RootReason>, seenOrder: Int64 = 0, listedOrder: Int64 = 0,
+            lastSeen: Double = 0, lastListed: Double = 0
+        ) {
             self.path = path
             self.reasons = reasons
+            self.seenOrder = seenOrder
+            self.listedOrder = listedOrder
             self.lastSeen = lastSeen
             self.lastListed = lastListed
         }
@@ -94,8 +104,15 @@ public struct RootSet: Sendable {
         func merge(_ entry: Entry) {
             if var existing = byPath[entry.path] {
                 existing.reasons.formUnion(entry.reasons)
-                existing.lastSeen = max(existing.lastSeen, entry.lastSeen)
-                existing.lastListed = max(existing.lastListed, entry.lastListed)
+                // The later of the two in each order, with the wall clock read at that moment.
+                if entry.seenOrder > existing.seenOrder {
+                    existing.seenOrder = entry.seenOrder
+                    existing.lastSeen = entry.lastSeen
+                }
+                if entry.listedOrder > existing.listedOrder {
+                    existing.listedOrder = entry.listedOrder
+                    existing.lastListed = entry.lastListed
+                }
                 byPath[entry.path] = existing
             } else {
                 byPath[entry.path] = entry
@@ -104,8 +121,9 @@ public struct RootSet: Sendable {
         for entry in stored {
             let reasons = entry.reasons.filter(\.isStored)
             guard !reasons.isEmpty else { continue }
-            merge(Entry(path: entry.path, reasons: reasons, lastSeen: entry.lastSeen,
-                        lastListed: entry.lastListed))
+            var kept = entry
+            kept.reasons = reasons
+            merge(kept)
         }
         for pin in markers.pinRoots where pin.isEmpty || directoryPins.contains(pin) {
             merge(Entry(path: pin, reasons: [.pinned]))
@@ -158,9 +176,9 @@ public struct RootSet: Sendable {
         // Least recent listing first, and the path as a tiebreak so a set that has never
         // been listed still rotates in a stable order rather than in dictionary order.
         rotating.sort { left, right in
-            left.lastListed == right.lastListed
+            left.listedOrder == right.listedOrder
                 ? RootSet.isOrderedBefore(left.path, right.path)
-                : left.lastListed < right.lastListed
+                : left.listedOrder < right.listedOrder
         }
         let take = fullSweep ? rotating.count : max(0, perCycle)
         for entry in rotating.prefix(take) where seen.insert(entry.path).inserted {
@@ -197,9 +215,9 @@ public struct RootSet: Sendable {
         let limit = max(0, cap)
         guard viewed.count > limit else { return [] }
         let sorted = viewed.sorted { left, right in
-            left.lastSeen == right.lastSeen
+            left.seenOrder == right.seenOrder
                 ? RootSet.isOrderedBefore(left.path, right.path)
-                : left.lastSeen < right.lastSeen
+                : left.seenOrder < right.seenOrder
         }
         return sorted.prefix(viewed.count - limit).map(\.path)
     }

@@ -3,17 +3,18 @@ import Foundation
 /// The per-domain index schema (docs/design/item-index.md). The agent is the only writer;
 /// the extension opens the same file read-only in WAL mode.
 public enum IndexSchema {
-    /// Bumped whenever a column changes, or whenever the *meaning* of one does. At version
-    /// 2 the `xattrs` blob holds a `LocalAttributes` object (extended attributes plus the
-    /// Finder `tagData` that never arrives as an xattr,
-    /// docs/design/names-and-attributes.md) rather than a bare dictionary. Version 3 adds
-    /// `roots.last_listed`, the round-robin key of the tier 0 rotation, `held.checks` and
-    /// `held.reason` for the mass-deletion guard, and the server's own clock from the last
-    /// applied sweep in `meta`. Version 4 keeps the moment a deletion was first held, and
-    /// the moment each anchor was written, on the clock that counts sleep as well as the
-    /// wall clock, with the boot those readings belong to (`StoredTime`,
-    /// docs/design/item-index.md). An extension that finds a version newer than it
-    /// understands falls back to asking the agent for items.
+    /// Bumped whenever a column changes, or whenever the *meaning* of one does. At version 2
+    /// the `xattrs` blob holds a `LocalAttributes` object (extended attributes plus the
+    /// Finder `tagData` that never arrives as an xattr, docs/design/names-and-attributes.md)
+    /// rather than a bare dictionary. Version 3 adds `roots.last_listed`, the round-robin
+    /// key of the tier 0 rotation, `held.checks` and `held.reason` for the mass-deletion
+    /// guard, and the server's own clock from the last applied sweep in `meta`. Version 4
+    /// keeps the moment a deletion was first held, and the moment each anchor was written,
+    /// on the clock that counts sleep as well as the wall clock, with the boot those
+    /// readings belong to (`StoredTime`, docs/design/item-index.md), and orders the root set
+    /// by a count the writer keeps (`roots.seen_order`, `roots.listed_order`) rather than by
+    /// the wall clock. An extension that finds a version newer than it understands falls
+    /// back to asking the agent for items.
     public static let version = 4
 
     /// Keys in the `meta` table. The reader checks all three on every call.
@@ -115,13 +116,18 @@ public enum IndexSchema {
         -- The change-detection root set (docs/design/root-set.md). `CREATE TABLE IF NOT
         -- EXISTS` only ever creates: on a database that already carries the table it sees
         -- the name, does nothing, and leaves whatever shape is there. Columns a later
-        -- schema version adds (`roots.last_listed`, `held.checks`, `held.reason` and the
-        -- `_continuous` and `_boot` readings) are put on by IndexWriter.migrate() instead.
+        -- schema version adds (`roots.last_listed`, `roots.seen_order`, `roots.listed_order`,
+        -- `held.checks`, `held.reason` and the `_continuous` and `_boot` readings) are put on
+        -- by IndexWriter.migrate() instead.
         CREATE TABLE IF NOT EXISTS roots (
             path BLOB NOT NULL,
             reason TEXT NOT NULL,           -- materialized | viewed; pins are read from items.pin_state
-            last_seen REAL NOT NULL,        -- when the reason was last refreshed; the viewed LRU key
-            last_listed REAL NOT NULL DEFAULT 0,  -- when tier 0 last readdir'd it; the rotation key
+            last_seen REAL NOT NULL,        -- the wall clock when the reason was last refreshed
+            last_listed REAL NOT NULL DEFAULT 0,  -- the wall clock when tier 0 last readdir'd it
+            seen_order INTEGER NOT NULL DEFAULT 0,    -- the same moment in the writer's count;
+                                                      -- the viewed LRU key
+            listed_order INTEGER NOT NULL DEFAULT 0,  -- the same moment in the writer's count;
+                                                      -- the rotation key
             PRIMARY KEY (path, reason)
         );
 
