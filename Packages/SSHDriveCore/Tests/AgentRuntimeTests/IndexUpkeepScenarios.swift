@@ -1414,6 +1414,111 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: E18 - A forced walk asked for as a walk ends keeps its hold
+
+        /// **E18** - `sshdrive debug reconcile --force` takes its hold as a walk ends, and
+        /// sets the flag only after that walk's end has read it clear. The walk's release
+        /// and the command's hold take turns, so the release leaves the command's hold in
+        /// place, and the forced walk runs with change detection held. What keeps the
+        /// command between its hold and its flag here is a cycle under way, which the hold
+        /// waits for; the first walk runs without a hold of its own, so that the cycle can
+        /// be under way while it walks.
+        @Test func e18AForcedWalkAskedForAsAWalkEndsKeepsItsHold() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let manager = harness.manager
+                let locationID = harness.location.id
+                let name = harness.location.displayName
+                let detector = try #require(await manager.detector(locationID: locationID))
+                await detector.setPaused(true)
+
+                // A cycle under way, held at its question for the materialized set.
+                let cycleEntered = Latch()
+                let cycleGoes = Latch()
+                harness.replica.setOnMaterializedIdentifiers { _ in
+                    guard !cycleEntered.isSet else { return }
+                    cycleEntered.set()
+                    _ = await cycleGoes.holds(within: 30)
+                }
+                let cycle = Task { await detector.runCycle() }
+                #expect(await cycleEntered.holds(within: 10), "a cycle is under way")
+
+                // The first walk, held at its first question to the system. The forced
+                // walk's first question looks at change detection.
+                let root = IndexWriter.rootIdentifier
+                let walkEntered = Latch()
+                let walkGoes = Latch()
+                let forcedWalkHeld = Latch()
+                harness.replica.setOnUserVisibleURL { _, identifier in
+                    guard identifier == root else { return }
+                    if !walkEntered.isSet {
+                        walkEntered.set()
+                        _ = await walkGoes.holds(within: 30)
+                    } else if await detector.status()["heldForReconcile"] as? Bool == true {
+                        forcedWalkHeld.set()
+                    }
+                }
+                try await runtime.markReconciling()
+                let first = Task { await manager.finishReconcile(runtime, locationID: locationID) }
+                #expect(await walkEntered.holds(within: 10), "the first walk is under way")
+
+                let forced = Task {
+                    try await AgentCommandContext.with(manager) {
+                        try await ControlCommands.run(
+                            command: "debug.reconcile", arguments: ["name": name, "force": "true"])
+                    }
+                }
+                let holding = await Self.eventually(within: 10) {
+                    await detector.status()["heldForReconcile"] as? Bool == true
+                }
+                #expect(holding, "the command holds change detection and waits for the cycle")
+
+                walkGoes.set()
+                let walked = await Self.eventually(within: 10) {
+                    let walking = await runtime.isWalking
+                    let reconciling = await runtime.isReconciling
+                    return !walking && !reconciling
+                }
+                #expect(walked, "the first walk ended and cleared the flag")
+                let released = await Self.eventually(within: 2) {
+                    await detector.status()["heldForReconcile"] == nil
+                }
+                #expect(!released, "E18: the first walk's end left the command's hold in place")
+
+                cycleGoes.set()
+                _ = await cycle.value
+                let answer = try await forced.value
+                _ = await first.value
+                harness.replica.setOnUserVisibleURL(nil)
+                harness.replica.setOnMaterializedIdentifiers(nil)
+                let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any]
+                let report = json?["report"] as? [String: Any]
+                #expect(report?["state"] as? String == "reconciled", "the forced walk ran")
+                #expect(forcedWalkHeld.isSet, "E18: the forced walk ran with change detection held")
+                #expect(await !runtime.isReconciling)
+                #expect(
+                    await detector.status()["heldForReconcile"] == nil,
+                    "E18: the forced walk's end released change detection")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// Polls `condition` in real time for up to `seconds`.
+        private static func eventually(
+            within seconds: Double, _ condition: @Sendable () async -> Bool
+        ) async -> Bool {
+            let deadline = Date().addingTimeInterval(seconds)
+            while Date() < deadline {
+                if await condition() { return true }
+                try? await Task.sleep(nanoseconds: 2_000_000)
+            }
+            return await condition()
+        }
+
         /// `sshdrive debug reconcile <name>`, with `--force` or without, and the report of
         /// the walk it ran, or of why it ran none.
         private static func debugReconcile(

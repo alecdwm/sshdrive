@@ -574,7 +574,9 @@ half-built one (`E12`, `C2`). The system serves the walk from the replica.
   row during the walk would have the walk write the row back from the replica, and the sweep stamp
   that cycle stored would keep the deletion from being seen again (`E16`). A location that starts
   with the flag set is held from its first cycle; `sshdrive debug reconcile --force` holds it, and
-  lets a cycle under way finish, before it sets the flag.
+  lets a cycle under way finish, before it sets the flag. A walk's end, which releases the hold
+  when it finds no walk owed, and that command's hold take turns per location, so a walk that ends
+  while the command is between its hold and its flag leaves the hold to the forced walk (`E18`).
 - **Resuming:** when the flag is cleared, the agent calls `signalEnumerator` for the working set so
   the system asks again for what it was refused, applies the helper's events that waited, and runs
   one full sweep at once: for what the held cycles did not list, and for the rows the walk wrote

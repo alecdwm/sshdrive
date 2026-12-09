@@ -63,6 +63,9 @@ public actor DomainManager {
     /// The reconnect sequence running or queued per location: each one waits for the one
     /// before it (`ReconnectSequence`).
     private var sequences: [String: Task<Void, Never>] = [:]
+    /// The end of a reconcile walk and `sshdrive debug reconcile --force`'s hold, running or
+    /// queued per location: each waits for the one before it (`inReconcileTurn`).
+    private var reconcileTurns: [String: Task<Void, Never>] = [:]
     /// Budget re-checks in a row that came back inconclusive on a master that was still
     /// running, per location, for the connection `generation` names.
     private var inconclusiveBudgetRechecks: [String: (generation: Int, count: Int)] = [:]
@@ -519,10 +522,54 @@ public actor DomainManager {
             "\(locationID, privacy: .public): reconciled against the replica: \(String(describing: report), privacy: .public)"
         )
         await signalWorkingSet(locationID: locationID)
-        if !(await runtime.isReconciling) {
-            await detectors[locationID]?.releaseAfterReconcile()
+        let detector = detectors[locationID]
+        await inReconcileTurn(locationID: locationID) {
+            if !(await runtime.isReconciling) { await detector?.releaseAfterReconcile() }
         }
         return report
+    }
+
+    /// `sshdrive debug reconcile --force`: change detection is held, and a cycle already
+    /// listing finishes, before the flag goes up, so nothing lists beside the walk. False,
+    /// with the flag left as it was, while a walk runs (`markReconciling`): the end of that
+    /// walk releases the hold.
+    @discardableResult
+    public func holdAndMarkReconciling(
+        _ runtime: LocationRuntime, locationID: String
+    ) async throws -> Bool {
+        let detector = detectors[locationID]
+        let outcome: Result<Bool, Error> = await inReconcileTurn(locationID: locationID) {
+            await detector?.holdForReconcile()
+            do {
+                return .success(try await runtime.markReconciling())
+            } catch {
+                // A flag that is still set is a walk's, running or owed, and the end of
+                // that walk releases the hold.
+                if !(await runtime.isReconciling) { await detector?.releaseAfterReconcile() }
+                return .failure(error)
+            }
+        }
+        return try outcome.get()
+    }
+
+    /// Runs `body` once every earlier turn of the location has finished. A walk's end reads
+    /// the flag and, with no walk owed, releases change detection; `holdAndMarkReconciling`
+    /// holds change detection and then sets the flag. Run beside each other, a hold taken
+    /// after a walk ended, with the flag set after that walk's end had read it, would be
+    /// taken by the walk's release, and the forced walk would run with cycles beside it.
+    private func inReconcileTurn<T: Sendable>(
+        locationID: String, _ body: @escaping @Sendable () async -> T
+    ) async -> T {
+        let previous = reconcileTurns[locationID]
+        let turn = Task { () -> T in
+            await previous?.value
+            return await body()
+        }
+        let finished = Task { _ = await turn.value }
+        reconcileTurns[locationID] = finished
+        let value = await turn.value
+        if reconcileTurns[locationID] == finished { reconcileTurns[locationID] = nil }
+        return value
     }
 
     public func runtime(domainIdentifier: String) async throws -> LocationRuntime {
