@@ -300,14 +300,11 @@ enum HelperDeployer {
         defer { channel.close() }
         var payload = Data()
         // On uptime, each read given what is left, so a step of the wall clock does not
-        // move the bound.
+        // move the bound (`readWithinUptime`).
         let deadline = clock.uptime() + 20
         while payload.filter({ $0 == 0 }).count < 3 {
-            let remaining = deadline - clock.uptime()
-            guard remaining > 0,
-                let chunk = try? await channel.stream.read(
-                    upTo: 8 * 1024, deadline: clock.deadline(after: remaining)),
-                !chunk.isEmpty
+            guard let chunk = await Self.readWithinUptime(
+                channel.stream, upTo: 8 * 1024, until: deadline, clock: clock)
             else { break }
             payload.append(chunk)
         }
@@ -342,17 +339,37 @@ enum HelperDeployer {
         let deadline = clock.uptime() + 15
         var payload = Data()
         while !payload.contains(0) {
-            let remaining = deadline - clock.uptime()
-            guard remaining > 0,
-                let chunk = try? await channel.stream.read(
-                    upTo: 256, deadline: clock.deadline(after: remaining)),
-                !chunk.isEmpty
+            guard let chunk = await Self.readWithinUptime(
+                channel.stream, upTo: 256, until: deadline, clock: clock)
             else { break }
             payload.append(chunk)
         }
         let text = String(decoding: payload.prefix(while: { $0 != 0 }), as: UTF8.self)
         return Int64(text.trimmingCharacters(in: .whitespacesAndNewlines))
             ?? Int64(clock.now())
+    }
+
+    /// One read under a bound on uptime: nil once `deadline` has passed on uptime, at EOF,
+    /// or when the read fails. A read's own deadline counts sleep, so one the Mac slept
+    /// through ends at the wake with time awake still left here, and is made again with
+    /// what is left.
+    private static func readWithinUptime(
+        _ stream: any ByteStream, upTo count: Int, until deadline: Double,
+        clock: any AgentClock
+    ) async -> Data? {
+        while true {
+            let remaining = deadline - clock.uptime()
+            guard remaining > 0 else { return nil }
+            do {
+                let chunk = try await stream.read(
+                    upTo: count, deadline: clock.deadline(after: remaining))
+                return chunk.isEmpty ? nil : chunk
+            } catch ByteStreamError.readTimedOut {
+                continue
+            } catch {
+                return nil
+            }
+        }
     }
 
     /// Temp name, then rename into place - never written over the existing file. A helper

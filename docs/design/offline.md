@@ -209,6 +209,11 @@ left to the unlock (rule 6), and every location runs a full sweep. The trigger n
 - **The timer counts sleep.** It sleeps on `ContinuousClock`, so a deadline that passes while the
   Mac sleeps goes off as soon as it wakes, dark wake included. A timer on uptime stops with it and
   would still owe the rest of its interval, up to 15 s after the wake.
+- **So does every read on a channel.** A read waiting on a channel the sleep left open - a
+  sweep's, a probe's, the wait for the helper's `ready` - gives up at the wake if its deadline
+  passed meanwhile, because a read's deadline is on the clock that counts sleep
+  (`ReadDeadline`). A loop bounded on that clock, such as the sweep's, is then over; one bounded
+  on uptime, such as the wait for `ready`, reads again with what it has left (`R37`, `F17`).
 - **45 s is the helper's bound** ([change detection](change-detection.md#when-the-mac-sleeps)):
   the shortest sleep the heartbeat wrapper may not have survived, read from the same two clocks
   that put the helper's death down to the sleep, so the two never disagree about one sleep. A

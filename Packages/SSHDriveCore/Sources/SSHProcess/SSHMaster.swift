@@ -471,7 +471,7 @@ public actor SSHMaster {
 
         let opening = await ExecChannelOpening.read(
             from: stream, sentinel: script.sentinel,
-            deadline: Date().addingTimeInterval(readinessDeadline))
+            deadline: SystemTimeSource().deadline(after: readinessDeadline))
         guard opening.opened else {
             stream.close()
             Spawn.terminate(spawned, grace: 1)

@@ -700,6 +700,38 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: R37 - a read's deadline across a sleep
+
+        /// **R37** - a read's deadline counts the time asleep. A sweep hangs in `find` - an
+        /// NFS mount under the root stopped answering - and a minute into it the Mac sleeps
+        /// for an hour with no power message, over a connection that is left as it was. The
+        /// sweep's 300 s ran out while the Mac slept, so its read gives up at the wake, and
+        /// the next cycle finds what the server changed meanwhile. A read on uptime would
+        /// owe the last four minutes of its 300 s of time awake first.
+        @Test func r37AHungSweepGivesUpAtTheWakeFromASleepThatOutlastedIt() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                harness.host.stallScript(.sweep, count: 1)
+                let hung = try await ResilienceScenarios.runUntilOpen(.sweep, harness, within: 180)
+                #expect(hung, "R37: no sweep started")
+                try await harness.run(for: 60)
+
+                harness.sleepUnannounced(for: 3600)
+                harness.host.writeFile("while-asleep.txt", text: "written while the Mac slept\n")
+                let caught = try await harness.run(
+                    until: { await harness.indexRow("while-asleep.txt") != nil }, within: 120)
+                #expect(caught, "R37: the hung sweep's read outlived the wake")
+
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "R37")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: R4 - one stream per connection
 
         /// **R4**, twenty times - the master killed abruptly. The reconnect and the cycle

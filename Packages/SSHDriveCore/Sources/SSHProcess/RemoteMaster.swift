@@ -1,6 +1,6 @@
 import Foundation
 
-/// Wall-clock time, a monotonic reading and a sleep, as the deadline loops below
+/// Wall-clock time, a monotonic reading and two sleeps, as the deadline loops below
 /// `AgentRuntime` read them.
 ///
 /// `AgentRuntime.AgentClock` refines this, so the agent hands its injected clock straight
@@ -9,25 +9,30 @@ import Foundation
 /// `ContinuousClock` and `Task.sleep`, so a call site that passes nothing behaves exactly
 /// as the system clock says.
 ///
-/// A deadline loop measures how long it has run on `continuousTime()`, which no step of
-/// the wall clock moves, and hands each `ByteStream.read(upTo:deadline:)` what is left of
-/// it as `deadline(after:)`: built from `now()` at the moment of the read, so a stream
-/// that is not a real pipe can compare it against the same clock.
+/// A deadline loop measures how long it has run on `continuousTime()`, or on uptime, and
+/// hands each `ByteStream.read(upTo:deadline:)` what is left of it as `deadline(after:)`:
+/// an instant on `continuousTime()`, which no step of the wall clock moves and which
+/// counts the time the machine slept, read through this same clock (`ReadDeadline`).
 public protocol TimeSource: Sendable {
     /// Wall clock, seconds since 1970.
     func now() -> Double
     /// Monotonic seconds that run on while the machine sleeps, from an origin of the
     /// implementation's choosing: only differences mean anything.
     func continuousTime() -> Double
-    /// Returns after `seconds`, or early when the calling task is cancelled. It never
-    /// throws: a cancelled sleep simply returns, as `try? await Task.sleep` does.
+    /// Returns after `seconds` of uptime, or early when the calling task is cancelled. It
+    /// never throws: a cancelled sleep simply returns, as `try? await Task.sleep` does.
     func sleep(seconds: Double) async
+    /// Returns once `continuousTime()` has moved `seconds` on, or early when the calling
+    /// task is cancelled. A deadline that passes while the machine sleeps goes off as soon
+    /// as it wakes, where `sleep(seconds:)`, on uptime, still owes the rest of its
+    /// interval.
+    func sleep(continuousSeconds seconds: Double) async
 }
 
 public extension TimeSource {
-    /// `now() + seconds`, as the `Date` a `ByteStream` read takes.
-    func deadline(after seconds: Double) -> Date {
-        Date(timeIntervalSince1970: now() + seconds)
+    /// `seconds` from now on `continuousTime()`, as the deadline a `ByteStream` read takes.
+    func deadline(after seconds: Double) -> ReadDeadline {
+        ReadDeadline(continuousTime: continuousTime() + seconds, clock: self)
     }
 }
 
@@ -43,6 +48,11 @@ public struct SystemTimeSource: TimeSource {
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))
+    }
+    /// On `ContinuousClock`, the clock `continuousTime()` reads.
+    public func sleep(continuousSeconds seconds: Double) async {
+        guard seconds > 0 else { return }
+        try? await Task.sleep(for: .seconds(seconds), clock: .continuous)
     }
 }
 

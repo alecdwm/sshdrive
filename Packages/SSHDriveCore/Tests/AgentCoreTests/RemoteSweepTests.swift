@@ -53,7 +53,7 @@ final class RemoteSweepTests: XCTestCase {
         defer { stream.close() }
 
         let opening = await ExecChannelOpening.read(
-            from: stream, sentinel: sentinel, deadline: Date().addingTimeInterval(5))
+            from: stream, sentinel: sentinel, deadline: SystemTimeSource().deadline(after: 5))
         XCTAssertTrue(opening.opened)
         XCTAssertEqual(opening.prefix, sweep.noise)
         XCTAssertEqual(
@@ -112,10 +112,11 @@ final class RemoteSweepTests: XCTestCase {
         defer { stream.close() }
 
         let opening = await ExecChannelOpening.read(
-            from: stream, sentinel: sentinel, deadline: Date().addingTimeInterval(5))
+            from: stream, sentinel: sentinel, deadline: SystemTimeSource().deadline(after: 5))
         XCTAssertTrue(opening.opened)
         XCTAssertEqual(opening.remainder, after)
-        let reread = try await stream.read(upTo: 4096, deadline: Date().addingTimeInterval(5))
+        let reread = try await stream.read(
+            upTo: 4096, deadline: SystemTimeSource().deadline(after: 5))
         XCTAssertEqual(reread, after, "and it is the stream's next read")
     }
 

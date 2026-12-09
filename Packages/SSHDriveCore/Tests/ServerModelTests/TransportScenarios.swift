@@ -426,8 +426,8 @@ final class TransportScenarios: XCTestCase {
 enum Testbedish {
     static func read(_ channel: ExecChannel, timeout: TimeInterval = 15) async throws -> Data {
         var out = Data()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = SystemTimeSource().deadline(after: timeout)
+        while deadline.remaining() > 0 {
             let chunk = try await channel.stream.read(upTo: 64 * 1024, deadline: deadline)
             if chunk.isEmpty { break }
             out.append(chunk)

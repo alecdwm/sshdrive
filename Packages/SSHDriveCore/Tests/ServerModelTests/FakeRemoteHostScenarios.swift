@@ -184,4 +184,7 @@ private final class OffsetTime: TimeSource, @unchecked Sendable {
     func now() -> Double { Date().timeIntervalSince1970 + offset }
     func continuousTime() -> Double { SystemTimeSource().continuousTime() }
     func sleep(seconds: Double) async { await SystemTimeSource().sleep(seconds: seconds) }
+    func sleep(continuousSeconds seconds: Double) async {
+        await SystemTimeSource().sleep(continuousSeconds: seconds)
+    }
 }

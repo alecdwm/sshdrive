@@ -97,8 +97,8 @@ enum Testbed {
         _ channel: ExecChannel, until terminator: UInt8 = 0, timeout: TimeInterval = 20
     ) async throws -> Data {
         var out = Data()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = SystemTimeSource().deadline(after: timeout)
+        while deadline.remaining() > 0 {
             let chunk = try await channel.stream.read(upTo: 64 * 1024, deadline: deadline)
             if chunk.isEmpty { break }
             out.append(chunk)

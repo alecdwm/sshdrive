@@ -290,6 +290,51 @@ extension AgentScenarios {
                 elapsed < 21, "two hours back on the wall clock held the handshake past its 20 s")
         }
 
+        /// **F17** - a read's deadline counts the time asleep. A read on a pipe nothing
+        /// writes to, with 60 s to wait: an hour forward on the wall clock and 30 s awake
+        /// leave it waiting, and a sleep of two minutes ends it at the wake, with no time
+        /// awake after it. A deadline on uptime would still owe its last 30 s, and a bound
+        /// counted on the clock that counts sleep - a sweep's, a probe's - would wait that
+        /// long past its end for the read to come back.
+        @Test func f17AReadDeadlineCountsTheTimeAsleep() async throws {
+            let clock = VirtualAgentClock()
+            var fds: [Int32] = [0, 0]
+            try #require(pipe(&fds) == 0)
+            let stream = PipeByteStream(readFD: fds[0], writeFD: -1, label: "f17")
+            defer {
+                close(fds[1])
+                stream.close()
+            }
+            let outcome = ReadOutcome()
+            let read = Task {
+                do {
+                    _ = try await stream.read(upTo: 16, deadline: clock.deadline(after: 60))
+                    outcome.set(nil)
+                } catch {
+                    outcome.set(error)
+                }
+            }
+            try await Self.waitFor { clock.sleeperCount == 1 }
+
+            clock.jumpWallClock(by: 3600)
+            clock.advance(30)
+            // Real time for a timer the step or the time awake set off.
+            try await Task.sleep(nanoseconds: 200_000_000)
+            #expect(!outcome.ended, "F17: the read gave up before its 60 s")
+
+            clock.advanceAsleep(120)
+            let wake = clock.uptime()
+            clock.advance(0)
+            try await Self.waitFor { outcome.ended }
+            // A read still waiting is ended by the close, which is not a timeout.
+            stream.close()
+            await read.value
+            #expect(
+                outcome.error as? ByteStreamError == .readTimedOut,
+                "F17: the read did not give up at the wake: \(String(describing: outcome.error))")
+            #expect(clock.uptime() == wake, "F17: the read owed time awake after the wake")
+        }
+
         // MARK: Helpers
 
         /// Advances the driven clock to each next deadline until `done` holds, polling in
@@ -320,6 +365,23 @@ extension AgentScenarios {
             Issue.record("the condition never held")
         }
     }
+}
+
+/// How a read ended, for a test that must not wait on a read that may never end.
+private final class ReadOutcome: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _ended = false
+    private var _error: (any Error)?
+
+    func set(_ error: (any Error)?) {
+        lock.withLock {
+            _ended = true
+            _error = error
+        }
+    }
+
+    var ended: Bool { lock.withLock { _ended } }
+    var error: (any Error)? { lock.withLock { _error } }
 }
 
 /// An authenticated master with no `ssh` behind it: every SFTP channel is a stream the
@@ -364,7 +426,7 @@ private final class SilentStream: ByteStream, @unchecked Sendable {
     private var waiters: [CheckedContinuation<Data, Error>] = []
     private var closed = false
 
-    func read(upTo count: Int, deadline: Date) async throws -> Data {
+    func read(upTo count: Int, deadline: ReadDeadline) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if closed {

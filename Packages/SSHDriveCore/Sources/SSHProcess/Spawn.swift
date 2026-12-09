@@ -301,8 +301,14 @@ public enum Spawn {
         }
     }
 
-    /// Runs to completion, capturing stdout and stderr, with a wall-clock deadline.
+    /// Runs to completion, capturing stdout and stderr, with a deadline on uptime.
     /// Every call in this module has one: nothing here may wait for a server for ever.
+    ///
+    /// Uptime rather than the clock that counts sleep, because the deadline bounds how
+    /// long a local child runs, and a child runs only while the Mac is awake: `ssh -G`,
+    /// `ssh -O`, `ssh-keygen` and `launchctl` caught by a sleep would otherwise be killed at
+    /// the wake as timed out, having had a fraction of their time. No step of the wall
+    /// clock moves it.
     public static func capture(
         executable: String,
         argv: [String],

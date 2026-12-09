@@ -419,19 +419,15 @@ public protocol AgentEndpoint: Sendable {
 /// step the wall clock. Every reading is answered here so a scenario can drive them
 /// together.
 ///
-/// `now()`, `continuousTime()` and `sleep(seconds:)` are `SSHProcess.TimeSource`'s, which
-/// is what lets the same clock reach the deadline loops in `AgentCore`, `SSHProcess` and
-/// `SFTP` that cannot see this module. `continuousTime()` less `uptime()` is how long the
-/// Mac has slept, which no step of the wall clock can move. A sleep returns early when its
-/// task is cancelled.
+/// `now()`, `continuousTime()` and the two sleeps are `SSHProcess.TimeSource`'s, which is
+/// what lets the same clock reach the deadline loops and the read deadlines in
+/// `AgentCore`, `SSHProcess` and `SFTP` that cannot see this module. `continuousTime()`
+/// less `uptime()` is how long the Mac has slept, which no step of the wall clock can
+/// move. A sleep returns early when its task is cancelled.
 public protocol AgentClock: TimeSource {
     /// Monotonic seconds that stop while the Mac sleeps, which is what the breaker's
     /// backoff is measured in.
     func uptime() -> Double
-    /// Returns once `continuousTime()` has moved `seconds` on, or early when the calling
-    /// task is cancelled. A deadline that passes while the Mac sleeps goes off as soon as
-    /// it wakes, where `sleep(seconds:)`, on uptime, still owes the rest of its interval.
-    func sleep(continuousSeconds seconds: Double) async
     /// The boot `uptime()` and `continuousTime()` count from. Two readings taken under one
     /// identifier can be subtracted, in this process or a later one; a reading from another
     /// boot cannot, because both clocks start again at every boot. The index stores it

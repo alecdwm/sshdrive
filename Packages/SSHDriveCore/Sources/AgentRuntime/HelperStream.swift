@@ -203,7 +203,9 @@ actor HelperStream {
         var ready: HelperEvent?
         var why = "the helper did not say ready within \(Int(readyDeadline)) s"
         // On uptime, and each read's deadline is what is left of it: a step of the wall
-        // clock neither ends the wait early nor stretches it.
+        // clock neither ends the wait early nor stretches it. A read's deadline counts
+        // sleep, so one the Mac slept through ends at the wake with time awake still left
+        // here, and the loop reads again.
         let deadline = clock.uptime() + readyDeadline
         while ready == nil, generation == self.generation {
             let remaining = deadline - clock.uptime()
@@ -213,7 +215,7 @@ actor HelperStream {
                 chunk = try await opened.stream.read(
                     upTo: 64 * 1024, deadline: clock.deadline(after: remaining))
             } catch ByteStreamError.readTimedOut {
-                break
+                continue
             } catch {
                 why = "the helper's channel failed before it said ready: \(error.localizedDescription)"
                 break
@@ -349,7 +351,9 @@ actor HelperStream {
             do {
                 // No deadline that could fire on a quiet tree: the helper's own heartbeat
                 // every 15 s is what proves it is alive, and the wrapper kills it if we
-                // stop writing. A read deadline here would tear down a healthy stream.
+                // stop writing. A read deadline here would tear down a healthy stream. The
+                // hour counts sleep, and a sleep that long has ended the helper anyway: the
+                // wrapper kills it after 60 s without a heartbeat.
                 chunk = try await channel.stream.read(
                     upTo: 256 * 1024, deadline: clock.deadline(after: 3600))
             } catch {

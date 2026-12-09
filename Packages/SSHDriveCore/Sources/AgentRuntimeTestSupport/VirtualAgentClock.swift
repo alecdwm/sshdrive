@@ -96,9 +96,10 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
 
     /// Parks until `continuousTime()` has moved `seconds` on. It is not recorded in
     /// `requestedSleeps` and `autoAdvance` never moves the clock for it: the agent's look at
-    /// its clocks re-arms one of these for as long as it runs, which no schedule a test
-    /// asserts includes and which under `autoAdvance` would run the clock at the speed of
-    /// the CPU.
+    /// its clocks re-arms one of these for as long as it runs, and every read with a
+    /// deadline arms one (`ReadDeadline`). No schedule a test asserts includes either, and
+    /// under `autoAdvance` the first would run the clock at the speed of the CPU and the
+    /// second would time out every read the far end does not answer at once.
     public func sleep(continuousSeconds seconds: Double) async {
         guard seconds > 0 else { return }
         let (id, deadline) = lock.withLock { () -> (Int, Double) in

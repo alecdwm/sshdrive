@@ -1037,7 +1037,7 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
         pending?.continuation.resume(returning: Data())
     }
 
-    public func read(upTo count: Int, deadline: Date) async throws -> Data {
+    public func read(upTo count: Int, deadline: ReadDeadline) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if !outbound.isEmpty {
@@ -1062,9 +1062,7 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
             // what keeps this timer to its own read: a read satisfied by data leaves its
             // timer armed, and without the check it would fail whichever read happened to
             // be parked when it fired.
-            let delay = deadline.timeIntervalSinceNow
-            guard delay < 86_400 else { return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + max(0, delay)) { [weak self] in
+            _ = deadline.timer { [weak self] in
                 guard let self else { return }
                 self.lock.lock()
                 guard let pending = self.waiter, pending.ticket == ticket else {

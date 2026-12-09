@@ -516,7 +516,7 @@ final class HelperShellScenarios: XCTestCase {
         let channel = try await master.openExecChannel(script: script, readinessDeadline: 20)
         defer { channel.close() }
         let payload = try await channel.stream.read(
-            upTo: 4096, deadline: Date().addingTimeInterval(10))
+            upTo: 4096, deadline: SystemTimeSource().deadline(after: 10))
         XCTAssertEqual(String(decoding: payload.prefix(while: { $0 != 0 }), as: UTF8.self),
                        "ready", "the channel opened, which is the fact the rule turns on")
 
@@ -580,7 +580,8 @@ final class HelperShellScenarios: XCTestCase {
             body: "printf '%s\\000' ready; echo 'helper: inotify_add_watch: No space left' >&2; exit 3")
         let channel = try await master.openExecChannel(script: script, readinessDeadline: 20)
         defer { channel.close() }
-        _ = try await channel.stream.read(upTo: 4096, deadline: Date().addingTimeInterval(10))
+        _ = try await channel.stream.read(
+            upTo: 4096, deadline: SystemTimeSource().deadline(after: 10))
 
         let capture = LogCapture()
         capture.install()
@@ -645,7 +646,7 @@ final class HelperShellScenarios: XCTestCase {
                 body: "printf '%s\\000' started; exec sleep 30", heartbeat: settings)
             let channel = try await master.openExecChannel(script: script, readinessDeadline: 20)
             let payload = try await channel.stream.read(
-                upTo: 4096, deadline: Date().addingTimeInterval(10))
+                upTo: 4096, deadline: SystemTimeSource().deadline(after: 10))
             XCTAssertEqual(
                 String(decoding: payload.prefix(while: { $0 != 0 }), as: UTF8.self), "started",
                 "\(profile.name): the channel opened and the child started")
