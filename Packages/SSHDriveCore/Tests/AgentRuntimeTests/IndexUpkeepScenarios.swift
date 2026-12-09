@@ -724,7 +724,7 @@ extension AgentScenarios {
         /// `sqlite_sequence` is pointed at the root page of an index, so a read of it meets
         /// a page of the wrong kind and fails `SQLITE_CORRUPT`, and `PRAGMA
         /// integrity_check` fails the same way.
-        private static func damageTheSequence(_ url: URL) throws {
+        static func damageTheSequence(_ url: URL) throws {
             let connection = try SQLiteConnection(path: url.path, mode: .readWrite)
             try connection.execute("PRAGMA writable_schema = ON")
             try connection.execute(

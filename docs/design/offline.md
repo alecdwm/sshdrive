@@ -81,7 +81,9 @@ The domain is reconnected by:
 - **a new runtime.** Whenever the agent starts a runtime, and after every `add(domain)`, which
   lifts a disconnect on its own (MQ-091), it asks the system for the domain's state and
   reconnects a domain disconnected by anyone while its gate has no stop: one an agent that was
-  killed left behind, or the extension's;
+  killed left behind, or the extension's. A start that fails does the same and leaves no gate,
+  because the next request is what starts the location again, and none reaches the agent while
+  the domain is disconnected;
 - **the agent exiting.** It reconnects every domain it disconnected. A disconnect outlives the
   agent (MQ-091), and while one lasts no extension runs that could say the agent is missing.
 

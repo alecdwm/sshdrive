@@ -139,7 +139,7 @@ public actor DomainManager {
             await removeStrandedIndexDirectories(config)
             for location in file.locations where location.mounted {
                 do {
-                    let started = try await runtime(for: location)
+                    let started = try await runtime(for: location, walksOwedReconcile: false)
                     try await addDomain(for: location)
                     // A domain whose working set answered `.serverUnreachable` often
                     // enough is left throttled by fileproviderd, and a signalled
@@ -297,24 +297,46 @@ public actor DomainManager {
 
     /// The runtime for a location, started on first use. Concurrent callers share one
     /// start.
-    public func runtime(for location: Location) async throws -> LocationRuntime {
+    ///
+    /// A start that leaves the replica walk owed runs the walk once the runtime is up, in a
+    /// task of its own, for a mounted location: one whose start at launch failed and that a
+    /// request or a command then started, say. Until the walk has run, every request for
+    /// the location is refused. The launch (`startLocations`) passes
+    /// `walksOwedReconcile: false`, because it adds the domain before it walks.
+    public func runtime(
+        for location: Location, walksOwedReconcile: Bool = true
+    ) async throws -> LocationRuntime {
         if let existing = runtimes[location.id] { return existing }
         if let pending = starting[location.id] { return try await pending.value }
         let task = Task { try await self.startRuntime(for: location) }
         starting[location.id] = task
+        let runtime: LocationRuntime
         do {
-            let runtime = try await task.value
+            runtime = try await task.value
             starting[location.id] = nil
-            return runtime
         } catch {
             starting[location.id] = nil
             throw error
         }
+        if walksOwedReconcile, location.mounted, await runtime.isReconciling {
+            Task { await self.finishReconcileAfterLateStart(runtime, locationID: location.id) }
+        }
+        return runtime
+    }
+
+    /// The walk a start outside the launch left owed, then the signal that has the system
+    /// retry what it was refused while the location was down or walking.
+    private func finishReconcileAfterLateStart(
+        _ runtime: LocationRuntime, locationID: String
+    ) async {
+        guard await finishReconcile(runtime, locationID: locationID) != nil else { return }
+        await signalErrorResolved(locationID: locationID)
     }
 
     private func startRuntime(for location: Location) async throws -> LocationRuntime {
         try environment.container.createDomainDirectory(locationID: location.id)
         let transport: any SFTPTransport
+        var startedGate: ConnectionGate?
         // The `<mac8>` in an upload temp file's name: the first eight hex digits of the
         // identifier minted once per install, so every temp file says which Mac made it.
         let macID = String(((try? await config?.load())??.macID ?? "00000000").prefix(8))
@@ -334,6 +356,7 @@ public actor DomainManager {
                 environment: environment,
                 networkPathAvailable: networkPathAvailable)
             gates[location.id] = gate
+            startedGate = gate
             await gate.setOnConnected { [weak self] id, connected in
                 await self?.connectionCameUp(locationID: id, connected: connected)
             }
@@ -350,14 +373,30 @@ public actor DomainManager {
             }
             transport = ReconnectingTransport(gate: gate, locationID: location.id)
         }
-        let runtime = try LocationRuntime(
-            location: location,
-            transport: transport,
-            indexURL: try environment.container.indexURL(locationID: location.id),
-            backupURL: try environment.container.indexBackupURL(locationID: location.id),
-            macID: macID,
-            environment: environment)
-        try await runtime.start()
+        let runtime: LocationRuntime
+        do {
+            runtime = try LocationRuntime(
+                location: location,
+                transport: transport,
+                indexURL: try environment.container.indexURL(locationID: location.id),
+                backupURL: try environment.container.indexBackupURL(locationID: location.id),
+                macID: macID,
+                environment: environment)
+            try await runtime.start()
+        } catch {
+            // A location that did not start leaves no gate behind to answer a wake or a
+            // path change with a connection nothing uses: the next start makes its own.
+            if let gate = startedGate, gates[location.id] === gate {
+                gates[location.id] = nil
+                await gate.shutdown()
+            }
+            // The next request is what starts it again, and a domain someone else left
+            // disconnected - the extension while no agent answered, an agent that was
+            // killed - has every request answered by the system, so it is reconnected
+            // here as a start that succeeds would.
+            await settleDomainConnection(locationID: location.id, askingTheSystem: true)
+            throw error
+        }
         runtimes[location.id] = runtime
 
         // Change detection starts with the location and runs whether or not the server is

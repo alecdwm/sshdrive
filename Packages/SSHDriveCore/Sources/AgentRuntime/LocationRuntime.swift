@@ -274,9 +274,18 @@ public actor LocationRuntime {
             reopen: { [clock = environment.clock] in
                 try IndexWriter(path: indexPath, clock: { clock.storedTime() })
             })
-        if let restored = recovery.writer { index = restored }
         startRecovery = recovery.report
         walkRecovery = nil
+        // No writer back means the file could not be emptied and opened again, and the
+        // one this runtime held was closed before the truncate. The location does not
+        // start: the next request or command naming it starts it again from the top.
+        guard let recovered = recovery.writer else {
+            let detail = recovery.report.errors.last ?? "the index could not be recovered"
+            throw SSHDriveAgentError.serverUnreachable.asNSError(
+                "SSH Drive cannot open this location's index (\(detail)). It tries again on the next request."
+            )
+        }
+        index = recovered
         // `recoverIfNeeded` never clears the flag; the walk is the only thing that does,
         // and the walk needs the domain to exist so the replica can be read. So it runs
         // from `DomainManager` after `add(domain)`, through `finishReconcileIfOwed`.

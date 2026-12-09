@@ -295,13 +295,24 @@ public final class RecordingReaderPeers: IndexReaderPeering, @unchecked Sendable
     private let lock = NSLock()
     private var _calls: [Call] = []
     private var _count: Int
+    private var _onClose: (@Sendable () -> Void)?
 
     public init(peerCount: Int = 1) { self._count = peerCount }
 
     public var calls: [Call] { lock.lock(); defer { lock.unlock() }; return _calls }
 
+    /// Runs on every `closeReaders`, once the call is recorded: the moment before a restore
+    /// empties the index, which is where a scenario changes the files under it. Nil clears it.
+    public func setOnClose(_ body: (@Sendable () -> Void)?) {
+        lock.lock(); _onClose = body; lock.unlock()
+    }
+
     public func closeReaders() async {
-        lock.lock(); _calls.append(.close); lock.unlock()
+        let hook = lock.withLock { () -> (@Sendable () -> Void)? in
+            _calls.append(.close)
+            return _onClose
+        }
+        hook?()
     }
 
     public func reopenReaders() {
