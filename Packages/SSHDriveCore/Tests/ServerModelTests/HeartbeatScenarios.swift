@@ -595,4 +595,116 @@ final class HeartbeatScenarios: XCTestCase {
         }
         XCTAssertTrue(ran.contains("dash"), "dash is /bin/sh on this box and must have run")
     }
+
+    // MARK: - J19: how the wrapper's end reaches the client
+
+    /// **J19** (`SQ-089`): the wrapper's last kill is `kill -KILL -$$`, and a wrapper that
+    /// leads its process group is in that group, so the signal takes it down before its
+    /// `exit 0`. sshd makes the login shell the leader of a group of its own (`SQ-012`),
+    /// and `sh -s` - the wrapper - leads it where the login shell replaced itself with
+    /// `sh -s`, as bash, zsh and busybox ash do, and not where the login shell forked it,
+    /// as dash does. Under Tailscale SSH no session leads a group (`SQ-010`). sshd reports
+    /// the first as a session killed by a signal, which `ssh` returns as 255 (`SQ-011`);
+    /// the second ends 0.
+    ///
+    /// Each row runs the shipping wrapper under the profile's own login shell and process
+    /// group and ends it on EOF or on silence; how the session ended must be what the
+    /// profile's `wrapperEndStatus` says the client reads. Either way the child is
+    /// killed, and the stamp and the mark are gone: the `rm -f` ahead of the last kill
+    /// removes them, since the `EXIT` trap does not run on a `SIGKILL`.
+    func testJ19_aWrapperThatLeadsItsGroupEndsKilledAndOneThatDoesNotExitsZero() async throws {
+        let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
+        let dashLogin = ServerProfile.debian.with(name: "deb (dash login)", loginShell: .dash)
+        let rows: [(profile: ServerProfile, onSilence: Bool)] = [
+            (.debian, false),
+            (.debian, true),
+            (.debian.with(name: "deb (zsh login)", loginShell: .zsh), false),
+            (.alpine, false),
+            (dashLogin, false),
+            (dashLogin, true),
+            (.tailscaleSSH, false),
+        ]
+
+        struct Open {
+            var name: String
+            var profile: ServerProfile
+            var server: FakeSSHD
+            var channel: FakeExecChannel
+            var script: RemoteScript
+            var child: String
+        }
+        // Every row is opened and ended before any is waited on: a silent row takes the
+        // timeout, a tick and the kill's grace, and the rows need not take it in turn.
+        var open: [Open] = []
+        for (profile, onSilence) in rows {
+            let name = profile.name + (onSilence ? ", on silence" : ", on EOF")
+            if let reason = FakeSSHD.unavailabilityReason(for: profile) {
+                print("J19 skipped row (not faked): \(name): \(reason)")
+                continue
+            }
+            let server = try sshd(profile)
+            let child = marker()
+            let script = RemoteScript(
+                body: "printf '%s\\000' started; exec sleep \(child)", heartbeat: settings)
+            let channel = try await server.openExecChannel(script: script, readinessDeadline: 10)
+            let payload = try await channel.readPayload(timeout: 10)
+            XCTAssertEqual(
+                String(decoding: payload.prefix(while: { $0 != 0 }), as: UTF8.self), "started",
+                "\(name): the child has started")
+            if profile.sessionGrouping.isShared,
+                ProcessTable.processGroup(of: channel.pid) == channel.pid
+            {
+                channel.close()
+                print(
+                    "J19 skipped row (not faked): \(name): this box's posix_spawn would not "
+                        + "put the session into the shared group, so SQ-010 cannot be staged here")
+                continue
+            }
+            if !onSilence { channel.endInput() }
+            open.append(
+                Open(
+                    name: name, profile: profile, server: server, channel: channel,
+                    script: script, child: child))
+        }
+
+        // The timeout, one tick, the kill's grace, and slack for a busy box.
+        let bound = Double(settings.timeoutSeconds + settings.intervalSeconds) + 2 + 5
+        var ran: [String] = []
+        for row in open {
+            defer { row.channel.close() }
+            let ended = await waitUntil({ row.channel.exitStatus() != nil }, timeout: bound)
+            let exit = try XCTUnwrap(
+                row.channel.exitStatus(), "\(row.name): the session ended (\(ended))")
+            print(
+                "J19 \(row.name): status \(exit.status), signal "
+                    + (exit.signal.map(String.init) ?? "none"))
+            let leads = row.profile.wrapperLeadsItsProcessGroup
+            if leads {
+                XCTAssertEqual(
+                    exit.signal, SIGKILL,
+                    "\(row.name): the wrapper leads its group and its last kill takes it")
+            } else {
+                XCTAssertEqual(
+                    exit, ProcessExit(status: 0),
+                    "\(row.name): the wrapper leads no group and reaches its `exit 0`")
+            }
+            // What `ssh` makes of it: a session killed by a signal is 255 (`SQ-011`).
+            let client: Int32 = exit.signal == nil ? exit.status : 255
+            XCTAssertEqual(client, row.profile.wrapperEndStatus, "\(row.name): the model agrees")
+
+            let killed = await waitUntil(
+                { Self.count(matching: "sleep \(row.child)") == 0 }, timeout: 5)
+            XCTAssertTrue(killed, "\(row.name): the child is killed either way")
+            let made =
+                (try? FileManager.default.contentsOfDirectory(
+                    atPath: row.server.temporaryDirectory.path)) ?? []
+            XCTAssertEqual(
+                made.filter { $0.hasPrefix("sshdrive-hb-\(row.script.sentinel.short).") }, [],
+                "\(row.name): the stamp and the mark are removed before the last kill")
+            ran.append(row.name)
+        }
+        XCTAssertTrue(
+            ran.contains("deb, on EOF"), "bash and dash are on this box and must have run")
+        XCTAssertTrue(ran.contains("deb (dash login), on EOF"))
+    }
 }

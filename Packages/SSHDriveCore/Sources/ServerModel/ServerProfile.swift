@@ -115,6 +115,19 @@ public enum LoginShell: String, Sendable, Equatable, CaseIterable {
     /// True where the rc file leaves a background child holding stdout, so a reader that
     /// waits for EOF hangs for ever (`SQ-016`).
     public var holdsStdoutOpen: Bool { self == .bashBackgroundHolder }
+
+    /// Whether `<shell> -c 'sh -s'` replaces itself with `sh` rather than forking it
+    /// (`SQ-089`). sshd makes the login shell the leader of the session's process group
+    /// (`SQ-012`), so this decides whether `sh -s`, and the heartbeat wrapper it runs,
+    /// leads that group. bash 5.2.21 and 3.2.57, zsh 5.9 and busybox ash 1.36.1 replace
+    /// themselves, bash after reading a `.bashrc` too; dash 0.5.12, tcsh 6.24.10 and
+    /// fish 3.7.0 fork.
+    public var execsItsCommand: Bool {
+        switch self {
+        case .bashQuiet, .bashNoisy, .bashBackgroundHolder, .zsh, .busyboxAsh: return true
+        case .dash, .tcsh, .fish, .none: return false
+        }
+    }
 }
 
 /// Which real shell on this box runs a `ServerModel` script.
@@ -409,6 +422,21 @@ public struct ServerProfile: Sendable, Equatable {
 
     /// Whether the account has a usable shell at all (`SQ-013`).
     public var hasShellAccess: Bool { forceCommand == nil && loginShell != .none }
+
+    /// Whether an exec channel's `sh -s`, and so the heartbeat wrapper, leads its process
+    /// group: sshd gave the session one (`SQ-012`) and the login shell replaced itself
+    /// with `sh -s` rather than forking it (`SQ-089`). Under Tailscale SSH no session
+    /// leads a group at all (`SQ-010`).
+    public var wrapperLeadsItsProcessGroup: Bool {
+        !sessionGrouping.isShared && loginShell.execsItsCommand
+    }
+
+    /// The exit status a mux client reports for an exec channel whose heartbeat wrapper
+    /// has ended - on EOF, on the silence timeout, or with its child gone (`SQ-089`).
+    /// The wrapper's last kill is `kill -KILL -$$`: one that leads its group is killed by
+    /// it before its `exit 0`, and `ssh` reports a remote command killed by a signal as
+    /// 255 with nothing on stderr (`SQ-011`). One that leads no group reaches the `exit 0`.
+    public var wrapperEndStatus: Int32 { wrapperLeadsItsProcessGroup ? 255 : 0 }
 }
 
 /// The `extensions` list as flags, without importing `SFTP` into every reader.

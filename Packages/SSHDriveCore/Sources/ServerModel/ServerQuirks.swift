@@ -59,6 +59,10 @@ public enum ServerQuirks {
     public static let signalKillIs255WithNoStderr: ServerQuirkID = "SQ-011"
     /// OpenSSH gives each session a process group of its own.
     public static let opensshGivesASessionItsOwnGroup: ServerQuirkID = "SQ-012"
+    /// A heartbeat wrapper that leads its process group takes itself down with its last
+    /// `kill -KILL -$$`, and the client sees 255 with nothing on stderr; one that leads no
+    /// group reaches its `exit 0`.
+    public static let wrapperKillsItselfWhereItLeadsItsGroup: ServerQuirkID = "SQ-089"
     /// Writing over a running executable fails `ETXTBSY`.
     public static let etxtbsyOverARunningBinary: ServerQuirkID = "SQ-032"
     /// `mkdir`'s attributes go through the server's umask.
@@ -194,7 +198,8 @@ public enum ServerQuirks {
         mminMissesCtimeOnly, findTimeTestCostsAStat, findHasNoPortableDashDash,
         containersShareTheHostClock, nonUTF8RootCannotReachFind,
         backgroundChildSurvivesAKill, clientAliveDoesNotReap, tailscaleSharesTheProcessGroup,
-        signalKillIs255WithNoStderr, opensshGivesASessionItsOwnGroup, etxtbsyOverARunningBinary,
+        signalKillIs255WithNoStderr, opensshGivesASessionItsOwnGroup,
+        wrapperKillsItselfWhereItLeadsItsGroup, etxtbsyOverARunningBinary,
         mkdirGoesThroughTheUmask, killedWrapperLeavesItsFIFO, helperDiesWithTheRelay,
         oneStaticBinaryOnGlibcAndMusl, versionDigestsItsOwnExecutable,
         forceCommandAnswersPlainText, noisyRCBreaksTheExternalSFTPServer,
