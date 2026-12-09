@@ -208,8 +208,10 @@ to behave, with the version's quirk table deciding every difference.
 
 The agent on the other side is `ModelAgent`: a scripted `AgentChannel` whose answers come from a
 real `IndexWriter` on a real SQLite file. "An index with rows the replica lacks" means real rows,
-and the extension's reader reads the same file. Only two things are scripted: whether the agent is
-reachable, and what it answers to `indexReady`.
+and the extension's reader reads the same file. What is scripted is whether the agent is
+reachable, what it answers to `indexReady`, and any answer a scenario is about in place of the
+index's: a create's, a modification's or a reimported item's reply, or a listing or a fetch that
+fails.
 
 ```swift
 let harness = try ScenarioHarness(macOS: .v26_4)
@@ -222,7 +224,7 @@ XCTAssertEqual(harness.finderListing(), ["note.txt"])
 
 | Part | What it simulates |
 |---|---|
-| `FileProviderD` | the replica (a tree of items with `isDownloaded`, size, versions, xattrs, `tagData`, content policy and pending state), the domain list, the working-set change stream, the sync-anchor bookkeeping, the pending-operation queue with its retry schedules, the error throttler, the download scheduler with its concurrency ceiling, and the trash node. It calls `ProviderCore` exactly as fileproviderd calls the extension, including launching a fresh provider instance for every working-set signal |
+| `FileProviderD` | the replica (a tree of items with `isDownloaded`, size, versions, xattrs, `tagData`, content policy and pending state), the domain list, the working-set change stream, the sync-anchor bookkeeping, the pending-operation queue with its retry schedules, the operations it holds after `.cannotSynchronize`, `reimportItems(below:)`, the error throttler, the download scheduler with its concurrency ceiling, and the trash node. It calls `ProviderCore` exactly as fileproviderd calls the extension, including launching a fresh provider instance for every working-set signal |
 | `Finder` | the user: `open`, `read`, `openAtOnce`, `create`, `symlink`, `duplicate`, `save` (the atomic-save shape), `rename`, `chmod`, `tag`, `setExtendedAttribute`, `delete`, a `walk` answered from the replica that never reaches the extension, and `contextMenu(for:)`, which evaluates an action's activation rule the way `fileproviderctl evaluate` does |
 | `Launchd` | the agent job, `RunAtLoad`, `KeepAlive`/`SuccessfulExit`, SIGTERM, the login-item record, `unregister`'s asynchrony and the launch-constraint window, bundle replacement, quarantine and the plugin registration that depends on it |
 
@@ -251,16 +253,22 @@ a supported version fails loudly with the id rather than quietly taking someone'
 `MacOSVersion` has two columns, `26.4` and `26.6`, identical unless a quirk says otherwise. macOS
 14 and 15 are the supported minimum and nothing has been measured on either. Every empty cell in
 the catalogue is that work item, and a scenario reaching for one of those columns fails rather
-than guesses.
+than guesses. `MQ-087`, `MQ-088` and `MQ-089` were measured on 27.2 alone, which has no column:
+the model carries them on both, and `QuirkCatalogueTests` fails a row like them that is carried
+without a `confidence:` note.
 
-Where a value was taken once, or bracketed rather than measured, the rule that reads it and the
-catalogue row both carry a `confidence:` note. Five do:
+Where a value was taken once, bracketed rather than measured, or carried onto a column nobody
+measured, the rule that reads it and the catalogue row both carry a `confidence:` note. Eight do:
 
 - the window in which an eviction straight after a `modifyItem` reply is refused (`MQ-017`)
 - the single deferred atime advance (`MQ-022`)
 - the reading that the dividing line in `MQ-029` is a new container rather than a new item
 - the unpin settle window (`MQ-034`)
 - the length of the window `unregister()` leaves open (`MQ-063`)
+- the hold on an operation that failed `.cannotSynchronize` (`MQ-087`)
+- a held listing in the pending set, and the 15-66 ms before a signal's retry, of which the model
+  takes the slowest (`MQ-088`)
+- what a reimport offers and how each reply settles an item (`MQ-089`)
 
 ## `ServerModel`
 
@@ -468,7 +476,9 @@ The models name the ids they read: `SystemModel`'s `Quirks.swift` and `QuirkCata
 `ServerModel`'s `ServerQuirks.swift`. Two tests keep the halves from drifting:
 
 - `QuirkCatalogueTests` asserts that every id the macOS model resolves is a row of
-  [macos.md](../quirks/macos.md) and that every id resolves on both columns.
+  [macos.md](../quirks/macos.md), that every id resolves on both columns, that a row whose `26.4`
+  cell is empty carries a `confidence:` note wherever the model uses it, and that the delays it
+  takes from `MQ-088` and `MQ-089` are the rows'.
 - `ServerProfileScenarios` asserts that every id `ServerModel` implements is a row of
   [servers.md](../quirks/servers.md) and that every profile cites only implemented ids.
 
@@ -545,6 +555,7 @@ fault they apply.
 | A8 | A 60 s `enumerateItems` is not taken away |
 | A9 | The working set enumerates no items |
 | A10 | A save anchors nothing for its directory |
+| A11 | A listing refused `.cannotSynchronize` waits for the signal |
 | A13 | An expiry reports a deletion whose anchor was pruned |
 
 ### B - trash
@@ -566,6 +577,7 @@ fault they apply.
 | C5 | An agent error survives the trip |
 | C6 | A stalled replica call must not wedge the agent |
 | C7 | A torn-down instance reports `exited`, not `closed` |
+| C9 | A reimport settles each item by its reply |
 
 ### D - writes, conflicts, atomicity
 

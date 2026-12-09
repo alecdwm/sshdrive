@@ -138,7 +138,11 @@ final class TrashAndSymlinkScenarios: XCTestCase {
         XCTAssertNil(
             try harness.writer.item(path: Data("escape".utf8)),
             "and neither target ever left the Mac")
-        XCTAssertEqual(domain.pendingIdentifiers, [], "nor is it queued for ever")
+        XCTAssertFalse(domain.hasPendingWrites, "nor is it re-offered")
+        XCTAssertEqual(
+            Set(domain.pendingItems.map(\.identifier)), [bad, absolute],
+            "MQ-087, MQ-088: each waits, held, for a .cannotSynchronize signal")
+        XCTAssertTrue(domain.pendingItems.allSatisfy { $0.uploadingErrorCode == -2005 })
     }
 
     // MARK: M4 - what the system makes of a link we serve

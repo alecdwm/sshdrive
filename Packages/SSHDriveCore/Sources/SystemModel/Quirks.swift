@@ -10,7 +10,9 @@ import Foundation
 /// quirk says otherwise** - the catalog records which version each behaviour was measured
 /// on, and nothing measured so far differs between the two. `MQ-005` is the one row whose
 /// measurement came from 26.6; nothing about it suggests 26.4 behaves differently and 26.4
-/// is where the reproduction ran, so it covers both.
+/// is where the reproduction ran, so it covers both. `MQ-087`, `MQ-088` and `MQ-089` were
+/// measured on 27.2 alone, with 26.4 left empty in the catalogue; the model carries them on
+/// both columns, and each measurement's source says so with a `confidence:` note.
 public enum MacOSVersion: String, CaseIterable, Sendable, Hashable {
     case v26_4 = "26.4"
     case v26_6 = "26.6"
@@ -221,6 +223,47 @@ extension QuirkTable {
                     source: "measured 2026-09-04; gotcha 58")
             ]),
         Quirk(
+            id: .cannotSynchronizeIsHeldUntilSignalled,
+            statement:
+                "An operation that failed .cannotSynchronize is not retried until the provider "
+                + "calls signalErrorResolved(.cannotSynchronize), which retries every such "
+                + "operation in the domain once.",
+            measurements: [
+                QuirkMeasurement(
+                    versions: bothVersions, value: .bool(true),
+                    source:
+                        "measured on macOS 27.2, 2026-12-08 and 2026-12-09; gotcha 117 "
+                        + "(confidence: neither 26.4 nor 26.6 was measured, and the model "
+                        + "carries the 27.2 reading on both)")
+            ]),
+        Quirk(
+            id: .heldListingIsAPendingDownload,
+            statement:
+                "A listing held after failing .cannotSynchronize sits in "
+                + "enumeratorForPendingItems() as a download with no error, and a held save as "
+                + "an upload with its error.",
+            measurements: [
+                QuirkMeasurement(
+                    versions: bothVersions, value: .bool(true),
+                    source:
+                        "measured on macOS 27.2, 2026-12-08; gotcha 122 (confidence: neither "
+                        + "26.4 nor 26.6 was measured, and the model carries the 27.2 reading "
+                        + "on both)")
+            ]),
+        Quirk(
+            id: .cannotSynchronizeRetryDelay,
+            statement:
+                "Each signalErrorResolved(.cannotSynchronize) was followed 15-66 ms later by "
+                + "one retry of every held save and every held listing.",
+            measurements: [
+                QuirkMeasurement(
+                    versions: bothVersions, value: .duration(0.066),
+                    source:
+                        "measured on macOS 27.2, 2026-12-08, and within 5 ms in MQ-087's run; "
+                        + "the model retries at the slowest (confidence: neither 26.4 nor 26.6 "
+                        + "was measured)")
+            ]),
+        Quirk(
             id: .syncAnchorExpiredIsReAsked,
             statement:
                 "syncAnchorExpired makes the system re-ask from a fresh anchor rather than "
@@ -278,4 +321,7 @@ extension QuirkID {
     public static let believesReturnedVersions: QuirkID = "MQ-013"
     public static let signalErrorResolvedIsTheOnlyFlush: QuirkID = "MQ-037"
     public static let killsIdleInstances: QuirkID = "MQ-073"
+    public static let cannotSynchronizeIsHeldUntilSignalled: QuirkID = "MQ-087"
+    public static let heldListingIsAPendingDownload: QuirkID = "MQ-088"
+    public static let cannotSynchronizeRetryDelay: QuirkID = "MQ-088.retry"
 }

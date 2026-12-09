@@ -137,6 +137,34 @@ extension QuirkTable {
                     versions: bothVersions, value: .bool(true),
                     source: "measured 2026-09-04; gotcha 61")
             ]),
+        Quirk(
+            id: .reimportOffersEachItemAsACreate,
+            statement:
+                "reimportItems(below:) offers the item and everything below it on disk as "
+                + "createItems with mayAlreadyExist, a parent before its children; the reply "
+                + "settles each one, the returned item replacing the disk's and no item with no "
+                + "error removing it from disk; then the root, the item and the directories "
+                + "below it are listed again.",
+            measurements: [
+                QuirkMeasurement(
+                    versions: bothVersions, value: .bool(true),
+                    source:
+                        "measured on macOS 27.2, 2026-12-09, the reply with no item on a "
+                        + "dataless file alone; gotcha 122 (confidence: neither 26.4 nor 26.6 "
+                        + "was measured, and the model carries the 27.2 reading on both)")
+            ]),
+        Quirk(
+            id: .shouldFetchContentFetchDelay,
+            statement:
+                "With shouldFetchContent in a create's reply the system fetched the item within "
+                + "20 ms.",
+            measurements: [
+                QuirkMeasurement(
+                    versions: bothVersions, value: .duration(0.02),
+                    source:
+                        "measured on macOS 27.2, 2026-12-09 (confidence: neither 26.4 nor 26.6 "
+                        + "was measured)")
+            ]),
     ]
 
     // MARK: Eviction, content policy and pinning
@@ -625,6 +653,8 @@ extension QuirkID {
     public static let renameIsOneModifyItem: QuirkID = "MQ-048"
     public static let atomicSaveKeepsTheIdentifier: QuirkID = "MQ-049"
     public static let pendingEditOnAGoneItemIsReOfferedAsACreate: QuirkID = "MQ-080"
+    public static let reimportOffersEachItemAsACreate: QuirkID = "MQ-089"
+    public static let shouldFetchContentFetchDelay: QuirkID = "MQ-089.fetch"
 
     // Eviction, content policy and pinning
     public static let evictAfterAModifyIsRefused: QuirkID = "MQ-017"

@@ -37,6 +37,8 @@ public enum ModelCall: Equatable, Sendable {
     case trashRemovedFromMount
     /// `add(domain)` with an identifier the system already holds (`MQ-051`).
     case domainRenamedInPlace(from: String, to: String)
+    /// `reimportItems(below:)` on an item (`MQ-089`).
+    case reimportItems(below: String)
 }
 
 /// The simulated fileproviderd (docs/design/testing.md).
@@ -169,10 +171,21 @@ public final class ModelDomain: ProviderDomainSignalling {
     /// Writes that failed `.cannotSynchronize`, held until the provider signals that
     /// error resolved (`MQ-087`).
     public internal(set) var throttledWrites: [PendingWrite] = []
+    /// Containers whose listing failed `.cannotSynchronize`, held the same way (`MQ-087`).
+    public internal(set) var heldListings: [ProviderItemIdentifier] = []
     var nextWriteSequence = 0
     var nextLocalIdentifier = 0
     /// Every offer of every write, in order, for a scenario to read the schedule off.
     public internal(set) var writeOffers: [WriteOffer] = []
+
+    // MARK: Reimports (`MQ-089`)
+
+    /// The items a reimport has still to offer, by the identifier the replica held each
+    /// under when the reimport started.
+    var reimportWaiting: Set<ProviderItemIdentifier> = []
+    /// The item each running reimport was asked for, under the identifier its reply gave
+    /// it, so the listing that ends the reimport starts in the right place.
+    var reimportTops: [ProviderItemIdentifier] = []
 
     // MARK: Downloads (`MQ-031`, `MQ-032`, `MQ-036`)
 
@@ -355,6 +368,7 @@ public final class ModelDomain: ProviderDomainSignalling {
                     self.enumeratePages(enumerator, container: container, page: next)
                     return
                 }
+                self.heldListings.removeAll { $0 == container }
                 // The container enumerator is given an anchor of its own, which the system
                 // holds and, in practice, never comes back with (`MQ-001`).
                 self.calls.append(.currentSyncAnchor(enumerator: container.rawValue))
@@ -363,7 +377,17 @@ public final class ModelDomain: ProviderDomainSignalling {
                 }
             },
             onFailure: { [weak self] failure in
-                self?.calls.append(.enumerationFailed(String(describing: failure)))
+                guard let self else { return }
+                self.calls.append(.enumerationFailed(String(describing: failure)))
+                // `MQ-087`: a listing that fails `.cannotSynchronize` is not asked for again,
+                // by a signal, a new instance or time, until the provider signals that error
+                // resolved. confidence: measured on 27.2 alone.
+                if failure == .cannotSynchronize,
+                    self.quirks.bool(.cannotSynchronizeIsHeldUntilSignalled),
+                    !self.heldListings.contains(container)
+                {
+                    self.heldListings.append(container)
+                }
             })
         // `MQ-007`: the system does not time out an enumerateItems held the full 60 s, it
         // takes the answer, and it leaves the extension process running. The model has no
@@ -371,6 +395,23 @@ public final class ModelDomain: ProviderDomainSignalling {
         // assertion, not a tolerance.
         enumerator.enumerateItems(for: observer, startingAt: page)
         clock.drain()
+    }
+
+    /// One retry of a held listing, from its first page (`MQ-087`). A failure holds it
+    /// again and a listing that finishes takes it out of the pending set.
+    func retryHeldListing(_ container: ProviderItemIdentifier) {
+        guard heldListings.contains(container) else { return }
+        let service = liveProvider()
+        guard let enumerator = try? service.enumerator(for: container) else { return }
+        enumeratePages(enumerator, container: container, page: nil)
+    }
+
+    /// Lists a container the system has listed before, as it does when a reimport ends
+    /// (`MQ-089`). Apart from that and a held listing's retry, a container is listed once,
+    /// through `openFolder` (`MQ-001`).
+    func relist(_ container: ProviderItemIdentifier) {
+        enumeratedContainers.remove(container)
+        openFolder(container)
     }
 
     /// What one `enumerateItems` answered, for a scenario to assert on.
@@ -593,11 +634,12 @@ public final class ModelDomain: ProviderDomainSignalling {
     // MARK: ProviderDomainSignalling - what the extension calls on us
 
     /// `MQ-037`: this, and only this, lifts the backoff. For `.cannotSynchronize` it
-    /// retries the writes that failed with it, and nothing else (`MQ-087`).
+    /// retries the writes and the listings that failed with it, and nothing else
+    /// (`MQ-087`).
     public func signalErrorResolved(_ failure: ProviderFailure) {
         calls.append(.signalErrorResolved)
         if failure == .cannotSynchronize {
-            retryThrottledWritesAfterErrorResolved()
+            retryHeldOperationsAfterErrorResolved()
             return
         }
         guard failure == .serverUnreachable else { return }
