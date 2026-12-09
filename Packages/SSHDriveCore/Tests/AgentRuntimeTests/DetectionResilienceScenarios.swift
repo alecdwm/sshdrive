@@ -2316,6 +2316,136 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: H30 / H31 - a listing the connection failed at tier 2
+
+        /// `docs` pinned and listed, and sent to the helper as a recursive root by the
+        /// next cycle, so a change in it reaches the agent as an event (J20's setup).
+        private static func pinDocsAtTheHelper(
+            _ harness: ResilienceHarness, _ what: String,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws {
+            let base = harness.base
+            _ = try await harness.perform("sshdrive pin nas docs") {
+                _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+            }
+            let runtime = try await harness.currentRuntime()
+            try await harness.perform("listing docs") {
+                _ = await runtime.listOne(Data("docs".utf8))
+            }
+            let host = harness.host
+            let sent = try await harness.run(
+                until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
+                within: 130)
+            #expect(
+                sent, "\(what): the next cycle sent the helper the pin",
+                sourceLocation: sourceLocation)
+        }
+
+        /// Whether the detector's last cycle was a full one that gave one of `reasons`. A
+        /// full sweep that cannot run is answered by a listing of every root at tier 0, so
+        /// the cycle's reason, not the host's sweep count, says the request was answered.
+        private static func lastCycleAnswered(
+            _ harness: ResilienceHarness, _ reasons: [String]
+        ) async -> Bool {
+            let last = await harness.detectorStatus()["lastCycle"] as? [String: Any]
+            guard last?["full"] as? Bool == true, let given = last?["reason"] as? String
+            else { return false }
+            return reasons.contains { given.contains($0) }
+        }
+
+        /// What the last full cycle may name once a lost listing has been answered. The
+        /// sweep the listing asks for finds the dead channel and reconnects, and the
+        /// reconnect asks for a full sweep of its own, which runs as soon as that cycle ends
+        /// (H27): the last cycle is either. Without the request neither runs, since at tier
+        /// 2 nothing else goes to the server.
+        private static let answeredLostListing = [ChangeDetector.lostListingReason, "reconnect"]
+
+        /// **H30** - a batch of helper events whose listing the connection failed asks for
+        /// a full sweep at once. `docs` is pinned, so the helper watches it, and a file is
+        /// created there: the event reaches the agent, and the `opendir` of the listing it
+        /// asks for is never answered. The request misses its deadline, which takes the
+        /// SFTP channel and leaves the master and the helper's stream up, so nothing
+        /// reconnects and nothing else asks for a sweep. The full sweep the batch asks for
+        /// runs at once, its first SFTP call finds the dead channel and reconnects through
+        /// the breaker, and the cycle lists `docs` and gives the file its row. Otherwise
+        /// the file would wait for the next event in `docs` or the 30-minute insurance
+        /// sweep, since nothing else at tier 2 goes to the server.
+        @Test func h30AHelperBatchWhoseListingTheConnectionFailedAsksForAFullSweep() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await Self.pinDocsAtTheHelper(harness, "H30")
+                let host = harness.host
+                host.withholdReply(when: .sftpOpendir(pathSuffix: "/docs"))
+                host.writeFile("docs/new.txt", text: "november\n")
+                let found = try await harness.run(
+                    until: {
+                        guard await harness.indexRow("docs/new.txt") != nil else { return false }
+                        return await Self.lastCycleAnswered(harness, Self.answeredLostListing)
+                    },
+                    within: 60)
+                #expect(found, "H30: the full cycle the batch asked for listed docs, inside 60 s")
+                // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture.
+                #if !canImport(os)
+                    #expect(
+                        harness.log.entries.contains {
+                            $0.message.contains("SFTP request deadline missed")
+                        }, "H30: the batch's listing missed its deadline")
+                #endif
+                try await harness.run(for: 60)
+                await Self.expectConverged(harness, "H30")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **H31** - a full sweep at tier 2 whose listing the connection failed asks for
+        /// another at once. A file is written into the pinned `docs` below the model's
+        /// notifications, as a change the helper lost would be, so only a full pass finds
+        /// it. A full sweep prints it, and the `opendir` of its listing of `docs` is never
+        /// answered: the request misses its deadline, the master stays up, and the sweep
+        /// stores no stamp (H26). The full cycle it asks for runs as soon as the detector
+        /// may run one and lists `docs` with the file. Otherwise the file would wait for
+        /// the 30-minute insurance sweep.
+        @Test func h31AFullSweepWhoseListingTheConnectionFailedAsksForAnother() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                try await Self.pinDocsAtTheHelper(harness, "H31")
+                let host = harness.host
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                host.sftp.put(
+                    "docs/missed.txt", contents: Data("mike\n".utf8), mtime: Int64(host.serverNow))
+                host.withholdReply(when: .sftpOpendir(pathSuffix: "/docs"))
+                let cut = try await harness.perform("a full sweep whose listing goes unanswered") {
+                    await detector.runCycle(forceFull: true)
+                }
+                #expect(
+                    cut.listingsLostToTheConnection == 1,
+                    "H31: the listing of docs missed its deadline")
+                #expect(await harness.indexRow("docs/missed.txt") == nil, "H31: no row yet")
+
+                await detector.setPaused(false)
+                let found = try await harness.run(
+                    until: {
+                        guard await harness.indexRow("docs/missed.txt") != nil else {
+                            return false
+                        }
+                        return await Self.lastCycleAnswered(harness, Self.answeredLostListing)
+                    },
+                    within: 30)
+                #expect(found, "H31: the full cycle it asked for listed docs, inside 30 s")
+                try await harness.run(for: 60)
+                await Self.expectConverged(harness, "H31")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: J20 - a directory the helper cannot read
 
         /// **J20** - a pinned `docs` at tier 2 on a server whose helper watches with

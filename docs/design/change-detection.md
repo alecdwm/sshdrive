@@ -309,9 +309,13 @@ server that tier 1 otherwise does not. It is not used.
   listing that failed for the directory's own sake holds nothing back, since the index keeps the
   directory's error until it lists ([what every tier produces](#what-every-tier-produces)), and
   neither does a directory the sweep cannot read ([below](#a-directory-the-sweep-cannot-read)).
-- At tier 2 only a full sweep stores the value, so what a batch of helper events could not list
-  for want of a connection is inside the next full sweep's window: the one the stream's end asks
-  for when the connection went, and the 30-minute insurance pass at the latest.
+- At tier 2 only a full sweep stores the value, so what a batch of helper events could not list for
+  want of a connection is inside the next full sweep's window. The batch asks for that sweep, and
+  so does a full sweep whose own listing the connection failed (`H30`, `H31`). It runs at once
+  while the gate holds the connection: a request that missed its deadline takes its SFTP channel
+  and leaves the master up, so nothing reconnects until an SFTP call finds the channel dead, and at
+  tier 2 nothing else makes one before the 30-minute insurance pass. The full sweep's own calls do.
+  A gate that holds no connection dropped it itself, and the reconnect asks for its own full sweep.
 
 A window starting at a time read off the Mac's clock would miss every change on a server running
 a few minutes behind until the 30-minute insurance sweep. Duplicates from the overlap are harmless

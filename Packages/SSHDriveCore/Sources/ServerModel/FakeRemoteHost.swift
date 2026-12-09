@@ -576,6 +576,25 @@ public final class FakeRemoteHost: @unchecked Sendable {
         for entry in fired { severConnections(stderr: entry.stderr) }
     }
 
+    private var _withheldReplies: [Trigger] = []
+
+    /// The first SFTP request `trigger` names is never answered, while its channel and
+    /// the connection stay up: a server that takes the request and then says nothing.
+    /// The client meets it as that request's deadline and nothing else. One-shot.
+    public func withholdReply(when trigger: Trigger) {
+        lock.withLock { _withheldReplies.append(trigger) }
+    }
+
+    /// Whether the request `happened` names is to go unanswered. Takes the trigger that
+    /// says so.
+    func withholds(_ happened: (Trigger) -> Bool) -> Bool {
+        lock.withLock {
+            guard let index = _withheldReplies.firstIndex(where: happened) else { return false }
+            _withheldReplies.remove(at: index)
+            return true
+        }
+    }
+
     // MARK: Timed faults
 
     private var timers: [Task<Void, Never>] = []
@@ -1004,6 +1023,7 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
                 if let happened = FakeRemoteHost.moment(of: packet) {
                     host?.fire(happened)
                     guard self?.alive == true else { return }
+                    if host?.withholds(happened) == true { continue }
                 }
                 let reply = server.answer(packet)
                 stream.emit(reply)
