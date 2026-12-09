@@ -690,6 +690,14 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     /// is untouched.
     func freeze() { lock.withLock { frozen = true } }
 
+    /// One `error` or `overflow` line (`FakeRemoteHost.helpersReport`).
+    func report(_ report: FakeRemoteHost.HelperReport) {
+        switch report {
+        case .error(let message): emit(["op": "error", "message": message])
+        case .overflow(let reason): emit(["op": "overflow", "reason": reason])
+        }
+    }
+
     /// `kill -9` of the helper: the wrapper sees its child gone and ends the channel, with
     /// nothing on stderr (`SQ-089`).
     func kill() { finish(status: host.profile.wrapperEndStatus) }
