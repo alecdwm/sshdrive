@@ -145,17 +145,20 @@ code even over ssh) and rewrites the manifest over all of them
 
 ## Tests
 
-`cargo test` in this directory. 69 tests, no network and no server: the protocol's
-framing and escaping, the coalescer's merge table, the sweep against a real temporary
-tree (depth, the ctime window, exclusions, the ignore list, a symlinked directory, a
-fifo, the directories it cannot read), the inotify watcher against a real temporary tree
-(create/modify/rename/delete, a `chmod`, a new subdirectory under a recursive root, a
-burst coalescing to one line, a move out of the watched set, a root inside an excluded
-subtree, a root deleted or renamed where nothing watches its parent), the root set
-exactly as the agent sends it on stdin and on the argv, the stdin control framing, and
-SHA-256 against the published vectors.
+`cargo test` in this directory: 80 tests on Linux and 72 on macOS, no network and no
+server. They cover the protocol's framing and escaping, the coalescer's merge table,
+the sweep against a real temporary tree (depth, the ctime window, exclusions, the
+ignore list, a symlinked directory, a fifo, the directories it cannot read), the root
+set exactly as the agent sends it on stdin and on the argv, the stdin control framing,
+the descriptor limit the helper raises at startup, SHA-256 against the published
+vectors, and the watcher against a real temporary tree. The inotify watcher's tests
+cover create/modify/rename/delete, a `chmod`, a new subdirectory under a recursive
+root, a burst coalescing to one line, a move out of the watched set, a root inside an
+excluded subtree and a root deleted or renamed where nothing watches its parent; both
+watchers' cover a directory that loses read or search permission, one refused a watch
+or past the limit on watches or descriptors, and what changed in it meanwhile.
 
-The kqueue build is compiled for FreeBSD and macOS but is **not** exercised anywhere: the
-testbed is Linux containers and the build VM cannot host a BSD. Its tests are the Linux ones
-by construction, which is not the same thing, and the kqueue path has never run on a BSD; see
-`docs/design/future-work.md`.
+The watcher's tests are per build: the inotify build's run on Linux, the kqueue build's on
+macOS, and `.github/workflows/helper.yml` runs `cargo test` and `cargo clippy` on a runner of
+each. No BSD runs them: the testbed is Linux containers and the build VM cannot host a BSD, so
+the kqueue path has never run on a BSD; see `docs/design/future-work.md`.

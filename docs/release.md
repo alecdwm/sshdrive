@@ -65,12 +65,14 @@ rendered cask, which is not the same check.
 | Job | Where | What |
 |---|---|---|
 | `check` | `swift:6.3-noble` on ubuntu | the tag-and-`VERSION` check, `scripts/set-version.sh --check`, `swift test` in `Packages/SSHDriveCore` |
-| `helper` | `.github/workflows/helper.yml` | `cargo test`, `cargo clippy`, then the five helper binaries and `manifest.json` as the `helper-bundle` artifact |
+| `helper` | `.github/workflows/helper.yml` | `cargo test` and `cargo clippy` on ubuntu and on `macos-26`, then the five helper binaries and `manifest.json` as the `helper-bundle` artifact |
 | `release` | `macos-26` | `scripts/release.sh` with the secrets below: xcodegen, `xcodebuild -configuration Release`, embed the helper, Developer ID sign with the hardened runtime, DMG, notarize, staple, `spctl --assess`. Uploads the DMG and creates the GitHub release |
 | `tap` | ubuntu | renders `packaging/cask/sshdrive.rb` with the new version and the DMG's sha256 and pushes it to `alecdwm/homebrew-tap` as `Casks/sshdrive.rb`, commit message `sshdrive <version>` |
 
 `release` needs both `check` and `helper`, and `helper` builds nothing until its own
-`cargo test` and `cargo clippy` pass, so nothing is published before the tests are green.
+`cargo test` and `cargo clippy` pass on both runners, so nothing is published before the tests
+are green. Both are needed because the helper's two watchers are two builds: inotify compiles
+only on Linux and kqueue only on macOS and the BSDs.
 
 `release` runs on `macos-26` because that image carries Xcode 26, which the project is built
 and tested with. `macos-15` tops out at Xcode 16.
