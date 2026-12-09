@@ -142,7 +142,10 @@ user action.
 
 ## Exit classification
 
-stderr is kept for `sshdrive status` in every case.
+stderr is kept for `sshdrive status` in every case. Each child's stderr is read on a thread of its
+own, and an exit can be seen before that thread has read the lines `ssh` wrote just before it,
+which are the ones the class rests on. So every read of stderr first takes what the pipe still
+holds: once the exit is seen, a classification has everything `ssh` wrote.
 
 | What happened | Classified as | What follows |
 |---|---|---|
