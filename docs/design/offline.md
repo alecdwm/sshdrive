@@ -86,6 +86,19 @@ The domain is reconnected by:
   killed left behind, or the extension's. A start that fails does the same and leaves no gate,
   because the next request is what starts the location again, and none reaches the agent while
   the domain is disconnected;
+- **the agent's look.** Every minute, on a timer that counts sleep, the agent asks the system
+  for its domains and settles every one the system holds in a state the agent did not put it
+  in. A disconnect it did not make is lifted while the location's gate has no stop that
+  disconnects: the extension's, from a moment it could not reach an agent that was running all
+  along. Nothing else would lift that one, because the system starts no extension for a
+  disconnected domain, so no request arrives, and a connection that never dropped runs no
+  reconnect sequence; `domains()` reports the extension's disconnect at once (MQ-094). The
+  system also posts `NSFileProviderDomainDidChange` to the agent for it, but it posts that for
+  the agent's own calls too, and the timer is what bounds how often a domain the extension
+  keeps disconnecting is handed back: an extension that can never reach the running agent - a
+  peer the agent refuses, which `sshdrive doctor` reports - disconnects the domain again at its
+  next call, and the look reconnects it at most once a minute. A disconnect of the agent's own
+  that the system no longer holds is made again;
 - **the agent exiting.** It reconnects every domain it disconnected. A disconnect outlives the
   agent (MQ-091), and while one lasts no extension runs that could say the agent is missing.
 

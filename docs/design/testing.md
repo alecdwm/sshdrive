@@ -649,6 +649,7 @@ fault they apply.
 | F18 | A read that ends leaves no timer behind |
 | F19 | A stop only the user can end disconnects the domain |
 | F20 | The domain reconnects when the location can connect |
+| F21 | The agent lifts a disconnect it did not make |
 
 ### G - eviction and pinning
 

@@ -3,6 +3,7 @@ import AgentRuntime
 import AgentRuntimeTestSupport
 import Config
 import Foundation
+import ProviderCore
 import SSHProcess
 import Testing
 
@@ -253,6 +254,60 @@ extension AgentScenarios {
                     "F20: \(left) was left on the domain")
                 await harness.manager.shutdownAll()
             }
+        }
+
+        /// **F21** - the agent lifts a disconnect it did not make at its next look at the
+        /// domains, and leaves its own as it is.
+        ///
+        /// The extension disconnects its domain when a call to the agent fails, and
+        /// nothing tells the agent: the system starts no extension for a disconnected
+        /// domain, so no request arrives (`MQ-091`), and a connection that never dropped
+        /// runs no reconnect sequence. The agent asks the system for its domains every
+        /// minute, which reports the extension's disconnect at once (`MQ-094`), and lifts a
+        /// disconnect it did not make while the location's gate has no
+        /// stop that disconnects. Its own disconnect stays through every look, and one of
+        /// its own that the system no longer holds is made again.
+        @Test func f21TheAgentLiftsADisconnectItDidNotMake() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas")
+            try await Self.start(harness.manager)
+            await harness.installSystemObservers()
+            await harness.quiesceConnects()
+            let gate = try #require(await harness.manager.gate(locationID: location.id))
+            #expect(await gate.isConnected)
+
+            // The extension could not reach the agent for a moment; the agent's connection
+            // never dropped.
+            harness.replica.stageDisconnect(
+                locationID: location.id, reason: ProviderService.agentMissingMessage)
+            await harness.clock.advanceAndSettle(DomainManager.domainLookSeconds - 5)
+            #expect(harness.replica.isDisconnected(locationID: location.id))
+            await harness.clock.advanceAndSettle(10)
+            await harness.settle { !harness.replica.isDisconnected(locationID: location.id) }
+            #expect(
+                !harness.replica.isDisconnected(locationID: location.id),
+                "F21: the look left the extension's disconnect in place")
+            #expect(harness.replica.connectionCalls(locationID: location.id) == [nil])
+
+            // The agent's own disconnect stays through the looks.
+            harness.launcher.fail(
+                classification: .passwordRefused, stderr: "Permission denied (password).")
+            await gate.drop(reason: "F21")
+            await harness.settle { harness.replica.isDisconnected(locationID: location.id) }
+            let own = harness.replica.connectionCalls(locationID: location.id)
+            await harness.clock.advanceAndSettle(DomainManager.domainLookSeconds * 3)
+            #expect(harness.replica.connectionCalls(locationID: location.id) == own)
+            #expect(
+                harness.replica.shownReason(locationID: location.id) == Self.passwordReason("nas"))
+
+            // Someone else lifted it, and the stop still holds.
+            harness.replica.stageReconnect(locationID: location.id)
+            await harness.clock.advanceAndSettle(DomainManager.domainLookSeconds + 1)
+            await harness.settle { harness.replica.isDisconnected(locationID: location.id) }
+            #expect(
+                harness.replica.shownReason(locationID: location.id) == Self.passwordReason("nas"),
+                "F21: the agent's own disconnect was not made again")
+            await harness.manager.shutdownAll()
         }
     }
 }
