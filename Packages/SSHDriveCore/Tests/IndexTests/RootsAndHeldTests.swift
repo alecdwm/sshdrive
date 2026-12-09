@@ -511,6 +511,54 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertNoThrow(try reader.item(identifier: "id-1"))
     }
 
+    /// The system may hold any anchor the replaced database handed out, and the walk and
+    /// the sweep after a restore write anchors of their own. The restore sets the sequence
+    /// past every number the replaced database issued, so after the expiry each anchor the
+    /// system can hold is answered `.syncAnchorExpired`, however many anchors the new
+    /// sequence has written by the time the system asks.
+    func testARestoreSetsTheSequencePastEveryAnchorTheReplacedDatabaseIssued() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        try writer.appendAnchor(identifier: "a", kind: .modified)
+        let backup = directory.appendingPathComponent("index.sqlite.bak")
+        try writer.backup(to: backup)
+        for name in ["b", "c", "d", "e"] {
+            try writer.appendAnchor(identifier: name, kind: .modified)
+        }
+        let held = try writer.currentSequence()
+        let issued = try writer.issuedAnchorSequence()
+        XCTAssertEqual(issued, held)
+
+        try writer.restore(fromBackupAt: backup)
+        try writer.expireAnchors()
+        // The walk and the first sweep write anchors before the system asks.
+        for name in ["w1", "w2", "w3", "w4", "w5"] {
+            try writer.appendAnchor(identifier: name, kind: .modified)
+        }
+        XCTAssertGreaterThan(try writer.currentSequence(), held)
+        for anchor in [held, held - 2, Int64(0)] {
+            XCTAssertThrowsError(try writer.changes(since: anchor), "anchor \(anchor)") { error in
+                XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+            }
+        }
+        let fresh = try writer.changes(since: held + 1)
+        XCTAssertEqual(fresh.entries.map(\.identifier).suffix(5), ["w1", "w2", "w3", "w4", "w5"])
+    }
+
+    /// A sequence number read off a damaged page is ignored rather than set: one near
+    /// `Int64.max` would leave no room for the next anchor.
+    func testASequenceNumberThatCannotBeOneIsNotSet() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.appendAnchor(identifier: "a", kind: .modified)
+        try writer.liftAnchorSequence(past: Int64.max - 1)
+        try writer.liftAnchorSequence(past: -5)
+        XCTAssertEqual(try writer.issuedAnchorSequence(), 1)
+        try writer.liftAnchorSequence(past: 10)
+        XCTAssertEqual(try writer.issuedAnchorSequence(), 11)
+        try writer.appendAnchor(identifier: "b", kind: .modified)
+        XCTAssertEqual(try writer.anchors().first?.sequence, 12)
+    }
+
     func testIntegrityCheckPassesOnAHealthyDatabase() throws {
         let writer = try IndexWriter(path: indexPath)
         try writer.ensureRoot()

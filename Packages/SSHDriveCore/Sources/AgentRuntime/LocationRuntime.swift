@@ -169,6 +169,15 @@ public actor LocationRuntime {
     /// counts sleep (`LocationRuntime+IndexUpkeep.swift`).
     var upkeepLoop: Task<Void, Never>?
     var lastAnchorPrune: Double?
+    /// The backup a pin change has armed, while it waits for its minute.
+    var pinBackup: Task<Void, Never>?
+    /// A backup that failed, or that a reconcile under way put off: what it was for, and
+    /// when the upkeep loop tries it again, on the clock that counts sleep.
+    var backupRetry: (reason: String, at: Double)?
+    /// The backup being written off the actor (`backupIndex(reason:)`), until it has been.
+    var backupWrite: Task<Bool, Never>?
+    /// The backups this run of the agent has written, by what asked for them.
+    public internal(set) var backupsTaken: [String: Int] = [:]
 
     private var concurrentFetches = 0
     private var peakConcurrentFetches = 0
@@ -1980,6 +1989,9 @@ public actor LocationRuntime {
             permissions: location.permissions, identity: identity,
             replica: environment.replica, container: environment.container)
         recoveryReport = report.asJSON
+        // The walk is what brought a restored or rebuilt index up to the replica, so the
+        // backup that follows it is the one worth restoring next time.
+        await backupIndex(reason: "reconcile")
         return report.asJSON
     }
 
@@ -2248,10 +2260,6 @@ public actor LocationRuntime {
     public func dumpIndex() throws -> [IndexItem] { try index.allItems() }
     public func dumpAnchors(limit: Int) throws -> [IndexAnchorEntry] { try index.anchors(limit: limit) }
     public func dumpRoots() throws -> [(path: Data, reason: String, lastSeen: Double)] { try index.roots() }
-
-    public func backupIndex() throws {
-        try index.backup(to: backupURL)
-    }
 
     /// Applies a change to the fake tree as if it had happened on the server, then runs
     /// the sweep so the change reaches the system through the working set, exactly as a

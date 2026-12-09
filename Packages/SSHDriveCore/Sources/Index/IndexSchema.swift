@@ -55,6 +55,12 @@ public enum IndexSchema {
         /// `status` can answer for a location whose agent has just restarted and not yet
         /// re-probed.
         public static let watchTier = "watch_tier"
+        /// When `index.sqlite.bak` was last written (a `StoredTime`), which the daily
+        /// backup counts from (docs/design/item-index.md, "Backup"). Written after the
+        /// backup, so a backup never holds its own moment.
+        public static let lastBackupWall = "last_backup_wall"
+        public static let lastBackupContinuous = "last_backup_continuous"
+        public static let lastBackupBoot = "last_backup_boot"
         /// The boot the newest anchors' `at_continuous` readings belong to, and the last
         /// sequence number written before it: an anchor after that number that carries an
         /// `at_continuous` was written in this boot and is aged on the clock that counts
@@ -402,15 +408,18 @@ public enum IndexChangeStream {
         return statement.int(0)
     }
 
-    /// Throws `.syncAnchorExpired` when the anchor is older than the oldest row still held;
-    /// the caller hands out a fresh anchor and tells the agent, whose response is one full
-    /// sweep of the root set.
+    /// Throws `.syncAnchorExpired` when the anchor is older than the oldest row still held,
+    /// or newer than the newest: no anchor this sequence handed out is past its newest
+    /// row, so that one came from the sequence a restore or a rebuild replaced, and
+    /// answering it with whatever this sequence holds past that number would skip every
+    /// change before it. The caller hands out a fresh anchor and tells the agent, whose
+    /// response is one full sweep of the root set.
     public static func changes(_ connection: SQLiteConnection, since anchor: Int64, limit: Int)
         throws -> Page
     {
         let oldest = try oldestSequence(connection)
         let newest = try newestSequence(connection)
-        if anchor < oldest - 1 && oldest > 0 {
+        if (anchor < oldest - 1 && oldest > 0) || anchor > newest {
             throw IndexError.syncAnchorExpired
         }
         let statement = try connection.prepare(

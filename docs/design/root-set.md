@@ -121,4 +121,6 @@ wall-clock times: the last fetch the index stores and the replica's mtime are wa
 and they outlive the agent.
 
 The index's upkeep runs on a timer of its own, on the same clock: the anchors are pruned when a
-location starts and once a day after that ([item index](item-index.md#pruning-and-expiry)).
+location starts and once a day after that ([item index](item-index.md#pruning-and-expiry)), and
+`index.sqlite.bak` is written once a day and a minute after a pin change
+([item index](item-index.md#backup)).

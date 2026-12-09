@@ -1,6 +1,7 @@
 import AgentCore
-import AgentRuntime
+@testable import AgentRuntime
 import AgentRuntimeTestSupport
+import Config
 import Foundation
 import Index
 import Testing
@@ -8,7 +9,10 @@ import Testing
 /// The agent's upkeep of a location's index (docs/design/item-index.md): the anchors are
 /// pruned when the location starts and once a day after that, on the clock that counts
 /// sleep, and an anchor the system held from before a prune is answered
-/// `.syncAnchorExpired` and followed by one full sweep.
+/// `.syncAnchorExpired` and followed by one full sweep. `index.sqlite.bak` is written once
+/// a day, after a reconcile and after pin changes, beside the location's runtime rather
+/// than on it, a backup that fails is tried again an hour later, and a corrupt index is
+/// restored from the backup by a walk that holds the runtime while it uses the index.
 extension AgentScenarios {
 
     @Suite struct IndexUpkeepScenarios {
@@ -26,6 +30,13 @@ extension AgentScenarios {
             } catch {
                 return false
             }
+        }
+
+        /// The backups `runtime` has written, once the one it is writing, if any, has been:
+        /// a backup is written off the runtime's actor, where the harness cannot see it.
+        private static func backups(_ runtime: LocationRuntime) async -> [String: Int] {
+            _ = await (await runtime.backupWrite)?.value
+            return await runtime.backupsTaken
         }
 
         private static func lastCycle(_ harness: ResilienceHarness) async -> [String: Any] {
@@ -162,6 +173,311 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: E10 - The backup's three triggers
+
+        /// **E10** - the location's start writes the first backup. A restart within the day
+        /// writes none, because the moment is in the index, and neither does a step of the
+        /// wall clock two days forward; a day asleep is a day, and the backup comes at the
+        /// wake. A reconcile writes one when its walk is done, a pin change one a minute
+        /// later, and a reboot a day on writes one at the start, the wall clock measuring
+        /// the day across it.
+        @Test func e10TheBackupIsDailyAfterAReconcileAndAfterPinChanges() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let backupURL = try harness.base.environment.container.indexBackupURL(
+                    locationID: harness.location.id)
+                let started = try await harness.currentRuntime()
+                let wrote = try await harness.run(
+                    until: { await Self.backups(started) == ["daily": 1] }, within: 30)
+                #expect(wrote, "E10: the start wrote one")
+                #expect(FileManager.default.fileExists(atPath: backupURL.path))
+                let first = try #require(await started.lastBackup())
+
+                try await harness.restartAgent()
+                let runtime = try await harness.currentRuntime()
+                try await harness.run(for: 30)
+                #expect(await Self.backups(runtime).isEmpty, "E10: a restart within the day")
+                #expect(await runtime.lastBackup() == first)
+
+                harness.jumpMacWallClock(by: 2 * 86400)
+                // Past the upkeep loop's longest sleep, so it has looked at the clock since.
+                try await harness.run(for: IndexUpkeep.backupRetry + 60)
+                #expect(
+                    await Self.backups(runtime).isEmpty,
+                    "E10: two days forward on the wall clock are not a day")
+
+                try await harness.sleepMac()
+                harness.passTimeAsleep(86400)
+                try await harness.wakeMac()
+                let daily = try await harness.run(
+                    until: { await Self.backups(runtime)["daily"] == 1 }, within: 30)
+                #expect(daily, "E10: a day asleep is a day, and the backup comes at the wake")
+
+                try await harness.perform("a reconcile") {
+                    try await runtime.markReconciling()
+                    _ = await runtime.finishReconcileIfOwed()
+                }
+                #expect(
+                    await Self.backups(runtime)["reconcile"] == 1,
+                    "E10: the reconcile wrote one once its walk was done")
+
+                _ = try await harness.perform("a pin") {
+                    try await runtime.applyPin(pathString: "docs", request: .keep)
+                }
+                #expect(await Self.backups(runtime)["pin changes"] == nil)
+                let afterPin = try await harness.run(
+                    until: { await Self.backups(runtime)["pin changes"] == 1 }, within: 65)
+                #expect(afterPin, "E10: the pin change was backed up a minute later")
+
+                try await harness.rebootMac(downFor: 86400 + 60)
+                let rebooted = try await harness.currentRuntime()
+                let acrossTheReboot = try await harness.run(
+                    until: { await Self.backups(rebooted)["daily"] == 1 }, within: 30)
+                #expect(acrossTheReboot, "E10: across a reboot the wall clock measures the day")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **E10** - a backup is written beside the runtime, not on it. The backup's
+        /// `VACUUM INTO` is held up on its way in; a call to the runtime made meanwhile is
+        /// answered, and the backup is written once its statement goes on.
+        @Test func e10TheRuntimeAnswersWhileABackupIsWritten() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let gate = StatementGate()
+                await runtime.observeStatements { sql, _ in
+                    if sql.hasPrefix("VACUUM INTO") { gate.holdTheFirst() }
+                }
+                let backup = Task { await runtime.backupIndex(reason: "E10") }
+                let holding = await gate.isHolding(within: 5)
+                #expect(holding, "the backup ran its statement")
+                let answered = Latch()
+                let call = Task {
+                    _ = try? await runtime.dumpRoots()
+                    answered.set()
+                }
+                let ranBeside = await answered.holds(within: 5)
+                gate.release()
+                let written = await backup.value
+                await call.value
+                #expect(ranBeside, "E10: the runtime answered while the backup was written")
+                #expect(written, "E10: and the backup was written once its statement went on")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **E10** - a backup that fails is tried again an hour later. With a directory where
+        /// `index.sqlite.bak` goes, the backup a pin change arms fails at its minute and
+        /// leaves the directory where it was. Once the directory has gone, the same backup is
+        /// taken an hour after the failure, and not before.
+        @Test func e10ABackupThatFailsIsTriedAgainAnHourLater() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let clock = harness.clock
+                let backupURL = try harness.base.environment.container.indexBackupURL(
+                    locationID: harness.location.id)
+                // The start's backup is written off the actor and may not be done yet.
+                let wrote = try await harness.run(
+                    until: { await Self.backups(runtime) == ["daily": 1] }, within: 30)
+                #expect(wrote, "E10: the start wrote one")
+                try FileManager.default.removeItem(at: backupURL)
+                try FileManager.default.createDirectory(
+                    at: backupURL, withIntermediateDirectories: false)
+
+                _ = try await harness.perform("a pin") {
+                    try await runtime.applyPin(pathString: "docs", request: .keep)
+                }
+                let changedAt = clock.continuousTime()
+                try await harness.run(
+                    until: { clock.continuousTime() - changedAt >= 65 }, within: 70)
+                #expect(
+                    await Self.backups(runtime)["pin changes"] == nil,
+                    "E10: the backup could not be written")
+                var isDirectory: ObjCBool = false
+                #expect(
+                    FileManager.default.fileExists(atPath: backupURL.path, isDirectory: &isDirectory)
+                        && isDirectory.boolValue,
+                    "E10: and left what was there")
+                try FileManager.default.removeItem(at: backupURL)
+
+                try await harness.run(
+                    until: { clock.continuousTime() - changedAt >= 60 + 3590 }, within: 3600)
+                #expect(
+                    await Self.backups(runtime)["pin changes"] == nil,
+                    "E10: the retry waits its hour")
+                let retried = try await harness.run(
+                    until: { await Self.backups(runtime)["pin changes"] == 1 }, within: 20)
+                #expect(retried, "E10: the failed backup was taken an hour after it failed")
+                #expect(FileManager.default.fileExists(atPath: backupURL.path))
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: E11 - Pin changes are backed up at most once a minute
+
+        /// **E11** - twelve pin changes over 22 s are one backup, a minute after the first of
+        /// them. A change straight after that backup arms the next, a minute after it, so
+        /// two backups for pin changes are never less than a minute apart.
+        @Test func e11PinChangesAreBackedUpAtMostOnceAMinute() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let clock = harness.clock
+                harness.maxStep = 1
+
+                func change(_ request: PinPolicy.Request) async throws {
+                    _ = try await harness.perform("a pin change") {
+                        try await runtime.applyPin(pathString: "notes.txt", request: request)
+                    }
+                }
+                let firstChange = clock.continuousTime()
+                for round in 0 ..< 12 {
+                    try await change(round.isMultiple(of: 2) ? .keep : .dontKeep)
+                    try await harness.run(for: 2)
+                }
+                #expect(await Self.backups(runtime)["pin changes"] == nil, "E11: not within the minute")
+                try await harness.run(
+                    until: { clock.continuousTime() - firstChange >= 59 }, within: 60)
+                #expect(await Self.backups(runtime)["pin changes"] == nil, "E11: not before it")
+                let one = try await harness.run(
+                    until: { await Self.backups(runtime)["pin changes"] == 1 }, within: 3)
+                #expect(one, "E11: one backup for the twelve changes")
+                let backedUpAt = clock.continuousTime()
+                #expect(backedUpAt - firstChange < 62)
+
+                try await change(.keep)
+                try await harness.run(
+                    until: { clock.continuousTime() - backedUpAt >= 59 }, within: 60)
+                #expect(
+                    await Self.backups(runtime)["pin changes"] == 1,
+                    "E11: never two within a minute")
+                let two = try await harness.run(
+                    until: { await Self.backups(runtime)["pin changes"] == 2 }, within: 4)
+                #expect(two, "E11: the next change is backed up a minute after it")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: E12 - A corrupt index is restored from its backup
+
+        /// Damages the index the way a bad page does while leaving it openable: the
+        /// definition of `items_parent` is rewritten under the entries it holds, so
+        /// `PRAGMA integrity_check` finds every row missing from it.
+        private static func damage(_ url: URL) throws {
+            let connection = try SQLiteConnection(path: url.path, mode: .readWrite)
+            try connection.execute("PRAGMA writable_schema = ON")
+            try connection.execute(
+                "UPDATE sqlite_master SET sql = 'CREATE INDEX items_parent ON items(path)' WHERE name = 'items_parent'"
+            )
+            try connection.execute("PRAGMA writable_schema = OFF")
+        }
+
+        private static func inode(_ url: URL) -> UInt64? {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
+        }
+
+        /// **E12** - the index moves on past its backup: a file appears on the server and
+        /// the system reads its anchor. The index is then damaged and the agent restarts.
+        /// The backup goes into the live database, under the same inode, with the rows it
+        /// held under their identifiers; every anchor the system can hold is answered
+        /// `.syncAnchorExpired`; the reconcile walk runs, clears the flag and is backed up;
+        /// and the first full sweep lists the file the backup never had.
+        @Test func e12ACorruptIndexIsRestoredFromItsBackup() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                // The start's own backup can be taken before the root is listed, so the one
+                // this restores is taken once it has been.
+                #expect(try await harness.currentRuntime().backupIndex(reason: "E12"))
+                let indexURL = try harness.base.environment.container.indexURL(
+                    locationID: harness.location.id)
+                let docs = try #require(await harness.indexRow("docs")).identifier
+                harness.host.writeFile("e12.txt", text: "after the backup\n")
+                let seen = try await harness.run(
+                    until: { await harness.indexRow("e12.txt") != nil }, within: 120)
+                #expect(seen, "E12: the sweep found the new file")
+                let held = try await harness.currentRuntime().currentSequence()
+                let inodeBefore = Self.inode(indexURL)
+
+                try Self.damage(indexURL)
+                try await harness.restartAgent()
+                let runtime = try await harness.currentRuntime()
+
+                #expect(Self.inode(indexURL) == inodeBefore, "E12: restored into the live file")
+                #expect(
+                    await harness.indexRow("docs")?.identifier == docs,
+                    "E12: the backup's rows came back under their identifiers")
+                #expect(
+                    await Self.isExpired(held, harness),
+                    "E12: the anchor the system holds is answered syncAnchorExpired")
+                #expect(
+                    await Self.backups(runtime)["reconcile"] == 1,
+                    "E12: the walk ran, cleared the flag, and was backed up")
+                let back = try await harness.run(
+                    until: { await harness.indexRow("e12.txt") != nil }, within: 120)
+                #expect(back, "E12: the full sweep listed the file the backup never had")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **E12** - the walk holds the runtime. Every change-detection cycle, eviction
+        /// pass, upkeep pass and request goes through the location's runtime and its one
+        /// `IndexWriter`, whose connection and statement cache are not safe on two threads
+        /// at once. The walk's first statement is held up on its way in; a call to the
+        /// runtime made meanwhile waits for it instead of using the index beside it, and
+        /// both finish once the walk goes on.
+        @Test func e12TheReconcileWalkHoldsTheRuntime() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                // So that the first statement the gate sees is the walk's: the detector is
+                // paused, and the eviction and upkeep timers wait on a clock nothing moves.
+                await detector.setPaused(true)
+                try await runtime.markReconciling()
+
+                let gate = StatementGate()
+                await runtime.observeStatements { _, _ in gate.holdTheFirst() }
+                let walk = Task { await runtime.finishReconcileIfOwed() }
+                let holding = await gate.isHolding(within: 5)
+                #expect(holding, "the walk ran a statement")
+                let answered = Latch()
+                let call = Task {
+                    _ = try? await runtime.dumpRoots()
+                    answered.set()
+                }
+                let ranBeside = await answered.holds(within: 0.5)
+                gate.release()
+                let report = await walk.value
+                await call.value
+                #expect(!ranBeside, "E12: a call used the index while the walk's statement ran")
+                #expect(report != nil, "the walk ran to its end")
+                #expect(answered.isSet, "the call was answered once the walk went on")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         private static func workingSetSignals(_ harness: ResilienceHarness) -> Int {
             let locationID = harness.location.id
             return harness.replica.calls.filter {
@@ -169,5 +485,58 @@ extension AgentScenarios {
                 return false
             }.count
         }
+    }
+}
+
+/// Holds the first statement it is called for, on whatever thread runs it, until
+/// `release()`, and lets every later one through. The hold gives up after ten seconds, so
+/// a test that never releases it fails instead of hanging the suite.
+private final class StatementGate: @unchecked Sendable {
+    private let lock = NSLock()
+    private var seen = false
+    private var holding = false
+    private let released = DispatchSemaphore(value: 0)
+
+    func holdTheFirst() {
+        let first = lock.withLock { () -> Bool in
+            defer { seen = true }
+            return !seen
+        }
+        guard first else { return }
+        lock.withLock { holding = true }
+        _ = released.wait(timeout: .now() + 10)
+        lock.withLock { holding = false }
+    }
+
+    func release() { released.signal() }
+
+    /// Whether a statement is held, polled in real time for up to `seconds`.
+    func isHolding(within seconds: Double) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if lock.withLock({ holding }) { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        return lock.withLock { holding }
+    }
+}
+
+/// A flag one task sets and another waits for in real time.
+private final class Latch: @unchecked Sendable {
+    private let lock = NSLock()
+    private var value = false
+
+    func set() { lock.withLock { value = true } }
+
+    var isSet: Bool { lock.withLock { value } }
+
+    /// Whether the flag is set within `seconds` of real time.
+    func holds(within seconds: Double) async -> Bool {
+        let deadline = Date().addingTimeInterval(seconds)
+        while Date() < deadline {
+            if isSet { return true }
+            try? await Task.sleep(nanoseconds: 1_000_000)
+        }
+        return isSet
     }
 }

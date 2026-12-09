@@ -591,6 +591,9 @@ fault they apply.
 | E6 | `held.dir` follows a rename |
 | E7 | A ten-thousand-entry first listing |
 | E9 | A pruned anchor expires and the agent sweeps once |
+| E10 | The backup is daily, after a reconcile and after pin changes, retried after a failure, and written while the runtime answers |
+| E11 | Pin changes are backed up at most once a minute |
+| E12 | A corrupt index is restored from its backup, by a walk that holds the runtime |
 
 ### F - offline, the breaker, reconnection
 

@@ -256,6 +256,52 @@ final class IndexTests: XCTestCase {
         let reader = try IndexReader(path: backup.path)
         XCTAssertEqual(try reader.item(identifier: "id-1").filename, "a.txt")
     }
+
+    /// The backup is written beside the old one and renamed over it, so a backup that
+    /// fails leaves the previous one whole. Here the failure is SQLite's own refusal of a
+    /// `VACUUM` inside a transaction (docs/design/item-index.md, "Backup").
+    func testABackupThatFailsLeavesThePreviousOneInPlace() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        try writer.upsert(item("id-1", "a.txt", parent: IndexWriter.rootIdentifier))
+        let backup = directory.appendingPathComponent("index.sqlite.bak")
+        try writer.backup(to: backup)
+
+        try writer.upsert(item("id-2", "b.txt", parent: IndexWriter.rootIdentifier))
+        try writer.batch {
+            XCTAssertThrowsError(try writer.backup(to: backup))
+        }
+        let reader = try IndexReader(path: backup.path)
+        XCTAssertEqual(try reader.item(identifier: "id-1").filename, "a.txt")
+        XCTAssertFalse(
+            FileManager.default.fileExists(atPath: backup.path + ".partial"),
+            "the half-written file is removed")
+
+        try writer.backup(to: backup)
+        let replaced = try IndexReader(path: backup.path)
+        XCTAssertEqual(try replaced.item(identifier: "id-2").filename, "b.txt")
+    }
+
+    /// No anchor a sequence hands out is past its newest row, so one that is came from a
+    /// sequence a restore or a rebuild replaced, and is answered `.syncAnchorExpired`
+    /// rather than with whatever this sequence holds past that number.
+    func testAnAnchorPastTheNewestRowExpires() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        let reader = try IndexReader(path: indexPath)
+        try writer.appendAnchor(identifier: "a", kind: .modified)
+        try writer.appendAnchor(identifier: "b", kind: .modified)
+        let newest = try reader.currentSequence()
+
+        XCTAssertThrowsError(try reader.changes(since: newest + 1)) { error in
+            XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+        }
+        XCTAssertThrowsError(try writer.changes(since: newest + 40)) { error in
+            XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+        }
+        XCTAssertTrue(try reader.changes(since: newest).entries.isEmpty)
+        XCTAssertEqual(try reader.changes(since: newest - 1).entries.map(\.identifier), ["b"])
+    }
 }
 
 /// Nested transactions (docs/design/item-index.md).
