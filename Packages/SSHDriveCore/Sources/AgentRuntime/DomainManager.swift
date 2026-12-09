@@ -305,8 +305,8 @@ public actor DomainManager {
     /// A start that leaves the replica walk owed runs the walk once the runtime is up, in a
     /// task of its own, for a mounted location: one whose start at launch failed and that a
     /// request or a command then started, say. Until the walk has run, every request for
-    /// the location is refused. The launch (`startLocations`) passes
-    /// `walksOwedReconcile: false`, because it adds the domain before it walks.
+    /// the location is refused. The launch (`startLocations`) and `mount` pass
+    /// `walksOwedReconcile: false`, because they add the domain before the walk.
     public func runtime(
         for location: Location, walksOwedReconcile: Bool = true
     ) async throws -> LocationRuntime {
@@ -325,9 +325,15 @@ public actor DomainManager {
             throw error
         }
         if walksOwedReconcile, location.mounted, await runtime.isReconciling {
-            Task { await self.finishReconcileAfterLateStart(runtime, locationID: location.id) }
+            finishReconcileLater(runtime, locationID: location.id)
         }
         return runtime
+    }
+
+    /// The walk a start left owed, in a task of its own, for a location whose domain
+    /// exists: `mount` asks for it once `addDomain` has returned.
+    public func finishReconcileLater(_ runtime: LocationRuntime, locationID: String) {
+        Task { await self.finishReconcileAfterLateStart(runtime, locationID: locationID) }
     }
 
     /// The walk a start outside the launch left owed, then the signal that has the system
