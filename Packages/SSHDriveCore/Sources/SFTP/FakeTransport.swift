@@ -85,6 +85,9 @@ public actor FakeTransport: SFTPTransport {
     /// and an upload needs write permission on the *directory*; this is how a test gets
     /// a server that says no without inventing a whole permission model.
     private var refusedPaths: Set<Data> = []
+    /// Directories the fake account may not list: the same shortcut for a directory
+    /// without read permission.
+    private var unlistablePaths: Set<Data> = []
     private var nextInode: UInt64 = 2
     /// Every mutation applied since the transport was created, so a test can assert on
     /// what it asked for.
@@ -115,6 +118,11 @@ public actor FakeTransport: SFTPTransport {
     /// Refuse every write at or below these paths with `PERMISSION_DENIED`.
     public func refuseWrites(under paths: [RelativePath]) {
         refusedPaths = Set(paths.map(\.bytes))
+    }
+
+    /// Refuse a `readdir` of exactly these directories with `PERMISSION_DENIED`.
+    public func refuseListing(of paths: [RelativePath]) {
+        unlistablePaths = Set(paths.map(\.bytes))
     }
 
     /// Run before every `readdir` answers, and awaited.
@@ -177,6 +185,7 @@ public actor FakeTransport: SFTPTransport {
         if let onReaddir { await onReaddir(path) }
         let node = try node(at: path)
         guard node.type == .directory else { throw SFTPError.failure("Failure") }
+        if unlistablePaths.contains(path.bytes) { throw SFTPError.permissionDenied }
         return node.children
             .map { SFTPDirectoryEntry(name: $0.key, attributes: $0.value.attributes) }
             // readdir order is not stable on a real server

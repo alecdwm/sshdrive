@@ -111,7 +111,10 @@ doubles the transient backoff exactly as a new entry would.
 A set of dirty remote paths. The agent re-`stat`s each over SFTP (re-`readdir`s a directory,
 since a deletion shows only as an absence in its parent's listing), diffs against the index,
 writes working-set anchors and calls `signalEnumerator(for: .workingSet)`. The version format
-([item index](item-index.md)) is the same at every tier, so a tier change is invisible too.
+([item index](item-index.md)) is the same at every tier, so a tier change is invisible too. A
+re-`readdir` also rewrites the directory's own row from the `lstat` it starts with
+([item index](item-index.md#the-directorys-own-row)), so a `chmod` the sweep finds on a directory
+reaches that directory's row without a listing of its parent.
 
 Applying events and signalling are both logged at the default level. A mount that takes no change
 is diagnosed by whether events arrived, whether applying them changed anything, and whether the
@@ -733,14 +736,49 @@ is the one the last cycle read from the system.
 The download can still keep the deleted directory in the mount after the deletion is applied.
 The system removes a directory deleted through the working set only once the listing pending
 beneath it has finished, and a listing that failed `.cannotSynchronize` - a subdirectory the
-account cannot read gives one - is one it never retries on its own: an update of the extension
-or of macOS retries it, and so does `signalErrorResolved(.cannotSynchronize)` (`MQ-087`). So
-when a download the pending set lists has lost its row, the agent signals `.cannotSynchronize`
-resolved, after the working-set signal that carries the deletion: at the end of a cycle, and
-after a helper event that deleted something, because at tier 2 the next cycle can be ten
-minutes away. The system retries the listing at once, the agent answers `.noSuchItem`, and the
-directory leaves the mount within a second. The signal retries every other `.cannotSynchronize`
-in the domain too, once each: a listing that still cannot be read and an upload the server
-still refuses fail again and are throttled as they were. The agent sends it once per such
-download, not every cycle the system still lists it. A listing that failed `.noSuchItem`
+account cannot read gives one - is one it never retries on its own
+([below](#what-the-system-never-retries)). So when a download the pending set lists has lost its
+row, the agent signals `.cannotSynchronize` resolved, after the working-set signal that carries
+the deletion: at the end of a cycle, and after a helper event that deleted something, because at
+tier 2 the next cycle can be ten minutes away. The system retries the listing at once, the agent
+answers `.noSuchItem`, and the directory leaves the mount within a second. The agent sends it once
+per such download, not every cycle the system still lists it. A listing that failed `.noSuchItem`
 instead is retried on its own, after 6, 9 and then about 20 s, and needs nothing.
+
+### What the system never retries
+
+An operation that fails `.cannotSynchronize` is held, `next:'never'` in `fileproviderctl dump`,
+until the extension or macOS is updated or the provider calls
+`signalErrorResolved(.cannotSynchronize)`, which retries every such operation in the domain once,
+at once (`MQ-087`). Nothing else retries it: not `signalErrorResolved(.serverUnreachable)`, not a
+working-set signal, not a new extension process. The extension answers `.cannotSynchronize` for
+everything the agent cannot do, so this is a save into a directory the account cannot write to, a
+pinned directory's eager listing of a subdirectory it cannot read, a full disk.
+
+The agent cannot see why an operation failed or whether the cause has gone. It sees the pending
+set and what changed on the server, so while the set lists an item that may be waiting on such a
+failure, it sends the signal:
+
+- after a reconnect, which includes the first connection of an agent that has just started;
+- at the end of a cycle that applied a remote change to the item or to the directory it sits in,
+  the helper's events since the last cycle included: the `chmod u+w` on the directory a save was
+  refused in, or the refused subdirectory made readable;
+- after a download the set lists has lost its row, once per download ([above](#pending-uploads-are-always-held));
+- otherwise at the end of the first cycle 30 minutes after the last signal, on the clock that
+  counts sleep.
+
+An item may be waiting when its `uploadingError` or `downloadingError` is `.cannotSynchronize`, or
+when it is a download that reports no error at all, which is how a failed eager listing sits in
+the set (`MQ-088`). A download that is only still running counts as well; the signal retries
+nothing but failed operations. "A change to the item or its directory" is a row the cycle changed
+or deleted whose identifier, or whose directory's, is the item's or its `parentItemIdentifier`: a
+change to what a directory holds is a change to the directory. A refused subdirectory whose listing
+goes through again changes what it holds, and after an ACL refusal is lifted that is the only row
+the cycle changes (`MQ-088`). Since a listing rewrites its directory's own row
+([what every tier produces](#what-every-tier-produces)), the sweep's hit on a directory that was
+`chmod`ed is enough as well.
+
+A signal while the cause is still there costs one retry of every waiting operation, which fails
+again and is held as before (`MQ-087`, `MQ-088`). The change rule signals at most once a cycle -
+once a minute while the location is touched, once every ten minutes otherwise - and a retry that
+fails changes nothing on the server, so it brings no signal of its own.

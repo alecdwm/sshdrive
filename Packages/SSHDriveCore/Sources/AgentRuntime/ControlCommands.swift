@@ -162,13 +162,25 @@ public enum ControlCommands {
             let rows: [[String: Any]]
             if wantsPending {
                 // The two flags say whether the item waits for an upload or for a download
-                // (`MQ-086`); a flag the item did not answer has no field.
+                // (`MQ-086`), and the errors why it is still waiting; a field the item did
+                // not answer has no key. `waitsForRetry` is what decides whether the
+                // agent signals `.cannotSynchronize` resolved for it.
                 rows = (await environment.replica.pendingItems(locationID: location.id) ?? [])
                     .map { item in
-                        var row: [String: Any] = ["identifier": item.identifier]
+                        var row: [String: Any] = [
+                            "identifier": item.identifier,
+                            "waitsForRetry": item.mayAwaitCannotSynchronizeRetry,
+                        ]
+                        if let parent = item.parentIdentifier { row["parentIdentifier"] = parent }
                         if let isUploading = item.isUploading { row["isUploading"] = isUploading }
                         if let isDownloading = item.isDownloading {
                             row["isDownloading"] = isDownloading
+                        }
+                        if let error = item.uploadingError {
+                            row["uploadingError"] = "\(error.domain) \(error.code)"
+                        }
+                        if let error = item.downloadingError {
+                            row["downloadingError"] = "\(error.domain) \(error.code)"
                         }
                         return row
                     }

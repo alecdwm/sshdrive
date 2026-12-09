@@ -355,12 +355,15 @@ struct FileProviderReplica: ReplicaControlling {
         }
 
         func didEnumerate(_ updatedItems: [NSFileProviderItemProtocol]) {
-            // Both flags are optional requirements of the protocol, so an item that does
-            // not implement one reads nil.
+            // The flags and the errors are optional requirements of the protocol, so an
+            // item that does not implement one reads nil.
             let new = updatedItems.map {
                 PendingItem(
-                    identifier: $0.itemIdentifier.rawValue, isUploading: $0.isUploading,
-                    isDownloading: $0.isDownloading)
+                    identifier: $0.itemIdentifier.rawValue,
+                    parentIdentifier: $0.parentItemIdentifier.rawValue,
+                    isUploading: $0.isUploading, isDownloading: $0.isDownloading,
+                    uploadingError: Self.failure($0.uploadingError ?? nil),
+                    downloadingError: Self.failure($0.downloadingError ?? nil))
             }
             lock.lock()
             items.append(contentsOf: new)
@@ -369,6 +372,12 @@ struct FileProviderReplica: ReplicaControlling {
 
         func finishEnumerating(upTo nextPage: NSFileProviderPage?) {
             settle(.finished(nextPage))
+        }
+
+        private static func failure(_ error: Error?) -> PendingItem.Failure? {
+            guard let error else { return nil }
+            let nsError = error as NSError
+            return PendingItem.Failure(domain: nsError.domain, code: nsError.code)
         }
 
         func finishEnumeratingWithError(_ error: Error) {

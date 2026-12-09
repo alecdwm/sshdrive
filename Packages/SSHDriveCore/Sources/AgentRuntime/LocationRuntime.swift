@@ -535,6 +535,11 @@ public actor LocationRuntime {
         public var items: [SSHDriveItemSnapshot] = []
         public var changed: [SSHDriveItemSnapshot] = []
         public var deleted: [String] = []
+        /// The listed directory's own row, when the `lstat` the listing starts with moved
+        /// it. Not one of `changed`, which are the directory's children.
+        public var container: SSHDriveItemSnapshot?
+        /// The listed directory's identifier, which `changed` and `deleted` sit in.
+        public var directoryIdentifier: String?
         /// Deletions the mass-deletion guard held rather than reported.
         public var held: [Data] = []
         /// Holds cleared because the items came back.
@@ -586,12 +591,13 @@ public actor LocationRuntime {
 
     /// One listing, diffed against the index. Every difference becomes a row change and
     /// an anchor, so the working set carries it to the system whatever else happens.
-    public func reconcile(directory: RelativePath, containerRow: IndexItem) async throws
+    public func reconcile(directory: RelativePath, containerRow listedRow: IndexItem) async throws
         -> ReconcileResult
     {
         // A listing deletes what it no longer finds, and a deleted item's pin marker goes
         // with it; so does every row under a directory that stopped being one.
         defer { noteDeletedMarkers() }
+        var containerRow = listedRow
 
         // Never descend through a link: the container is re-`lstat`ed before anything is
         // done inside it, because SFTP `opendir` **follows** a symlink. Without this, a
@@ -600,9 +606,11 @@ public actor LocationRuntime {
         // testbed, 2026-09-04). `lstat` semantics are what keep the index free of any path
         // with a link as an intermediate component.
         let entries: [SFTPDirectoryEntry]
+        var containerAttributes: SFTPFileAttributes?
         do {
             if !directory.isRoot {
                 let attributes = try await transport.lstat(directory)
+                containerAttributes = attributes
                 guard attributes.type == .directory else {
                     Log.agent.error(
                         "\(directory.description, privacy: .public) is no longer a directory (\(attributes.type.rawValue, privacy: .public)); refusing to descend"
@@ -647,6 +655,7 @@ public actor LocationRuntime {
         let targets = await readlinks(in: directory, entries: entries)
 
         var result = ReconcileResult()
+        result.directoryIdentifier = listedRow.identifier
         var seenPaths: Set<Data> = []
 
         // The name rules give the slot to the name already visible in the index, so the
@@ -717,6 +726,29 @@ public actor LocationRuntime {
             var anchored: Bool
         }
 
+        // The listing's own `lstat` is the directory's newest attributes, and the children
+        // are built against them, since a child's capabilities come from its directory's
+        // mode and owner. Without this a directory is rewritten only when its parent is
+        // listed, which a sweep that found the change on the directory itself never does:
+        // a `chmod u+w` there would reach neither the directory's row nor its children's.
+        // Re-read first, because a listing of the parent may have rewritten the row while
+        // this one waited on the wire.
+        var refreshedContainer: IndexItem?
+        if let containerAttributes, !dirty.contains(directory.bytes),
+            let current = try index.item(identifier: containerRow.identifier),
+            let parentRow = try index.item(
+                identifier: current.parent ?? IndexWriter.rootIdentifier)
+        {
+            containerRow = current
+            let rebuilt = try makeRow(
+                path: directory, attributes: containerAttributes, parent: parentRow,
+                existing: current, hidden: current.hidden)
+            if rebuilt.metadataVersion != current.metadataVersion {
+                refreshedContainer = rebuilt
+                containerRow = rebuilt
+            }
+        }
+
         var prepared: [Prepared] = []
         prepared.reserveCapacity(wanted.count)
         for (position, item) in wanted.enumerated() {
@@ -751,6 +783,11 @@ public actor LocationRuntime {
         // rows and their anchors land interleaved, in listing order, with nothing
         // gathered into an array in between.
         try index.writingListing { writer in
+        if let refreshedContainer {
+            try writer.upsert(refreshedContainer)
+            try writer.appendAnchor(identifier: refreshedContainer.identifier, kind: .modified)
+            result.container = LocationRuntime.snapshot(from: refreshedContainer)
+        }
         for entry in prepared {
             let row = entry.row
             // A row that is byte for byte the one already stored is not written again.

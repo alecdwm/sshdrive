@@ -102,21 +102,47 @@ public struct ReplicaDomain: Sendable, Hashable {
 }
 
 /// One item of `enumeratorForPendingItems()`, with the two flags that say what it waits
-/// for. Nil is a flag the item did not answer.
+/// for and the errors that say why it is still waiting. Nil is a field the item did not
+/// answer.
 ///
 /// The set is not only uploads. An item whose download has not finished is in it too: a
 /// directory a pin is downloading eagerly, which stays there while its listing fails.
 /// The set's items answer `isUploaded` false for that download as for an edit, so the
 /// two are told apart by `isUploading` and `isDownloading` (`MQ-086`).
 public struct PendingItem: Sendable, Equatable {
+    /// An error an item carries, as its domain and code: `uploadingError` and
+    /// `downloadingError` without the import.
+    public struct Failure: Sendable, Equatable {
+        public var domain: String
+        public var code: Int
+
+        public init(domain: String, code: Int) {
+            self.domain = domain
+            self.code = code
+        }
+    }
+
     public var identifier: String
+    /// The system's `parentItemIdentifier`: `NSFileProviderRootContainerItemIdentifier`
+    /// for an item at the top of the location, which is the root row's identifier too.
+    public var parentIdentifier: String?
     public var isUploading: Bool?
     public var isDownloading: Bool?
+    public var uploadingError: Failure?
+    /// Nil for an eager listing that failed `.cannotSynchronize`: the set reports no
+    /// error for one (`MQ-088`).
+    public var downloadingError: Failure?
 
-    public init(identifier: String, isUploading: Bool?, isDownloading: Bool?) {
+    public init(
+        identifier: String, parentIdentifier: String? = nil, isUploading: Bool?,
+        isDownloading: Bool?, uploadingError: Failure? = nil, downloadingError: Failure? = nil
+    ) {
         self.identifier = identifier
+        self.parentIdentifier = parentIdentifier
         self.isUploading = isUploading
         self.isDownloading = isDownloading
+        self.uploadingError = uploadingError
+        self.downloadingError = downloadingError
     }
 
     /// Whether the replica may hold a change the server does not have yet, which is what

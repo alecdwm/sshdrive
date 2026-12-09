@@ -219,11 +219,14 @@ extension ModelDomain {
             // Everything else leaves the item where it is and surfaces as the item's
             // `uploadingError` and nowhere else (`MQ-078`): `ln -s` exited 0, the file is
             // in the mount, and only `sshdrive status` can say why it is not on the
-            // server. confidence: the retry schedule above was measured against
-            // `.serverUnreachable`; that a `.cannotSynchronize` is *not* re-offered is
-            // what a refused link showed, and is modelled as terminal here.
+            // server. Nothing re-offers it on a schedule. A `.cannotSynchronize` is held,
+            // not dropped: `signalErrorResolved(.cannotSynchronize)` retries it, once
+            // (`MQ-087`). confidence: that hold was measured on 27.2 only, against a
+            // `modifyItem` and a `createItem` refused by a read-only directory, and the
+            // header documents it for both.
             replica.mutate(write.identifier) { $0.uploadingErrorCode = failure.appleErrorCode }
             queued.remove(at: index)
+            if failure == .cannotSynchronize { throttledWrites.append(write) }
         }
     }
 
@@ -241,6 +244,20 @@ extension ModelDomain {
             queued[index].nextAttemptAt = clock.now() + delay
         }
         clock.schedule(after: delay) { [weak self] in self?.offer(sequence: write.sequence) }
+    }
+
+    /// `MQ-087`: `signalErrorResolved(.cannotSynchronize)` retries every write held after
+    /// failing with it, once each, within 5 ms of the call, or within 70 ms when the
+    /// extension has to be launched for it. One that fails again is held again, and the
+    /// next signal retries it once more however often it has failed (`MQ-088`).
+    func retryThrottledWritesAfterErrorResolved() {
+        let held = throttledWrites
+        throttledWrites.removeAll()
+        for write in held {
+            queued.append(write)
+            clock.schedule(after: 0.005) { [weak self] in self?.offer(sequence: write.sequence) }
+        }
+        clock.drain()
     }
 
     /// `MQ-037`: `signalErrorResolved(.serverUnreachable)` is the only thing that flushes
