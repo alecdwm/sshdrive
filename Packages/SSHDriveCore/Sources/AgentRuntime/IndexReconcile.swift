@@ -121,7 +121,9 @@ enum IndexReconcile {
 
     /// The `index` line of `status`: what the location's start did to the index and what
     /// the walk after it did, for as long as the runtime lives. Nil for a start that found
-    /// the index sound and owed no walk, which is every ordinary one.
+    /// the index sound and owed no walk, which is every ordinary one. A recovery that
+    /// failed leaves no runtime: the location reads `not started`, with the start's error
+    /// as its last error (`DomainManager.startFailure`).
     static func statusLine(start: Report?, walk: Report?) -> String? {
         var parts: [String] = []
         switch (start?.state, start?.restoredFromBackup) {
@@ -134,10 +136,6 @@ enum IndexReconcile {
         case ("resumed", _):
             parts.append(
                 "a recovery an earlier start began had not finished when the location started")
-        case ("failed", _):
-            parts.append(
-                "could not be recovered when the location started"
-                    + (start?.errors.first.map { ": \($0)" } ?? ""))
         default:
             break
         }

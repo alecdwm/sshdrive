@@ -365,7 +365,12 @@ public enum LocationCommands {
     static func stateWord(_ location: Location) async -> String {
         guard location.mounted else { return "not mounted" }
         guard await AgentCommandContext.manager.startedRuntime(locationID: location.id) != nil
-        else { return "idle (not connected)" }
+        else {
+            // A location whose last start failed is not idle: the next request or command
+            // naming it starts it again, and `status` prints why it failed.
+            let failed = await AgentCommandContext.manager.startFailure(locationID: location.id)
+            return failed == nil ? "idle (not connected)" : "not started"
+        }
         guard let gate = await AgentCommandContext.manager.gate(locationID: location.id) else {
             // No gate is a `.fake` backend: there is no connection to be offline from.
             return "online"
@@ -1326,6 +1331,11 @@ public enum LocationCommands {
         let detector = await manager.detector(locationID: location.id)
 
         guard let runtime else {
+            // The start `--probe` asks for can fail after the state word was read.
+            if let failure = await manager.startFailure(locationID: location.id) {
+                row.fields["state"] = await stateWord(location)
+                row.fields["lastError"] = failure
+            }
             if let cached = capabilityCache.probe(locationID: location.id) {
                 let budget = capabilityCache.channelBudget(locationID: location.id) ?? .unrestricted
                 row.fields["capabilities"] = CapabilityReport.make(

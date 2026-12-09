@@ -287,6 +287,7 @@ line follows when there is one.
 |---|---|---|
 | `not mounted` | Saved, but not in Finder | `sshdrive mount <name>` |
 | `idle (not connected)` | Mounted, and nothing has asked for it since the agent started | Open it in Finder; that connects it |
+| `not started` | Mounted, and the agent could not start it. The `last error` line says why | Fix what it names, then open it in Finder: the next request starts it again |
 | `online` | Connected | - |
 | `offline (<reason>)` | Not connected. The reason is no network, a failed attempt with the next one due in so many seconds, or a stop with the time of the next slow retry | For a stop, see below |
 

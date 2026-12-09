@@ -445,6 +445,10 @@ the free-space figure.
   ([the index](item-index.md#restore)).
 - A location that has never started has no index file. That is the same kind of answer, not an
   error.
+- A mounted location whose last start failed - an index the agent could not recover, a container
+  it could not write - reads `not started`, and the start's error is its last error. The next
+  request or command naming it starts it again; a start that succeeds clears both, and so do
+  `unmount`, `remove` and a `set` that restarts the location.
 
 **Each location's section is bounded, and sections run concurrently.** With no `<name>`, all
 locations are built at once and printed in `config.json` order. Each section runs under a 20 s
@@ -484,7 +488,7 @@ form. The first line is name, destination, mounted, state word and cache TTL. Be
 7. cache and the next eviction pass
 8. pins
 9. held deletions
-10. last connection error
+10. last connection error, or why the location did not start
 11. host-key advice: `sshdrive auth <name>`, after `ssh-keygen -R` for a changed key
 12. the capability report
 

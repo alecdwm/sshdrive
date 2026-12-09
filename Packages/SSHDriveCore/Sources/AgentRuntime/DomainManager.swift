@@ -56,6 +56,10 @@ public actor DomainManager {
     /// - which can fire while `start()` is still connecting - waits until the runtime and
     /// the detector both exist.
     private var starting: [String: Task<LocationRuntime, Error>] = [:]
+    /// Why a location's last start failed, until a start succeeds or the runtime is
+    /// dropped. A location that did not start has no runtime to say so, and it is not
+    /// idle: the next request or command naming it starts it again.
+    private var startFailures: [String: String] = [:]
     /// The reconnect sequence running or queued per location: each one waits for the one
     /// before it (`ReconnectSequence`).
     private var sequences: [String: Task<Void, Never>] = [:]
@@ -314,8 +318,10 @@ public actor DomainManager {
         do {
             runtime = try await task.value
             starting[location.id] = nil
+            startFailures[location.id] = nil
         } catch {
             starting[location.id] = nil
+            startFailures[location.id] = error.localizedDescription
             throw error
         }
         if walksOwedReconcile, location.mounted, await runtime.isReconciling {
@@ -533,6 +539,10 @@ public actor DomainManager {
     /// the way to ask for a connection on purpose.
     public func startedRuntime(locationID: String) -> LocationRuntime? { runtimes[locationID] }
 
+    /// Why the location's last start failed, when it did and nothing has started it since.
+    /// `status` prints it as the location's last error.
+    public func startFailure(locationID: String) -> String? { startFailures[locationID] }
+
     public func gate(locationID: String) -> ConnectionGate? { gates[locationID] }
 
     /// Whether the location's connection has a recheck scheduled (`startRecheck`). A
@@ -545,6 +555,7 @@ public actor DomainManager {
     public func startedGates() -> [ConnectionGate] { Array(gates.values) }
 
     public func dropRuntime(locationID: String) async {
+        startFailures[locationID] = nil
         rechecks.removeValue(forKey: locationID)?.cancel()
         // What this agent believed about the domain goes with the gate it came from. The
         // next runtime asks the system (`startRuntime`), and a removed domain has nothing
