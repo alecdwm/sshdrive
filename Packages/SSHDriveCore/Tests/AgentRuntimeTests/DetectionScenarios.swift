@@ -1111,6 +1111,103 @@ extension AgentScenarios {
             #expect(await server.listed == catchUp, "H20: what a full cycle lists")
         }
 
+        // MARK: H21 - a cycle reports what it could not list
+
+        /// **H21** - a directory a cycle cannot list is one of the cycle's errors, and the
+        /// outcome `status` prints keeps the first three of them and counts the rest.
+        ///
+        /// A listing that fails costs that directory alone and the cycle lists the rest
+        /// (H18), so a cycle can finish with a directory nobody has looked at. That is what
+        /// `status` prints under the last cycle line (docs/design/cli.md), and so is a
+        /// listing the mass-deletion guard's re-check could not make, since that is what
+        /// keeps deletions held. A connection that goes in the middle of a cycle fails
+        /// every listing after it, so the outcome carries a few errors and a count, not
+        /// one line per directory, and a directory that failed is not counted as listed.
+        @Test func h21ACycleReportsWhatItCouldNotList() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let directories = ["a", "bb", "ccc", "dddd", "eeeee", "Photos"]
+            for directory in directories {
+                try await Self.seed(fake, directory: directory, files: directory == "Photos" ? 40 : 1)
+            }
+            let server = PathRecordingTransport(fake)
+            let runtime = try harness.makeRuntime(location: location, transport: server)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in directories {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+            // Tier 0: every `viewed` root is listed every cycle, shortest path first.
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment)
+            func lastCycle() async -> [String: Any] {
+                await detector.status()["lastCycle"] as? [String: Any] ?? [:]
+            }
+
+            // `bb` may not be read. The cycle lists the other six and says what it missed.
+            await server.refuseListing(of: "bb", with: .permissionDenied)
+            var application = await detector.runCycle(forceFull: true)
+            #expect(application.errors == ["could not list bb: Permission denied."], "H21")
+            #expect(application.listedDirectories == 6, "H21: the root and five directories")
+            var last = await lastCycle()
+            #expect(last["errors"] as? [String] == ["could not list bb: Permission denied."])
+            #expect(last["errorCount"] as? Int == 1)
+
+            // Readable again: a cycle that met nothing carries no errors at all.
+            await server.refuseListing(of: "bb", with: nil)
+            application = await detector.runCycle(forceFull: true)
+            #expect(application.errors.isEmpty, "H21: \(application.errors)")
+            last = await lastCycle()
+            #expect(last["errors"] == nil && last["errorCount"] == nil, "H21: \(last)")
+
+            // The connection goes at `bb`: it and the four directories after it fail, and
+            // the outcome keeps the first three in the order the cycle met them.
+            await server.refuseListing(of: "bb", with: .connectionLost)
+            application = await detector.runCycle(forceFull: true)
+            let unreachable = ["bb", "ccc", "dddd", "eeeee", "Photos"].map {
+                "could not list \($0): The server is unreachable."
+            }
+            #expect(application.errors == unreachable, "H21: \(application.errors)")
+            #expect(application.listedDirectories == 2, "H21: the root and a")
+            last = await lastCycle()
+            #expect(
+                last["errors"] as? [String]
+                    == Array(unreachable.prefix(ChangeDetector.errorsReported)),
+                "H21: \(last)")
+            #expect(last["errorCount"] as? Int == unreachable.count)
+            #expect(last["directoriesListed"] as? Int == 2)
+
+            // 30 of the 40 photos go, which the guard holds. When the re-check is due,
+            // `Photos` may not be read: the cycle's own listing fails, and so does the
+            // re-check's, which is the one that leaves the deletions held.
+            await server.reconnect()
+            await server.refuseListing(of: "bb", with: nil)
+            for index in 0 ..< 30 {
+                try await fake.apply(
+                    .delete(
+                        path: try RelativePath(string: Self.file("Photos", index)),
+                        recursive: false))
+            }
+            application = await detector.runCycle(forceFull: true)
+            #expect(application.held == 30, "H21: \(application.held)")
+            await server.refuseListing(of: "Photos", with: .permissionDenied)
+            harness.clock.advance(MassDeletionGuard.firstRecheck)
+            application = await detector.runCycle()
+            #expect(
+                application.errors == [
+                    "could not list Photos: Permission denied.",
+                    "re-checking the held deletions: could not list Photos: Permission denied.",
+                ], "H21: \(application.errors)")
+            #expect(application.deleted == 0, "H21: nothing is applied unread")
+            #expect(try await runtime.heldReport().count == 30, "H21: still held")
+            #expect((await lastCycle())["errorCount"] as? Int == 2)
+        }
+
         // MARK: Fixtures
 
         /// Every `viewed` row in the index, by path, with the time it was enumerated at.

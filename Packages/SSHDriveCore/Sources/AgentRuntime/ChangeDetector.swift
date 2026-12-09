@@ -495,6 +495,7 @@ public actor ChangeDetector {
         application.held += rechecks.held
         application.released += rechecks.released
         application.listedDirectories += rechecks.listedDirectories
+        application.errors += rechecks.errors
         application.changedIdentifiers.formUnion(rechecks.changedIdentifiers)
 
         if full {
@@ -528,7 +529,7 @@ public actor ChangeDetector {
             "directoriesListed": application.listedDirectories,
         ]
         if let sweepNote { outcome["note"] = sweepNote }
-        if !application.errors.isEmpty { outcome["errors"] = application.errors }
+        Self.report(errors: application.errors, into: &outcome)
         lastOutcome = outcome
         // Only a cycle that actually went to the server paces the schedule; a tier-2 cycle
         // that did nothing but refresh the root set is not evidence of a slow server.
@@ -829,15 +830,20 @@ public actor ChangeDetector {
                 "\(self.locationID, privacy: .public): applied \(events.count, privacy: .public) helper event(s) [\(kinds, privacy: .public)] -> \(application.changed, privacy: .public) changed, \(application.deleted, privacy: .public) deleted, \(application.held, privacy: .public) held, \(application.listedDirectories, privacy: .public) listed"
             )
         }
-        guard !application.isEmpty else { return }
-        await environment.replica.signalWorkingSet(locationID: locationID)
-        cannotSynchronizeRetry.noteChanges(application.changedIdentifiers)
-        if application.deleted > 0 {
-            // At tier 2 the next cycle can be ten minutes away.
-            await retryCannotSynchronize(
-                .helperDeletion,
-                pending: await environment.replica.pendingItems(locationID: locationID))
+        if !application.isEmpty {
+            await environment.replica.signalWorkingSet(locationID: locationID)
+            cannotSynchronizeRetry.noteChanges(application.changedIdentifiers)
+            if application.deleted > 0 {
+                // At tier 2 the next cycle can be ten minutes away.
+                await retryCannotSynchronize(
+                    .helperDeletion,
+                    pending: await environment.replica.pendingItems(locationID: locationID))
+            }
         }
+        // A batch that changed nothing is not a cycle `status` reports, unless it met an
+        // error: a batch that could not list what it was told about would otherwise read
+        // as one that found nothing to do.
+        guard !application.isEmpty || !application.errors.isEmpty else { return }
         var outcome: [String: Any] = [
             "at": environment.clock.now(),
             "tier": "helper",
@@ -850,9 +856,23 @@ public actor ChangeDetector {
             "released": application.released,
             "directoriesListed": application.listedDirectories,
         ]
-        if !application.errors.isEmpty { outcome["errors"] = application.errors }
+        Self.report(errors: application.errors, into: &outcome)
         lastOutcome = outcome
         await runtime.recordWatchCycle(outcome)
+    }
+
+    /// How many of a cycle's errors its outcome keeps, which is how many `status` prints.
+    /// A connection that goes in the middle of a cycle fails every listing after it, one
+    /// error each, and a pinned tree can be thousands of directories.
+    public static let errorsReported = 3
+
+    /// A cycle's errors as its outcome carries them: the first `errorsReported`, in the
+    /// order the cycle met them, and `errorCount`, how many it met in all. Nothing when it
+    /// met none.
+    static func report(errors: [String], into outcome: inout [String: Any]) {
+        guard !errors.isEmpty else { return }
+        outcome["errors"] = Array(errors.prefix(errorsReported))
+        outcome["errorCount"] = errors.count
     }
 
     /// The stream ended. A connection that simply went is not a tier failure - the breaker
