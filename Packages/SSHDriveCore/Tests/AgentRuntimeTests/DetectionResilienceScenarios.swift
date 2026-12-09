@@ -2,6 +2,7 @@ import AgentCore
 import AgentRuntime
 import AgentRuntimeTestSupport
 import Foundation
+import Index
 import Logging
 import ServerModel
 import Testing
@@ -603,6 +604,96 @@ extension AgentScenarios {
 
                 try await harness.run(for: 120)
                 await Self.expectConverged(harness, "R35 (reboot)")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: R36 - the guard's re-checks across steps of the wall clock and a restart
+
+        /// The held rows, by path, as `debug held` gives them.
+        private static func held(_ harness: ResilienceHarness) async throws -> [String: [String: Any]] {
+            let runtime = try await harness.currentRuntime()
+            var out: [String: [String: Any]] = [:]
+            for row in try await runtime.heldReport() { out[row["path"] as? String ?? ""] = row }
+            return out
+        }
+
+        /// **R36** - the mass-deletion guard's two re-checks are 5 and 30 minutes after the
+        /// deletions were first held, on the clock that counts sleep, and the `held` rows
+        /// keep that moment across an agent restart. Twenty of thirty files in a directory
+        /// go from the server and the guard holds them. The Mac's wall clock then steps an
+        /// hour forward, which on the wall clock would make both re-checks overdue and
+        /// apply the deletions at the next cycle: nothing is applied, and the re-check
+        /// stays five minutes away. It runs at five minutes, the agent restarts, the wall
+        /// clock steps two hours back, and the deletions are applied at thirty minutes,
+        /// not two hours later.
+        @Test func r36AStepOfTheWallClockMovesNoReCheckOfAHeldDeletion() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                harness.host.makeDirectory("bulk")
+                for index in 0 ..< 30 { harness.host.writeFile("bulk/f\(index).txt", text: "\(index)\n") }
+                let runtime = try await harness.currentRuntime()
+                try await harness.perform("listing the root and opening bulk in Finder") {
+                    _ = try await runtime.enumerateItems(
+                        container: IndexWriter.rootIdentifier, pageToken: nil)
+                    let bulk = try await runtime.identifier(forPath: "bulk").identifier
+                    _ = try await runtime.enumerateItems(container: bulk, pageToken: nil)
+                }
+                #expect(await harness.indexRow("bulk/f0.txt") != nil)
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+
+                for index in 0 ..< 20 { harness.host.delete("bulk/f\(index).txt") }
+                try await harness.run(for: 10)
+                try await harness.perform("the cycle that holds them") { _ = await detector.runCycle() }
+                var rows = try await Self.held(harness)
+                #expect(rows.count == 20, "R36: the guard holds the twenty")
+                let firstMissing = try #require(rows["bulk/f0.txt"]?["firstMissing"] as? Double)
+                let firstAbsence = harness.clock.continuousTime()
+
+                harness.jumpMacWallClock(by: 3600)
+                try await harness.run(for: 60)
+                try await harness.perform("a cycle an hour later on the wall clock") {
+                    _ = await detector.runCycle()
+                }
+                rows = try await Self.held(harness)
+                #expect(rows.count == 20, "R36: an hour forward on the wall clock applied the deletions")
+                #expect(rows["bulk/f0.txt"]?["checks"] as? Int64 == 0, "R36: and ran a re-check early")
+                #expect(await harness.indexRow("bulk/f0.txt") != nil)
+                // `status` places both on the wall clock as it reads now: an hour later than
+                // they were, and the re-check still five minutes after the first absence.
+                let placed = rows["bulk/f0.txt"]?["firstMissing"] as? Double ?? 0
+                let recheck = rows["bulk/f0.txt"]?["recheckAt"] as? Double ?? 0
+                #expect(abs(placed - (firstMissing + 3600)) < 0.001, "R36: \(placed)")
+                #expect(
+                    abs(recheck - (placed + MassDeletionGuard.firstRecheck)) < 0.001,
+                    "R36: \(recheck)")
+
+                try await harness.run(for: MassDeletionGuard.firstRecheck - 60)
+                try await harness.perform("the first re-check") { _ = await detector.runCycle() }
+                rows = try await Self.held(harness)
+                #expect(rows.count == 20, "R36: one re-check is not two")
+                #expect(rows["bulk/f0.txt"]?["checks"] as? Int64 == 1, "R36: the first re-check ran")
+
+                try await harness.restartAgent()
+                harness.jumpMacWallClock(by: -7200)
+                let applied = try await harness.run(
+                    until: { await harness.indexRow("bulk/f0.txt") == nil },
+                    within: MassDeletionGuard.secondRecheck + PollSchedule.idleInterval)
+                #expect(applied, "R36: two hours back on the wall clock held the deletions")
+                let elapsed = harness.clock.continuousTime() - firstAbsence
+                #expect(
+                    elapsed >= MassDeletionGuard.secondRecheck,
+                    "R36: applied \(Int(elapsed)) s after the first absence, before the second re-check")
+                #expect(try await Self.held(harness).isEmpty)
+
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "R36")
             } catch {
                 Issue.record(error)
             }

@@ -34,7 +34,9 @@ INDEX items_pin_markers ON items(path, pin_state) WHERE pin_state != 0
                                      -- path order, for every build of the root set
 anchors(seq INTEGER PK AUTOINCREMENT, changed_identifier TEXT,
         change_kind TEXT,            -- modified | deleted
-        at REAL)                     -- when the change was recorded
+        at REAL,                     -- when the change was recorded, on the wall clock
+        at_continuous REAL)          -- and on the clock that counts sleep; its boot is
+                                     -- meta.anchors_boot
 roots(path BLOB, reason TEXT,        -- materialized | viewed; the pin reasons are
                                      -- read from items.pin_state
       last_seen REAL,                -- when the reason was last refreshed; the viewed LRU key
@@ -42,14 +44,20 @@ roots(path BLOB, reason TEXT,        -- materialized | viewed; the pin reasons a
       PRIMARY KEY (path, reason))    -- the change-detection root set; one directory may
                                      -- carry several reasons, and leaves the set only
                                      -- when the last one goes
-held(path BLOB PK, dir BLOB, first_missing REAL, recheck_at REAL,
+held(path BLOB PK, dir BLOB,
+     first_missing REAL,             -- first seen missing, on the wall clock
+     first_missing_continuous REAL,  -- and on the clock that counts sleep
+     first_missing_boot TEXT,        -- the boot those readings belong to
+     recheck_at REAL,                -- first_missing plus the delay to the next re-check
      checks INTEGER DEFAULT 0,       -- re-checks made, at 5 and 30 minutes
      reason TEXT)                    -- why the deletion is held, for status
                                      -- (the mass-deletion guard)
-meta(key TEXT PK, value TEXT)        -- schema_version (3), reconciling, generation,
+meta(key TEXT PK, value TEXT)        -- schema_version (4), reconciling, generation,
                                      -- remote_root, sweep_server_time and the moment it
                                      -- was stored (sweep_server_time_local, _continuous,
-                                     -- _boot), last_full_sweep, watch_tier
+                                     -- _boot), last_full_sweep, watch_tier, and the boot
+                                     -- the anchors after anchors_boot_after_seq were
+                                     -- written in (anchors_boot)
 ```
 
 | Columns | Explained in |
@@ -79,7 +87,22 @@ The boot is named by an identifier the kernel makes once per boot: `kern.bootses
 macOS, `/proc/sys/kernel/random/boot_id` on Linux. Not the boot time: the kernel derives that from
 the wall clock, so it moves with every step and would read as a reboot.
 
-The sweep's server stamp is stored this way ([change detection](change-detection.md)).
+Three moments are stored this way:
+
+- the moment the sweep's server stamp was stored, which the next sweep's window counts from
+  ([change detection](change-detection.md));
+- the moment a held deletion was first seen missing, which both of the guard's re-checks count
+  from ([change detection](change-detection.md#mass-deletion-guard)). `recheck_at` is
+  `first_missing` plus the delay to the next re-check, so the delay survives any step of the wall
+  clock. A re-check is due once the time since the first absence reaches that delay, and `status`
+  prints both times placed on the wall clock as it reads now;
+- the moment an anchor was written, which its age for [pruning](#pruning-and-expiry) counts from.
+  An anchor row carries the wall clock and the clock that counts sleep, and the boot is kept once
+  for the table: the first time a writer opens the index in a boot it records the boot in
+  `meta.anchors_boot` and the highest sequence number before it in `meta.anchors_boot_after_seq`,
+  so every anchor after that number was written in that boot.
+
+A row written before these columns existed carries only the wall clock and is measured on it.
 
 ## Identifiers
 
@@ -241,9 +264,13 @@ current sequence number as the anchor (`MQ-002`).
 ### Pruning and expiry
 
 - `anchors` is pruned to the newest **30 days** and the newest **1,000,000 rows**, both limits
-  applying. The row cap is generous on purpose: a pin change writes an anchor per known descendant
-  ([pinning](pinning.md)), and a cap in the tens of thousands would let one pin of a large tree
-  push out the anchor the system last saw. Anchor rows are a few dozen bytes each.
+  applying. An anchor written in this boot is aged on the clock that counts sleep, and one written
+  in an earlier boot, or with no reading of that clock, on the wall clock
+  ([stored times](#stored-times)), so a step of the wall clock neither expires every anchor at once
+  nor keeps them past their 30 days. The row cap is generous on purpose: a pin change writes an
+  anchor per known descendant ([pinning](pinning.md)), and a cap in the tens of thousands would
+  let one pin of a large tree push out the anchor the system last saw. Anchor rows are a few dozen
+  bytes each.
 - An anchor the index no longer knows (older than the oldest kept row, or the index was rebuilt)
   is answered `.syncAnchorExpired`. Pruning and rebuilds are its only two sources; the system
   re-asks from a fresh anchor (`MQ-006`).

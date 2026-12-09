@@ -113,10 +113,11 @@ public actor StatusIndexReader {
     ///     download counts rather than reporting them as zero.
     ///   - pending: the paths the last cycle found awaiting an upload, which the guard
     ///     holds a deletion for whatever its re-checks find.
-    ///   - now: what the held deletions' next steps are measured against.
+    ///   - now: what the held deletions' next steps are measured against, and placed on
+    ///     the wall clock from.
     public func report(
         hiddenReasons: [Data: String], materialized: [String]?, pending: Set<Data>,
-        now: Double
+        now: StoredTime
     ) -> Report {
         var report = Report()
         guard !closedForRestore else {
@@ -145,7 +146,8 @@ public actor StatusIndexReader {
             let held = try index.heldRows()
             let awaiting = MassDeletionGuard.withAncestors(pending)
             report.held = held.map {
-                StatusIndexReader.heldEntry(row: $0, awaitingUpload: awaiting.contains($0.path))
+                StatusIndexReader.heldEntry(
+                    row: $0, awaitingUpload: awaiting.contains($0.path), now: now)
             }
             report.heldCount = held.count
             report.heldLines = StatusIndexReader.heldLines(held, pending: pending, now: now)
@@ -192,15 +194,18 @@ public actor StatusIndexReader {
     }
 
     /// One held deletion, as `status --json` and `debug held` give it: the `held` row,
-    /// whose `recheckAt` is the time the re-check was booked for, and whether an upload
-    /// is what holds it. Static and shared so the writer's `heldReport()` and this reader
-    /// cannot describe the same row differently.
-    public static func heldEntry(row: IndexWriter.HeldRow, awaitingUpload: Bool) -> [String: Any] {
+    /// with `firstMissing` and `recheckAt`, the time the re-check is booked for, placed on
+    /// the wall clock as `now` reads it, and whether an upload is what holds it. Static
+    /// and shared so the writer's `heldReport()` and this reader cannot describe the same
+    /// row differently.
+    public static func heldEntry(
+        row: IndexWriter.HeldRow, awaitingUpload: Bool, now: StoredTime
+    ) -> [String: Any] {
         [
             "path": String(decoding: row.path, as: UTF8.self),
             "directory": String(decoding: row.dir, as: UTF8.self),
-            "firstMissing": row.firstMissing,
-            "recheckAt": row.recheckAt,
+            "firstMissing": row.firstMissing(placedAt: now),
+            "recheckAt": row.recheckTime(placedAt: now),
             "checks": row.checks,
             "reason": row.reason,
             "awaitingUpload": awaitingUpload,
@@ -209,15 +214,17 @@ public actor StatusIndexReader {
 
     /// The held-deletions block of `status`, one entry per line
     /// (`MassDeletionGuard.statusLines`): "14 deletion(s) held in Photos, re-check at
-    /// 14:32". An entry carries `recheckAt`, which is 0 when the next cycle re-checks
-    /// the directory, or `awaitingUpload` when an upload is what releases them.
+    /// 14:32". An entry carries `recheckAt`, a time of day on the wall clock as `now`
+    /// reads it, which is 0 when the next cycle re-checks the directory, or
+    /// `awaitingUpload` when an upload is what releases them.
     public static func heldLines(
-        _ rows: [IndexWriter.HeldRow], pending: Set<Data>, now: Double
+        _ rows: [IndexWriter.HeldRow], pending: Set<Data>, now: StoredTime
     ) -> [[String: Any]] {
         let entries = rows.map {
-            MassDeletionGuard.HeldEntry(path: $0.path, directory: $0.dir, recheckAt: $0.recheckAt)
+            MassDeletionGuard.HeldEntry(
+                path: $0.path, directory: $0.dir, recheckAt: $0.recheckTime(placedAt: now))
         }
-        return MassDeletionGuard.statusLines(entries, pending: pending, now: now).map { line in
+        return MassDeletionGuard.statusLines(entries, pending: pending, now: now.wall).map { line in
             var out: [String: Any] = [
                 "directory": String(decoding: line.directory, as: UTF8.self),
                 "count": line.count,

@@ -164,9 +164,15 @@ public struct MassDeletionGuard: Sendable {
     /// When a held path is re-checked: first + 5 min, then first + 30 min, then nil - both
     /// re-checks are done and the deletions are applied.
     public static func recheckTime(firstMissing: Double, checksDone: Int) -> Double? {
+        recheckDelay(checksDone: checksDone).map { firstMissing + $0 }
+    }
+
+    /// The same schedule as seconds after the first absence, which is how the `held` row
+    /// books it: 5 min, then 30, then nil.
+    public static func recheckDelay(checksDone: Int) -> TimeInterval? {
         switch checksDone {
-        case ..<1: return firstMissing + firstRecheck
-        case 1: return firstMissing + secondRecheck
+        case ..<1: return firstRecheck
+        case 1: return secondRecheck
         default: return nil
         }
     }

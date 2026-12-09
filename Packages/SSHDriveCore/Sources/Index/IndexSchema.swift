@@ -9,9 +9,12 @@ public enum IndexSchema {
     /// docs/design/names-and-attributes.md) rather than a bare dictionary. Version 3 adds
     /// `roots.last_listed`, the round-robin key of the tier 0 rotation, `held.checks` and
     /// `held.reason` for the mass-deletion guard, and the server's own clock from the last
-    /// applied sweep in `meta`. An extension that finds a version newer than it understands
-    /// falls back to asking the agent for items.
-    public static let version = 3
+    /// applied sweep in `meta`. Version 4 keeps the moment a deletion was first held, and
+    /// the moment each anchor was written, on the clock that counts sleep as well as the
+    /// wall clock, with the boot those readings belong to (`StoredTime`,
+    /// docs/design/item-index.md). An extension that finds a version newer than it
+    /// understands falls back to asking the agent for items.
+    public static let version = 4
 
     /// Keys in the `meta` table. The reader checks all three on every call.
     public enum MetaKey {
@@ -44,15 +47,22 @@ public enum IndexSchema {
         public static let sweepServerTimeTakenWall = "sweep_server_time_local"
         public static let sweepServerTimeTakenContinuous = "sweep_server_time_continuous"
         public static let sweepServerTimeTakenBoot = "sweep_server_time_boot"
-        /// Our own clock at the last full sweep of the root set, which is what the
-        /// 30-minute insurance pass times from (docs/design/change-detection.md). It is
-        /// deliberately not the server's: the interval between our own passes is ours to
-        /// measure, and the two clocks need not agree.
+        /// The wall-clock time of the last full sweep of the root set, for `status`. The
+        /// 30-minute insurance pass is timed from the same moment, kept in memory on the
+        /// clock that counts sleep (docs/design/change-detection.md).
         public static let lastFullSweep = "last_full_sweep"
         /// The change-detection tier actually in use (docs/design/change-detection.md), so
         /// `status` can answer for a location whose agent has just restarted and not yet
         /// re-probed.
         public static let watchTier = "watch_tier"
+        /// The boot the newest anchors' `at_continuous` readings belong to, and the last
+        /// sequence number written before it: an anchor after that number that carries an
+        /// `at_continuous` was written in this boot and is aged on the clock that counts
+        /// sleep; every other anchor, on the wall clock (`IndexWriter.pruneAnchors`). One
+        /// pair for the whole table, rather than a boot on every row, because anchors are
+        /// written in sequence and a table can hold a million of them.
+        public static let anchorsBoot = "anchors_boot"
+        public static let anchorsBootAfterSequence = "anchors_boot_after_seq"
     }
 
     public static let createStatements = """
@@ -92,14 +102,15 @@ public enum IndexSchema {
             seq INTEGER PRIMARY KEY AUTOINCREMENT,
             changed_identifier TEXT NOT NULL,
             change_kind TEXT NOT NULL,      -- modified | deleted
-            at REAL NOT NULL
+            at REAL NOT NULL,               -- the wall clock
+            at_continuous REAL              -- the clock that counts sleep; its boot is in meta
         );
 
         -- The change-detection root set (docs/design/root-set.md). `CREATE TABLE IF NOT
         -- EXISTS` only ever creates: on a database that already carries the table it sees
         -- the name, does nothing, and leaves whatever shape is there. Columns a later
-        -- schema version adds (`roots.last_listed`, `held.checks`, `held.reason`) are put
-        -- on by IndexWriter.migrate() instead.
+        -- schema version adds (`roots.last_listed`, `held.checks`, `held.reason` and the
+        -- `_continuous` and `_boot` readings) are put on by IndexWriter.migrate() instead.
         CREATE TABLE IF NOT EXISTS roots (
             path BLOB NOT NULL,
             reason TEXT NOT NULL,           -- materialized | viewed; pins are read from items.pin_state
@@ -111,10 +122,12 @@ public enum IndexSchema {
         CREATE TABLE IF NOT EXISTS held (
             path BLOB PRIMARY KEY,
             dir BLOB NOT NULL,
-            first_missing REAL NOT NULL,
-            recheck_at REAL NOT NULL,
+            first_missing REAL NOT NULL,        -- the wall clock
+            recheck_at REAL NOT NULL,           -- first_missing plus the delay to the re-check
             checks INTEGER NOT NULL DEFAULT 0,  -- the re-checks at 5 and 30 minutes
-            reason TEXT NOT NULL DEFAULT ''     -- why the deletion was held, for `status`
+            reason TEXT NOT NULL DEFAULT '',    -- why the deletion was held, for `status`
+            first_missing_continuous REAL,      -- the clock that counts sleep
+            first_missing_boot TEXT             -- the boot that reading belongs to
         );
 
         CREATE TABLE IF NOT EXISTS meta (

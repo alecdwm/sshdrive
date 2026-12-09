@@ -685,7 +685,7 @@ extension AgentScenarios {
             let missing = harness.container.appendingPathComponent("nowhere/index.sqlite")
             let reader = StatusIndexReader(locationID: "unstarted", path: missing.path)
             let empty = await reader.report(
-                hiddenReasons: [:], materialized: [], pending: [], now: harness.clock.now())
+                hiddenReasons: [:], materialized: [], pending: [], now: harness.clock.storedTime())
             #expect(empty.unavailable == "this location has no index yet")
             #expect(empty.pins.isEmpty)
             #expect(empty.cacheCandidates.isEmpty)
@@ -694,7 +694,7 @@ extension AgentScenarios {
                 at: missing.deletingLastPathComponent(), withIntermediateDirectories: true)
             _ = try IndexWriter(path: missing.path)
             let born = await reader.report(
-                hiddenReasons: [:], materialized: [], pending: [], now: harness.clock.now())
+                hiddenReasons: [:], materialized: [], pending: [], now: harness.clock.storedTime())
             #expect(born.unavailable == nil, "N11: the same reader opens it once it exists")
 
             await harness.manager.dropRuntime(locationID: location.id)

@@ -490,7 +490,7 @@ public actor ChangeDetector {
         }
 
         // The re-check schedule for anything the mass-deletion guard is holding.
-        let rechecks = await runtime.recheckHeldDeletions(now: now)
+        let rechecks = await runtime.recheckHeldDeletions()
         application.changed += rechecks.changed
         application.deleted += rechecks.deleted
         application.held += rechecks.held
