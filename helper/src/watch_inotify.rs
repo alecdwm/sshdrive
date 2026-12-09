@@ -296,15 +296,13 @@ impl Watcher {
     }
 
     /// Whether the account can read and search `directory`, which takes search
-    /// permission on every directory above it as well.
+    /// permission on every directory above it as well. The kqueue build asks the same
+    /// question the same way (`walk::can_list`).
     fn is_accessible(&mut self, directory: &[u8]) -> bool {
         if let Some(&known) = self.accessible.get(directory) {
             return known;
         }
-        let absolute = paths::absolute(&self.root, directory);
-        let known = std::ffi::CString::new(absolute.as_os_str().as_bytes())
-            .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0)
-            .unwrap_or(true);
+        let known = walk::can_list(&paths::absolute(&self.root, directory));
         self.accessible.insert(directory.to_vec(), known);
         known
     }
@@ -904,6 +902,74 @@ mod tests {
         let seen = ops(&drain(&mut watcher));
         assert!(!seen.iter().any(|(op, _)| op == "rescan"), "{seen:?}");
         assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
+    }
+
+    // J24: a directory whose open is refused where `access(2)` grants it (SQ-094).
+
+    /// Has Landlock refuse every open of a directory on the calling thread from now on,
+    /// and nothing else. Any process may do this to itself, it reaches no other thread,
+    /// and `access(2)`, which Landlock never consults, goes on granting what the mode
+    /// allows. `false` where the kernel has no Landlock or filters the call.
+    fn refuse_directory_opens_on_this_thread() -> bool {
+        const LANDLOCK_ACCESS_FS_READ_DIR: u64 = 1 << 3;
+        let handled: u64 = LANDLOCK_ACCESS_FS_READ_DIR;
+        let size = std::mem::size_of::<u64>();
+        let zero: libc::c_ulong = 0;
+        let ruleset = unsafe {
+            libc::syscall(libc::SYS_landlock_create_ruleset, &handled as *const u64, size, zero)
+        };
+        if ruleset < 0 {
+            let error = std::io::Error::last_os_error();
+            match error.raw_os_error() {
+                Some(libc::ENOSYS | libc::EOPNOTSUPP | libc::EPERM) => return false,
+                _ => panic!("landlock_create_ruleset: {error}"),
+            }
+        }
+        let restricted = unsafe {
+            libc::prctl(libc::PR_SET_NO_NEW_PRIVS, 1 as libc::c_ulong, zero, zero, zero) == 0
+                && libc::syscall(libc::SYS_landlock_restrict_self, ruleset, zero) == 0
+        };
+        let error = std::io::Error::last_os_error();
+        unsafe { libc::close(ruleset as libc::c_int) };
+        assert!(restricted, "landlock_restrict_self: {error}");
+        true
+    }
+
+    fn access_grants_read_and_search(path: &Path) -> bool {
+        let path = std::ffi::CString::new(path.as_os_str().as_bytes()).unwrap();
+        unsafe { libc::access(path.as_ptr(), libc::R_OK | libc::X_OK) == 0 }
+    }
+
+    /// A file is created in `docs/sub` on a thread where Landlock refuses every open of
+    /// a directory and `access(2)` still grants this one. The directory is owed a
+    /// `rescan`, as one whose mode refuses the read is, and is reported once it opens
+    /// again, and not before.
+    #[test]
+    fn a_directory_changed_while_its_open_was_refused_is_rescanned_once_it_opens() {
+        let (temp, mut watcher) = pinned_tree("owed-open");
+        let sub = temp.0.join("docs/sub");
+        let refused = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    if !refuse_directory_opens_on_this_thread() {
+                        return None;
+                    }
+                    assert!(fs::read_dir(&sub).is_err(), "the open is refused");
+                    assert!(access_grants_read_and_search(&sub), "access(2) grants it");
+                    fs::write(sub.join("e.txt"), b"e").unwrap();
+                    let seen = ops(&drain(&mut watcher));
+                    assert!(seen.contains(&pair("create", "docs/sub/e.txt")), "{seen:?}");
+                    Some(ops(&drain_retrying(&mut watcher)))
+                })
+                .join()
+                .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+        });
+        let Some(retried) = refused else {
+            return;
+        };
+        assert!(retried.is_empty(), "{retried:?}");
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once");
     }
 
     // SQ-092: a watch refused for want of watches is tried again as watches come free.

@@ -23,6 +23,27 @@ use std::time::Duration;
 /// watched one regaining search permission raises no event on the watch below it.
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
+/// Whether the directory at `absolute` can be read and searched now, which the agent's
+/// listing of it needs: it opens, and looking a name up in it, its first entry or `.`
+/// when it has none, does not fail for want of permission. Both watchers ask this
+/// before reporting a directory they could not read as `rescan`, and ask the open and
+/// the lookup themselves rather than `access(2)`, which need not agree with what a
+/// sandbox policy, an LSM or a network filesystem refuses at the open (`SQ-094`).
+pub fn can_list(absolute: &Path) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(absolute) else {
+        return false;
+    };
+    let probe = match entries.next() {
+        Some(Ok(entry)) => entry.path(),
+        Some(Err(_)) => return false,
+        None => absolute.join("."),
+    };
+    !matches!(
+        std::fs::symlink_metadata(probe),
+        Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+    )
+}
+
 pub struct SweepOptions<'a> {
     pub root: &'a Path,
     pub roots: &'a RootSet,
@@ -489,6 +510,55 @@ mod tests {
             found.into_iter().map(|p| String::from_utf8_lossy(&p).into_owned()).collect::<Vec<_>>();
         found.sort();
         assert_eq!(found, vec!["a", "a/b", "a/b/c"]);
+    }
+
+    /// What a watcher asks before reporting a directory it could not read: the open and a
+    /// lookup in it, which takes search permission whether or not the directory has an
+    /// entry to look up.
+    #[test]
+    fn a_directory_can_be_listed_only_where_it_can_be_read_and_searched() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = Temp::new("can-list");
+        let modes = [("open", 0o755), ("noread", 0o300), ("nosearch", 0o600)];
+        for (name, _) in modes {
+            fs::create_dir_all(temp.path().join(name).join("full")).unwrap();
+            fs::create_dir_all(temp.path().join(name).join("empty")).unwrap();
+            fs::write(temp.path().join(name).join("full/a.txt"), b"a").unwrap();
+        }
+        let set = |directory: &str, mode: u32| {
+            fs::set_permissions(temp.path().join(directory), fs::Permissions::from_mode(mode)).unwrap()
+        };
+        for (name, mode) in modes {
+            set(&format!("{name}/full"), mode);
+            set(&format!("{name}/empty"), mode);
+        }
+        let mut answers = Vec::new();
+        for (name, _) in modes {
+            for kind in ["full", "empty"] {
+                let directory = format!("{name}/{kind}");
+                answers.push((directory.clone(), can_list(&temp.path().join(&directory))));
+            }
+        }
+        answers.push(("missing".to_string(), can_list(&temp.path().join("missing"))));
+        for (name, _) in modes {
+            set(&format!("{name}/full"), 0o755);
+            set(&format!("{name}/empty"), 0o755);
+        }
+        let expected = [
+            ("open/full", true),
+            ("open/empty", true),
+            ("noread/full", false),
+            ("noread/empty", false),
+            ("nosearch/full", false),
+            ("nosearch/empty", false),
+            ("missing", false),
+        ];
+        let expected: Vec<(String, bool)> =
+            expected.iter().map(|(directory, can)| (directory.to_string(), *can)).collect();
+        assert_eq!(answers, expected);
     }
 
     /// The content sweep names every directory under which it looked at nothing: one

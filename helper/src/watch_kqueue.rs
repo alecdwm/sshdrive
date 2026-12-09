@@ -546,7 +546,7 @@ impl Watcher {
                 }
                 _ => continue,
             }
-            if !sweepable(&absolute) {
+            if !walk::can_list(&absolute) {
                 self.unswept.insert(directory);
                 continue;
             }
@@ -617,24 +617,6 @@ fn descriptor_identity(fd: RawFd) -> Option<(u64, u64)> {
 /// A `read_dir` that failed because the path names no directory any more.
 fn is_gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ENOTDIR)
-}
-
-/// Whether the content sweep could read `absolute` now: it lists, and its first entry
-/// can be `lstat`ed, which takes search permission. The attempt itself rather than
-/// `access(2)`, which need not agree with what a sandbox policy or a network filesystem
-/// refuses at the read.
-fn sweepable(absolute: &Path) -> bool {
-    let Ok(mut entries) = std::fs::read_dir(absolute) else {
-        return false;
-    };
-    match entries.next() {
-        None => true,
-        Some(Err(_)) => false,
-        Some(Ok(entry)) => !matches!(
-            std::fs::symlink_metadata(entry.path()),
-            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
-        ),
-    }
 }
 
 fn new_kevent(fd: RawFd, flags: u16, fflags: u32) -> libc::kevent {
