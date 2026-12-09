@@ -126,11 +126,7 @@ public actor ChangeDetector {
         loop = Task { [weak self] in
             while !Task.isCancelled {
                 guard let self else { return }
-                let wait = await self.secondsUntilNextCycle()
-                if wait > 0 {
-                    await self.sleepBeforeNextCycle(seconds: min(wait, 60))
-                    continue
-                }
+                if await self.sleepUnlessACycleIsDue() { continue }
                 _ = await self.runCycle()
             }
         }
@@ -165,20 +161,31 @@ public actor ChangeDetector {
         await running?.value
     }
 
-    /// The loop's sleep, held where `nudge()` can cancel it. A cancelled sleep on the
-    /// agent's clock returns at once.
+    /// Reads the schedule and, unless a cycle is due now, sleeps until one is or until
+    /// `nudge()` ends the sleep. Answers false when the cycle is due, and true when the
+    /// loop is to look again: after the sleep, or at once when it has been cancelled.
+    ///
+    /// The look and the start of the sleep are one turn on the actor, with nothing between
+    /// them that suspends. Whatever wakes the loop - a hold the ladder records, a cycle
+    /// asked for - is recorded on the actor as well, so it lands either before the look,
+    /// which reads it, or after the sleep has started, which `nudge()` ends. A wake-up
+    /// landing between a look and a sleep started on a later turn would be in neither: the
+    /// schedule was read without it and `nudge()` finds no sleep to end, so the loop would
+    /// sleep out a minute where a dead helper's hold is 4 s (`R39`).
     ///
     /// The sleep is a task of its own, so that `nudge()` ends it without ending the loop,
-    /// and a task of its own does not inherit the loop's cancellation. The loop reads the
-    /// schedule and comes here on two separate visits to the actor, and `stop()` can run
-    /// between them: so a cancelled loop starts no sleep, and a loop cancelled during one
-    /// passes the cancellation on. Otherwise `stop()` waits out the interval, up to a
-    /// minute with `DomainManager` waiting on it (`H19`).
-    private func sleepBeforeNextCycle(seconds: Double) async {
-        guard !Task.isCancelled else { return }
+    /// and a task of its own does not inherit the loop's cancellation. `stop()` can run
+    /// between the loop's check for cancellation and this turn: so a cancelled loop starts
+    /// no sleep, and a loop cancelled during one passes the cancellation on. Otherwise
+    /// `stop()` waits out the interval, up to a minute with `DomainManager` waiting on it
+    /// (`H19`). A cancelled sleep on the agent's clock returns at once.
+    private func sleepUnlessACycleIsDue() async -> Bool {
+        guard !Task.isCancelled else { return true }
+        let wait = secondsUntilNextCycle()
+        guard wait > 0 else { return false }
         let clock = environment.clock
         let task = Task<Void, Never> {
-            await clock.sleep(seconds: seconds)
+            await clock.sleep(seconds: min(wait, 60))
         }
         sleeper = task
         await withTaskCancellationHandler {
@@ -187,6 +194,7 @@ public actor ChangeDetector {
             task.cancel()
         }
         sleeper = nil
+        return true
     }
 
     /// Ends the loop's current sleep so the schedule is re-read now.
@@ -201,7 +209,7 @@ public actor ChangeDetector {
     }
 
     /// Makes the loop run a cycle as soon as it is awake, whatever the schedule says.
-    private func requestCycleNow() {
+    func requestCycleNow() {
         cycleRequested = true
         nudge()
     }

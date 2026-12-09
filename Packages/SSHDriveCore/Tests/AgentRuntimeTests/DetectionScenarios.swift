@@ -1002,14 +1002,14 @@ extension AgentScenarios {
         // MARK: H19 - stop() ends the loop wherever it finds it
 
         /// **H19** - `stop()` returns once the loop has ended, wherever in the loop it
-        /// lands. The loop reads the schedule on the actor and starts its sleep on a second
-        /// visit, and a `stop()` can run between the two. The sleep the loop then reaches
-        /// must not start: it is a task of its own, so that `nudge()` can end it without
-        /// ending the loop, and a sleep started after `stop()` would hold it for the rest
-        /// of the interval - up to a minute in the agent, with `DomainManager` waiting on
-        /// it, and for ever on the driven clock. Each round stops a fresh loop a different
-        /// number of scheduler turns after starting it, which walks `stop()` across the
-        /// loop's first turns, the gap between them included.
+        /// lands. The loop checks for cancellation, and then reads the schedule and starts
+        /// its sleep in one turn on the actor, and a `stop()` can run between the two. The
+        /// sleep the loop then reaches must not start: it is a task of its own, so that
+        /// `nudge()` can end it without ending the loop, and a sleep started after `stop()`
+        /// would hold it for the rest of the interval - up to a minute in the agent, with
+        /// `DomainManager` waiting on it, and for ever on the driven clock. Each round stops
+        /// a fresh loop a different number of scheduler turns after starting it, which
+        /// walks `stop()` across the loop's first turns, the gap between them included.
         @Test func h19StopEndsTheLoopWhereverItLands() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)

@@ -84,7 +84,10 @@ backoff (`SweepTimeoutBackoff`).
 
 The loop is woken when a hold is recorded and wakes for its expiry, permanent or transient;
 otherwise a 2 s hold taken while the detector sleeps out its minute measures as a 21 s climb
-back.
+back. The loop reads its schedule and starts its sleep in one turn on the detector, where holds
+are recorded too, so a hold is either in the schedule the loop reads or ends the sleep that
+follows. A hold recorded between a look and a sleep started on a later turn would be in neither,
+and the loop would sleep out its minute (`R39`).
 
 Holds are measured on the clock that counts sleep, never the wall clock, which NTP and the user
 step: on it a step forward would end every hold at once, and a step back would be added to every
