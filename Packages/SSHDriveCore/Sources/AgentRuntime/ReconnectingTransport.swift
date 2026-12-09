@@ -994,9 +994,10 @@ public actor ConnectionGate {
         if let hangMilliseconds { faultHangMilliseconds = max(0, hangMilliseconds) }
     }
 
-    /// The recovery sends both `signalErrorResolved` and `signalEnumerator`. With this on,
-    /// a reconnect sends neither, so one can be sent by hand with `sshdrive debug signal`
-    /// to tell the two apart.
+    /// The recovery sends `signalErrorResolved`, for `.cannotSynchronize` too when the
+    /// pending set lists an operation that may be waiting on one, and `signalEnumerator`.
+    /// With this on, a reconnect sends none of them, so one can be sent by hand with
+    /// `sshdrive debug signal` to tell them apart.
     public private(set) var suppressRecoverySignals = false
 
     public func setSuppressRecoverySignals(_ value: Bool) { suppressRecoverySignals = value }

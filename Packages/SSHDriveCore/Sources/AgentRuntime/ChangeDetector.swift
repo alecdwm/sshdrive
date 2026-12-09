@@ -56,9 +56,8 @@ public actor ChangeDetector {
     private var cycleInProgress = false
     /// Set by `requestCycleNow`: the next loop turn runs a cycle at once.
     private var cycleRequested = false
-    /// The deleted items, still listed as pending downloads, that `retryDeletedDownloads`
-    /// has signalled for: one signal per item, not one a cycle.
-    private var retriedDownloads: Set<String> = []
+    /// When the system is told that a `.cannotSynchronize` failure may have gone.
+    private var cannotSynchronizeRetry = CannotSynchronizeRetry()
 
     /// `sshdrive debug watch --clock-skew <seconds>`: shifts the sweep's own reference,
     /// which is the only way to exercise the sweep's server-clock window from a
@@ -496,6 +495,7 @@ public actor ChangeDetector {
         application.held += rechecks.held
         application.released += rechecks.released
         application.listedDirectories += rechecks.listedDirectories
+        application.changedIdentifiers.formUnion(rechecks.changedIdentifiers)
 
         if full {
             lastFullSweepAt = elapsedNow
@@ -508,11 +508,12 @@ public actor ChangeDetector {
             // system come and read them.
             await environment.replica.signalWorkingSet(locationID: locationID)
         }
-        // After the signal, so the system has the deletion to read when it retries. The
-        // pending set is the one taken at the start, and a download stuck then whose row
-        // has gone since - in this cycle, or by a listing or a helper event before it - is
-        // what a deletion leaves behind.
-        await retryDeletedDownloads(pending)
+        // After the signal, so the system has the deletion or the change to read when it
+        // retries. The pending set is the one taken at the start, and a download stuck
+        // then whose row has gone since - in this cycle, or by a listing or a helper event
+        // before it - is what a deletion leaves behind.
+        await retryCannotSynchronize(
+            .cycleEnded, pending: pending, changed: application.changedIdentifiers)
 
         var outcome: [String: Any] = [
             "at": environment.clock.now(),
@@ -538,33 +539,50 @@ public actor ChangeDetector {
         return application
     }
 
-    /// A directory deleted on the server can otherwise stay in the mount for good. The
-    /// system removes it only once the eager listing a pin started under it has finished,
-    /// and a listing that failed `.cannotSynchronize` - a subdirectory the account could
-    /// not read - is one it never retries on its own (`MQ-087`). So when a download the
-    /// pending set lists has lost its row, the detector signals `.cannotSynchronize`
-    /// resolved: the system retries the listing at once, the agent answers `.noSuchItem`
-    /// and the directory goes. The signal also retries every other `.cannotSynchronize` in
-    /// the domain, once each, so it goes out once per such download and not every cycle
-    /// while the system still lists it.
-    private func retryDeletedDownloads(_ pending: [PendingItem]?) async {
+    /// Tells the system that a `.cannotSynchronize` failure may have gone, when
+    /// `CannotSynchronizeRetry` says so: the system retries every operation that failed
+    /// with one, once, and never on its own (`MQ-087`).
+    ///
+    /// A directory deleted on the server is the case that needs no change to its cause:
+    /// the system removes it from the mount only once the eager listing a pin started
+    /// under it has finished, and a listing that failed `.cannotSynchronize` - a
+    /// subdirectory the account could not read - is one it never retries. Signalled, the
+    /// system retries the listing at once, the agent answers `.noSuchItem` and the
+    /// directory goes.
+    private func retryCannotSynchronize(
+        _ trigger: CannotSynchronizeRetry.Trigger, pending: [PendingItem]?,
+        changed: Set<String> = []
+    ) async {
         guard let pending else { return }
         let downloads = pending.filter { !$0.awaitsUpload }.map(\.identifier)
-        let deleted = Set(await runtime.identifiersWithoutRows(downloads))
-        retriedDownloads.formIntersection(deleted)
-        let fresh = deleted.subtracting(retriedDownloads)
-        guard !fresh.isEmpty else { return }
+        let rowless = Set(await runtime.identifiersWithoutRows(downloads))
+        guard
+            let decision = cannotSynchronizeRetry.decide(
+                trigger, pending: pending, rowlessDownloads: rowless, changed: changed,
+                now: continuousNow)
+        else { return }
+        let reasons = decision.reasons.map(\.description).joined(separator: "; ")
         do {
             try await environment.replica.signalCannotSynchronizeResolved(locationID: locationID)
-            retriedDownloads.formUnion(fresh)
+            cannotSynchronizeRetry.signalled(decision, now: continuousNow)
             Log.agent.notice(
-                "\(self.locationID, privacy: .public): \(fresh.count, privacy: .public) pending download(s) lost their rows; signalled cannotSynchronize resolved"
+                "\(self.locationID, privacy: .public): signalled cannotSynchronize resolved: \(reasons, privacy: .public)"
             )
         } catch {
+            cannotSynchronizeRetry.signalFailed(now: continuousNow)
             Log.agent.error(
                 "\(self.locationID, privacy: .public): signalErrorResolved(cannotSynchronize) failed: \(error, privacy: .public)"
             )
         }
+    }
+
+    /// The reconnect sequence's `signalErrorResolved` step: a connection that came up may
+    /// be what an operation that failed `.cannotSynchronize` was waiting for, and a
+    /// change made on the server while the agent could not see it is caught by nothing
+    /// sooner.
+    public func connectionResolved() async {
+        await retryCannotSynchronize(
+            .reconnected, pending: await environment.replica.pendingItems(locationID: locationID))
     }
 
     // MARK: Tier 2
@@ -813,10 +831,12 @@ public actor ChangeDetector {
         }
         guard !application.isEmpty else { return }
         await environment.replica.signalWorkingSet(locationID: locationID)
+        cannotSynchronizeRetry.noteChanges(application.changedIdentifiers)
         if application.deleted > 0 {
             // At tier 2 the next cycle can be ten minutes away.
-            await retryDeletedDownloads(
-                await environment.replica.pendingItems(locationID: locationID))
+            await retryCannotSynchronize(
+                .helperDeletion,
+                pending: await environment.replica.pendingItems(locationID: locationID))
         }
         var outcome: [String: Any] = [
             "at": environment.clock.now(),

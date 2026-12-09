@@ -23,8 +23,19 @@ extension LocationRuntime {
         public var released = 0
         public var listedDirectories = 0
         public var errors: [String] = []
+        /// The rows changed or deleted, by identifier, and the directories they sit in: a
+        /// change to what a directory holds is a change to the directory. What the retry
+        /// of a `.cannotSynchronize` failure asks about the item and its directory
+        /// (`CannotSynchronizeRetry`).
+        public var changedIdentifiers: Set<String> = []
 
         public init() {}
+
+        /// A row changed or deleted, and the directory it sits in.
+        public mutating func noteChange(_ identifier: String, in directory: String?) {
+            changedIdentifiers.insert(identifier)
+            if let directory { changedIdentifiers.insert(directory) }
+        }
 
         public var isEmpty: Bool {
             changed == 0 && deleted == 0 && held == 0 && released == 0
@@ -36,6 +47,17 @@ extension LocationRuntime {
             held += result.held.count
             released += result.released.count
             listedDirectories += 1
+            changedIdentifiers.formUnion(result.changed.map(\.identifier))
+            changedIdentifiers.formUnion(result.deleted)
+            if !result.changed.isEmpty || !result.deleted.isEmpty,
+                let directory = result.directoryIdentifier
+            {
+                changedIdentifiers.insert(directory)
+            }
+            if let container = result.container {
+                changed += 1
+                noteChange(container.identifier, in: container.parentIdentifier)
+            }
         }
     }
 
@@ -529,6 +551,7 @@ extension LocationRuntime {
                     try index.upsert(updated)
                     try index.appendAnchor(identifier: updated.identifier, kind: .modified)
                     application.changed += 1
+                    application.noteChange(updated.identifier, in: updated.parent)
                 }
             } catch {
                 dirty.insert((entry.path.parent ?? .root).bytes)
@@ -643,6 +666,7 @@ extension LocationRuntime {
                 try index.upsert(updated)
                 try index.appendAnchor(identifier: updated.identifier, kind: .modified)
                 application.changed += 1
+                application.noteChange(updated.identifier, in: updated.parent)
             }
             return true
         } catch {
@@ -663,10 +687,12 @@ extension LocationRuntime {
                 {
                     try index.delete(identifier: descendant.identifier)
                     application.deleted += 1
+                    application.noteChange(descendant.identifier, in: descendant.parent)
                 }
                 try index.delete(identifier: existing.identifier)
                 try index.releaseHolds(under: existing.path)
                 application.deleted += 1
+                application.noteChange(existing.identifier, in: existing.parent)
             }
         } catch {
             application.errors.append("could not apply a helper delete: \(error)")
@@ -706,6 +732,8 @@ extension LocationRuntime {
                 try index.appendAnchor(identifier: moved.identifier, kind: .modified)
             }
             application.changed += 1
+            application.noteChange(moved.identifier, in: moved.parent)
+            if let source = row.parent { application.changedIdentifiers.insert(source) }
             // Both parents change: one lost a name, one gained it, and their own rows are
             // what Finder redraws.
             dirty.insert((source.parent ?? .root).bytes)

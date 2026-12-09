@@ -567,6 +567,7 @@ fault they apply.
 | D13 | A pending download does not hold a deletion |
 | D14 | A deleted directory's stuck download is retried |
 | D15 | A helper deletion retries a stuck download |
+| D16 | A refused upload is retried when its cause may have gone |
 
 ### E - the index
 
@@ -622,6 +623,7 @@ fault they apply.
 | G14 | Our actions are one of a pair, top level, never on the sidebar |
 | G15 | Deleting a pinned item takes its pin |
 | G16 | A stored `pinned` root is dropped when the agent starts |
+| G17 | A pinned directory's refused listing is retried |
 
 ### H - change detection
 

@@ -828,6 +828,9 @@ public actor DomainManager {
             case .signalErrorResolved:
                 guard !suppressed else { continue }
                 await signalErrorResolved(locationID: locationID)
+                // And `.cannotSynchronize`, which the system never retries on its own,
+                // when the pending set lists an operation that may be waiting on one.
+                await detectors[locationID]?.connectionResolved()
             case .signalWorkingSet:
                 guard !suppressed else { continue }
                 await signalWorkingSet(locationID: locationID)

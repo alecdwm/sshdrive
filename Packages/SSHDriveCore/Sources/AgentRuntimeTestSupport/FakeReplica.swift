@@ -63,6 +63,12 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     private var _tccDenied = false
     /// A hook on `pendingItems`; see `setOnPendingItems`.
     private var _onPending: (@Sendable (String) -> Void)?
+    /// Operations that failed `.cannotSynchronize`, which the system holds until the
+    /// provider signals the error resolved (`MQ-087`): per location, the item and the
+    /// retry that replays the operation against the agent.
+    private var _throttled: [String: [(identifier: String, retry: Retry)]] = [:]
+    /// Every retry a `.cannotSynchronize` signal made, by item identifier, in order.
+    private var _cannotSynchronizeRetries: [String] = []
     /// A hook on `materializedIdentifiers`; see `setOnMaterializedIdentifiers`.
     private var _onMaterialized: (@Sendable (String) async -> Void)?
     private var _evicted: [String] = []
@@ -112,6 +118,19 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         calls.filter {
             if case .signalCannotSynchronizeResolved = $0 { return true } else { return false }
         }.count
+    }
+
+    /// Every operation a `.cannotSynchronize` signal retried, by item identifier, in the
+    /// order the retries ran.
+    public var cannotSynchronizeRetries: [String] {
+        lock.lock(); defer { lock.unlock() }
+        return _cannotSynchronizeRetries
+    }
+
+    /// The items whose operations still wait for a `.cannotSynchronize` signal.
+    public func throttledIdentifiers(locationID: String) -> [String] {
+        lock.lock(); defer { lock.unlock() }
+        return (_throttled[locationID] ?? []).map(\.identifier)
     }
 
     public var evictedIdentifiers: [String] {
@@ -172,6 +191,22 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     /// download has not finished as downloading and not uploading (`MQ-086`).
     public func setPendingItems(_ items: [PendingItem], locationID: String) {
         lock.lock(); _pending[locationID] = items; lock.unlock()
+    }
+
+    /// What a retry of a throttled operation does: replays it against the agent - the
+    /// `modifyItem` of a refused upload, the listing a pin's eager download asked for -
+    /// and answers whether it succeeded.
+    public typealias Retry = @Sendable () async -> Bool
+
+    /// An operation that failed `.cannotSynchronize`, with the item it was for already in
+    /// the pending set. The system holds it, `next:'never'`, until the provider calls
+    /// `signalErrorResolved(.cannotSynchronize)`, which retries it once (`MQ-087`): a
+    /// retry that succeeds takes the item out of the pending set, and one that fails
+    /// leaves the operation held as it was.
+    public func throttle(_ identifier: String, locationID: String, retry: @escaping Retry) {
+        lock.lock()
+        _throttled[locationID, default: []].append((identifier, retry))
+        lock.unlock()
     }
 
     /// The replica's own atime and mtime for one item, which the TTL rule reads before
@@ -303,8 +338,27 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.unlock()
     }
 
+    /// `MQ-087`: every operation in the domain that failed `.cannotSynchronize` is retried
+    /// once, at once, and nothing else is.
     public func signalCannotSynchronizeResolved(locationID: String) async throws {
-        lock.withLock { record(.signalCannotSynchronizeResolved(locationID: locationID)) }
+        let held = lock.withLock {
+            record(.signalCannotSynchronizeResolved(locationID: locationID))
+            return _throttled.removeValue(forKey: locationID) ?? []
+        }
+        var stillHeld: [(identifier: String, retry: Retry)] = []
+        for operation in held {
+            lock.withLock { _cannotSynchronizeRetries.append(operation.identifier) }
+            if await operation.retry() {
+                lock.withLock {
+                    _pending[locationID]?.removeAll { $0.identifier == operation.identifier }
+                }
+            } else {
+                stillHeld.append(operation)
+            }
+        }
+        lock.withLock {
+            _throttled[locationID] = stillHeld + (_throttled[locationID] ?? [])
+        }
     }
 
     public func materializedIdentifiers(locationID: String) async -> [String]? {

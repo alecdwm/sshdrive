@@ -166,6 +166,9 @@ public final class ModelDomain: ProviderDomainSignalling {
     // MARK: The write queue (`MQ-035`, `MQ-014`, `MQ-003`)
 
     public internal(set) var queued: [PendingWrite] = []
+    /// Writes that failed `.cannotSynchronize`, held until the provider signals that
+    /// error resolved (`MQ-087`).
+    public internal(set) var throttledWrites: [PendingWrite] = []
     var nextWriteSequence = 0
     var nextLocalIdentifier = 0
     /// Every offer of every write, in order, for a scenario to read the schedule off.
@@ -589,9 +592,14 @@ public final class ModelDomain: ProviderDomainSignalling {
 
     // MARK: ProviderDomainSignalling - what the extension calls on us
 
-    /// `MQ-037`: this, and only this, lifts the backoff.
+    /// `MQ-037`: this, and only this, lifts the backoff. For `.cannotSynchronize` it
+    /// retries the writes that failed with it, and nothing else (`MQ-087`).
     public func signalErrorResolved(_ failure: ProviderFailure) {
         calls.append(.signalErrorResolved)
+        if failure == .cannotSynchronize {
+            retryThrottledWritesAfterErrorResolved()
+            return
+        }
         guard failure == .serverUnreachable else { return }
         throttle.clear()
         throttledUntil = nil

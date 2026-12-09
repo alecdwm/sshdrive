@@ -903,6 +903,150 @@ extension AgentScenarios {
             }
         }
 
+        /// **G17** (`MQ-087`, `MQ-088`) - a pinned directory's refused listing is retried
+        /// when the subdirectory changes.
+        ///
+        /// A pin makes the system list each directory beneath it that it has never
+        /// enumerated, and a listing of a subdirectory the account cannot read fails
+        /// `.cannotSynchronize`, which the system holds until the provider signals that
+        /// error resolved. The pending set lists the subdirectory as a download with no
+        /// error at all. The cycle that sees the subdirectory change signals, and once it
+        /// is readable the retried listing brings in what it holds; a cycle that changed
+        /// nothing near it signals nothing.
+        @Test func g17APinnedDirectorysRefusedListingIsRetried() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let sub = try RelativePath(string: "Pinned/sub")
+            for directory in ["Pinned", "Pinned/sub"] {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Pinned/sub/b.txt"), contents: Data("b".utf8),
+                    mode: 0o644))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (pinned, _) = try await runtime.identifier(forPath: "Pinned")
+            _ = try await runtime.enumerateItems(container: pinned, pageToken: nil)
+            let (subID, _) = try await runtime.identifier(forPath: "Pinned/sub")
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment)
+            _ = await detector.runCycle()
+
+            // `chmod a-r Pinned/sub`, and then the pin: its eager listing of `sub` fails.
+            try await fake.apply(.chmod(path: sub, mode: 0o311))
+            await fake.refuseListing(of: [sub])
+            _ = try await runtime.applyPin(pathString: "Pinned", request: .keep)
+            let list: FakeReplica.Retry = {
+                (try? await runtime.enumerateItems(container: subID, pageToken: nil)) != nil
+            }
+            #expect(await !list(), "G17: the listing is refused")
+            harness.replica.setPendingItems(
+                [
+                    PendingItem(
+                        identifier: subID, parentIdentifier: pinned, isUploading: false,
+                        isDownloading: true)
+                ],
+                locationID: location.id)
+            harness.replica.throttle(subID, locationID: location.id, retry: list)
+
+            // The cycle that finds the `chmod a-r` signals; the retried listing is refused
+            // again.
+            _ = await detector.runCycle()
+            #expect(harness.replica.cannotSynchronizeResolvedCount == 1, "G17: sub changed")
+            #expect(harness.replica.throttledIdentifiers(locationID: location.id) == [subID])
+            _ = await detector.runCycle()
+            #expect(
+                harness.replica.cannotSynchronizeResolvedCount == 1,
+                "G17: a cycle that changed nothing near it sends nothing")
+            #expect(
+                (try? await runtime.identifier(forPath: "Pinned/sub/b.txt")) == nil,
+                "G17: nothing under sub is known")
+
+            // `chmod a+r Pinned/sub`: the next cycle signals and the listing goes through.
+            await fake.refuseListing(of: [])
+            try await fake.apply(.chmod(path: sub, mode: 0o755))
+            let application = await detector.runCycle()
+            #expect(application.errors.isEmpty, "G17: \(application.errors)")
+            #expect(harness.replica.cannotSynchronizeResolvedCount == 2)
+            #expect(harness.replica.cannotSynchronizeRetries == [subID, subID])
+            #expect(harness.replica.throttledIdentifiers(locationID: location.id).isEmpty)
+            #expect(
+                (try? await runtime.identifier(forPath: "Pinned/sub/b.txt")) != nil,
+                "G17: the listing brought in what sub holds")
+        }
+
+        /// **G17** (`MQ-088`) - the same refusal where the subdirectory's row never shows
+        /// it: the `chmod a-r` came between the parent's listing and the pin, or the server
+        /// refuses for a reason the mode does not carry, such as an ACL. Once the listing
+        /// goes through, neither the subdirectory's row nor its parent's moves; what
+        /// changes is what the subdirectory holds, and a change to what a directory holds
+        /// is a change to the directory.
+        @Test func g17BRefusedListingIsRetriedWhenItGoesThroughAgain() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let sub = try RelativePath(string: "Pinned/sub")
+            for directory in ["Pinned", "Pinned/sub"] {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Pinned/sub/b.txt"), contents: Data("b".utf8),
+                    mode: 0o644))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (pinned, _) = try await runtime.identifier(forPath: "Pinned")
+            _ = try await runtime.enumerateItems(container: pinned, pageToken: nil)
+            let (subID, _) = try await runtime.identifier(forPath: "Pinned/sub")
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment)
+            _ = await detector.runCycle()
+
+            await fake.refuseListing(of: [sub])
+            _ = try await runtime.applyPin(pathString: "Pinned", request: .keep)
+            let list: FakeReplica.Retry = {
+                (try? await runtime.enumerateItems(container: subID, pageToken: nil)) != nil
+            }
+            #expect(await !list(), "G17: the listing is refused")
+            harness.replica.setPendingItems(
+                [
+                    PendingItem(
+                        identifier: subID, parentIdentifier: pinned, isUploading: false,
+                        isDownloading: true)
+                ],
+                locationID: location.id)
+            harness.replica.throttle(subID, locationID: location.id, retry: list)
+
+            let quiet = await detector.runCycle()
+            #expect(
+                harness.replica.cannotSynchronizeResolvedCount == 0,
+                "G17: nothing changed near sub: \(quiet.changedIdentifiers)")
+            let (_, before) = try await runtime.identifier(forPath: "Pinned/sub")
+
+            await fake.refuseListing(of: [])
+            let application = await detector.runCycle()
+            #expect(application.errors.isEmpty, "G17: \(application.errors)")
+            let (_, after) = try await runtime.identifier(forPath: "Pinned/sub")
+            #expect(after.metadataVersion == before.metadataVersion, "G17: sub's row is as it was")
+            #expect(
+                harness.replica.cannotSynchronizeResolvedCount == 1,
+                "G17: what sub holds changed: \(application.changedIdentifiers)")
+            #expect(harness.replica.cannotSynchronizeRetries == [subID])
+            #expect(harness.replica.throttledIdentifiers(locationID: location.id).isEmpty)
+        }
+
         /// One `G16` case, on a location of its own. With `pdfOnServer` false the PDF was
         /// deleted in Finder: no row, no marker, and the stored root left behind.
         static func startOnAStoredPinRoot(pdfOnServer: Bool) async throws {

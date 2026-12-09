@@ -355,6 +355,55 @@ final class WriteScenarios: XCTestCase {
         XCTAssertEqual(Set(instances).count, instances.count, "MQ-003: a fresh instance each time")
     }
 
+    // MARK: D16 - a refused write waits for the `.cannotSynchronize` signal
+
+    /// A save the agent refuses `.cannotSynchronize`, as it refuses one into a directory
+    /// the account cannot write to.
+    ///
+    /// `MQ-087`: nothing re-offers it - not an hour, not
+    /// `signalErrorResolved(.serverUnreachable)` - until the provider calls
+    /// `signalErrorResolved(.cannotSynchronize)`, which re-offers it once, within 5 ms. One
+    /// that fails again is held again, and once the cause has gone the next signal lands
+    /// it. When the agent sends the signal is `D16` in `AgentRuntimeTests`.
+    func testD16_ARefusedWriteWaitsForTheCannotSynchronizeSignal() throws {
+        let harness = try ScenarioHarness()
+        let file = try harness.serverCreates("note.txt")
+        let domain = try harness.addDomain()
+        domain.openFolder()
+        harness.finder.read(harness.id(file))
+        var refusing = true
+        harness.agent.onModify = { _, _, _ in refusing ? .failure(.cannotSynchronize) : nil }
+
+        let sequence = harness.finder.save(harness.id(file))
+        harness.system.advance(60 * 60)
+        XCTAssertEqual(
+            domain.offers(ofSequence: sequence).count, 1, "MQ-087: not re-offered on its own")
+        XCTAssertEqual(domain.replica.item(harness.id(file))?.uploadingErrorCode, -2005)
+
+        domain.signalErrorResolved(.serverUnreachable)
+        harness.system.advance(60)
+        XCTAssertEqual(
+            domain.offers(ofSequence: sequence).count, 1,
+            "MQ-087: nor by the serverUnreachable signal")
+
+        domain.signalErrorResolved(.cannotSynchronize)
+        harness.system.advance(0.005)
+        XCTAssertEqual(domain.offers(ofSequence: sequence).count, 2, "MQ-087: once, within 5 ms")
+        harness.system.advance(60 * 60)
+        XCTAssertEqual(
+            domain.offers(ofSequence: sequence).count, 2,
+            "MQ-087: a retry that fails again is held again")
+
+        refusing = false
+        domain.signalErrorResolved(.cannotSynchronize)
+        harness.system.advance(0.005)
+        XCTAssertEqual(domain.offers(ofSequence: sequence).count, 3)
+        XCTAssertNil(
+            domain.replica.item(harness.id(file))?.uploadingErrorCode, "the save went through")
+        XCTAssertTrue(domain.throttledWrites.isEmpty)
+        XCTAssertFalse(domain.hasPendingWrites)
+    }
+
     // MARK: F1 - `signalErrorResolved` is the only flush
 
     /// `MQ-037`: a queued write is flushed by `signalErrorResolved(.serverUnreachable)`

@@ -248,6 +248,18 @@ every other call on that location - a fetch, a write, `sshdrive status` - waits 
   row is a no-op; it also carries the same metadata version and `hidden`, which decide the anchor,
   so skipping it cannot change which anchors the listing appends.
 
+### The directory's own row
+
+A listing starts with an `lstat` of its directory ([security](security.md)). When that moves the
+directory's metadata version - a `chmod`, a new owner, an entry created or deleted - the
+directory's row is rewritten from it in the same transaction, with its anchor, and the children
+are built against the new row, since a child's capabilities come from its directory's mode and
+owner. Otherwise a directory is rewritten only when its parent is listed, and a sweep that finds a
+change on the directory itself lists the directory and not its parent. The row is read again just
+before it is rebuilt, because a listing of the parent may have rewritten it while this one waited
+on the wire. The location root is not `lstat`ed here; its row is rewritten from the `lstat` each
+connection makes of it.
+
 ### Once per listing, not once per entry
 
 The incumbent rows are read on one compiled statement, bound once per path and answered in the
