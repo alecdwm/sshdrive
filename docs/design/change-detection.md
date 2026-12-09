@@ -654,7 +654,10 @@ plus a heartbeat every 15 s, and four more lines:
       nothing on the watch below it. So every 15 s the helper tries the refused watches
       again, the kqueue build reads again each directory whose last reading was not
       complete and each one its sweep could not read, and the inotify build asks again
-      about each directory a change arrived in while the account could not read it.
+      about each directory a change arrived in while the account could not read it. Both
+      builds decide whether the account can read a directory by opening it and looking a
+      name up in it, as the listing will, and not with `access(2)`, which can grant what
+      the open refuses (`SQ-094`).
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition

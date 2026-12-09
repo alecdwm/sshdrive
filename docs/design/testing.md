@@ -691,6 +691,7 @@ fault they apply.
 | J20 | The helper rescans a directory it cannot read |
 | J21 | An empty listing of a directory the account cannot search deletes nothing |
 | J22 | The helper rescans what its content sweep could not read |
+| J24 | The helper asks the open, not `access(2)`, before a rescan |
 
 ### K - transport and `ssh`
 
