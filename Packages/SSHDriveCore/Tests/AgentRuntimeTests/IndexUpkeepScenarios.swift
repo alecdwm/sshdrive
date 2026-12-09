@@ -1195,10 +1195,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **E16** - a walk asked for while one runs is not started beside it. Each walk
-        /// clears `meta.reconciling` at its own end, so the first to finish would let
-        /// requests and change detection back in while the other was still writing rows.
-        /// The walk asked for meanwhile stays owed.
+        /// **E16** - a walk asked for while one runs is not started beside it, and none is
+        /// owed. Each walk clears `meta.reconciling` at its own end, so the first to finish
+        /// would let requests and change detection back in while the other was still
+        /// writing rows; and a walk owed past the running one's end would have the flag
+        /// down and nothing to run it.
         @Test func e16ASecondWalkIsNotStartedBesideTheFirst() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
@@ -1219,7 +1220,9 @@ extension AgentScenarios {
                 }
                 let first = Task { await runtime.finishReconcileIfOwed() }
                 #expect(await entered.holds(within: 10), "the first walk is under way")
-                try await runtime.markReconciling()
+                #expect(
+                    try await runtime.markReconciling() == false,
+                    "E16: no walk is owed beside the one running")
                 let second = await runtime.finishReconcileIfOwed()
                 release.set()
                 let report = await first.value
@@ -1227,6 +1230,72 @@ extension AgentScenarios {
                 #expect(second == nil, "E16: no second walk was started beside the first")
                 #expect(report?["state"] as? String == "reconciled", "the first walk finished")
                 #expect(await !runtime.isReconciling)
+                #expect(
+                    await runtime.finishReconcileIfOwed() == nil,
+                    "E16: no walk is left owed once the first has finished")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **E16** - `sshdrive debug reconcile` while a walk runs answers that one is under
+        /// way, with `--force` or without, and leaves no walk of its own owed. Change
+        /// detection stays held until the running walk ends, and is released then.
+        @Test func e16DebugReconcileDuringAWalkLeavesItAlone() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let manager = harness.manager
+                let locationID = harness.location.id
+                let name = harness.location.displayName
+                let detector = try #require(await manager.detector(locationID: locationID))
+                try await harness.perform("holding change detection for a walk") {
+                    await detector.holdForReconcile()
+                    try await runtime.markReconciling()
+                }
+
+                let root = IndexWriter.rootIdentifier
+                let entered = Latch()
+                let release = Latch()
+                harness.replica.setOnUserVisibleURL { _, identifier in
+                    guard identifier == root, !entered.isSet else { return }
+                    entered.set()
+                    _ = await release.holds(within: 20)
+                }
+                let first = Task { await manager.finishReconcile(runtime, locationID: locationID) }
+                #expect(await entered.holds(within: 10), "the walk is under way")
+
+                for force in [false, true] {
+                    let arguments = force ? ["name": name, "force": "true"] : ["name": name]
+                    let answer = try await harness.perform("debug reconcile, force \(force)") {
+                        try await AgentCommandContext.with(manager) {
+                            try await ControlCommands.run(
+                                command: "debug.reconcile", arguments: arguments)
+                        }
+                    }
+                    let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any]
+                    let report = json?["report"] as? [String: Any]
+                    #expect(
+                        report?["state"] as? String == "a walk is under way",
+                        "E16: debug reconcile, force \(force), names the walk under way")
+                }
+                #expect(
+                    await detector.status()["heldForReconcile"] as? Bool == true,
+                    "detection is held while the walk runs")
+
+                release.set()
+                let report = await first.value
+                harness.replica.setOnUserVisibleURL(nil)
+                #expect(report?["state"] as? String == "reconciled", "the walk finished")
+                #expect(await !runtime.isReconciling)
+                #expect(
+                    await runtime.finishReconcileIfOwed() == nil,
+                    "E16: the forced command left no walk owed")
+                #expect(
+                    await detector.status()["heldForReconcile"] == nil,
+                    "the walk's end released change detection")
             } catch {
                 Issue.record(error)
             }

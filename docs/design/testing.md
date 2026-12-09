@@ -605,7 +605,7 @@ fault they apply.
 | E13 | An anchor expiry anchors every row again |
 | E14 | A re-anchor is not pruned by the row cap |
 | E15 | A replaced sequence that cannot be read still expires every anchor |
-| E16 | Change detection waits for the reconcile walk |
+| E16 | Change detection waits for the reconcile walk, and no second walk is started or owed beside it |
 
 ### F - offline, the breaker, reconnection
 
