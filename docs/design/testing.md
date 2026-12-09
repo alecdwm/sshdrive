@@ -690,6 +690,7 @@ fault they apply.
 | H26 | A sweep with a hit whose listing the connection failed stores no server stamp, and the next window reaches back for the change; a listing the server refused holds nothing back |
 | H27 | A full sweep asked for while a cycle lists runs as soon as that cycle ends |
 | H28 | A listing the connection fails below a directory the sweep could not read is a cycle error and takes no entry, and the entry stays |
+| H29 | The catch-up sweep stops on any listing the connection failed, an account that could not authenticate as well as a server it could not reach |
 
 ### J - remote execution and the helper
 

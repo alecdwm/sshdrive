@@ -1288,6 +1288,51 @@ extension AgentScenarios {
             #expect((await lastCycle())["errorCount"] as? Int == 2)
         }
 
+        // MARK: H29 - the catch-up sweep stops on any connection failure
+
+        /// **H29** - the catch-up sweep tells a listing the connection failed from a
+        /// directory's own failure as a cycle does (`isConnectionFailure`), so a listing
+        /// that fails `.notAuthenticated` ends it as one that finds the server unreachable
+        /// does (H18): every listing after it would meet the same. No listing throws
+        /// `.notAuthenticated` through the transport the agent runs - the gate answers
+        /// every failed attempt `.noConnection`, and `mapped` turns that into
+        /// `.serverUnreachable` - so the transport throws it here, past the SFTP mapping.
+        @Test func h29ACatchUpSweepStopsOnAnyConnectionFailure() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let directories = ["a", "bb", "ccc"]
+            for directory in directories {
+                try await Self.seed(fake, directory: directory, files: 1)
+            }
+            let server = PathRecordingTransport(fake)
+            let runtime = try harness.makeRuntime(location: location, transport: server)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            for directory in directories {
+                let (identifier, _) = try await runtime.identifier(forPath: directory)
+                _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+            }
+            func indexed(_ path: String) async -> Bool {
+                (try? await runtime.identifier(forPath: path)) != nil
+            }
+
+            for directory in directories {
+                try await Self.create("\(directory)/one.txt", on: fake)
+            }
+            await server.refuseListing(
+                of: "bb",
+                withError: SSHDriveAgentError.notAuthenticated.asNSError("Could not authenticate."))
+            await server.forget()
+            let changes = try await runtime.runCatchUpSweep()
+            #expect(changes == 1, "H29: a/one.txt, found before the listing that failed")
+            #expect(await indexed("a/one.txt"))
+            #expect(!(await indexed("ccc/one.txt")), "H29: nothing is listed after it")
+            let listed = await server.listed
+            #expect(listed == ["", "a", "bb"], "H29: \(listed)")
+        }
+
         // MARK: Fixtures
 
         /// Every `viewed` row in the index, by path, with the time it was enumerated at.
