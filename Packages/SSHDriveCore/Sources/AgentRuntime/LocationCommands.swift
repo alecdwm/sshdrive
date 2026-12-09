@@ -915,7 +915,7 @@ public enum LocationCommands {
         case .notConnected:
             why = helperNotConnected
         }
-        let probed = capabilityCache.probe(locationID: location.id)?.probe.cacheDirectory ?? ""
+        let probed = capabilityCache.probe(locationID: location.id)?.probe.knownHelperDirectory ?? ""
         let directory = probed.isEmpty ? "~/.cache/sshdrive" : probed
         Log.agent.notice(
             "\(location.id, privacy: .public): set moved \(location.displayName, privacy: .public) to another server and left the helper on \(account, privacy: .public) in \(directory, privacy: .public): \(why, privacy: .public)"

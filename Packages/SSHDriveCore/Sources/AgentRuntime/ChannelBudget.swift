@@ -437,6 +437,7 @@ public struct CapabilityCache: Sendable {
                     "checksumTool": probe.checksumTool,
                     "cacheDirectory": probe.cacheDirectory,
                     "cacheNote": probe.cacheNote,
+                    "helperDirectory": probe.helperDirectory,
                     "sftpExtensions": SFTPExtensionNames.list(extensions),
                     // Everything the server offered, so a missing `fsync@openssh.com` can
                     // be told from a client that failed to read one.
@@ -475,6 +476,7 @@ public struct CapabilityCache: Sendable {
         result.checksumTool = stored["checksumTool"] as? String ?? ""
         result.cacheDirectory = stored["cacheDirectory"] as? String ?? ""
         result.cacheNote = stored["cacheNote"] as? String ?? ""
+        result.helperDirectory = stored["helperDirectory"] as? String ?? ""
         result.unanswered = stored["unanswered"] as? Bool ?? false
         let extensions = SFTPExtensionNames.parse(stored["sftpExtensions"] as? [String] ?? [])
         let at = Date(timeIntervalSince1970: stored["probedAt"] as? Double ?? 0)

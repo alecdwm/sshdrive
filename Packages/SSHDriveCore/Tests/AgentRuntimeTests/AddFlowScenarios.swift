@@ -3572,6 +3572,45 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q43: a probe that writes nothing
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q43** - the server probe of a location that does not run the helper is not asked
+    /// to test the helper's directory, which is the one thing the probe writes.
+    ///
+    /// `docs` is added on a server whose probe the agent runs for real: it runs the helper,
+    /// so its probe tests the directory, and this build ships no helper, so nothing is
+    /// deployed and no directory is left on the server. `set docs helper off` restarts the
+    /// connection with a probe that tests nothing; `helper on` tests again, and
+    /// `watch-mode sweep`, which never reaches the helper, does not.
+    @Test func q43AProbeWritesNothingForALocationThatDoesNotRunTheHelper() async throws {
+        let clock = VirtualAgentClock()
+        let host = FakeRemoteHost(profile: .debian, clock: clock)
+        let bed = try await Bed(profile: Self.passwordProfile(), host: host, clock: clock)
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs", remotePath: host.root)
+        #expect(!host.probeChecks.isEmpty && host.probeChecks.allSatisfy { $0 })
+        #expect(host.sftp.node(host.cacheDirectory) == nil, "Q43: nothing was deployed")
+
+        for (key, value, checks) in [
+            ("helper", "off", false), ("helper", "on", true), ("watch-mode", "sweep", false),
+        ] {
+            let before = host.probeChecks.count
+            _ = try await bed.harness.control("set", ["name": "docs", "key": key, "value": value])
+            let probes = Array(host.probeChecks.dropFirst(before))
+            #expect(
+                !probes.isEmpty && probes.allSatisfy { $0 == checks },
+                "Q43: after \(key) \(value) the probe \(checks ? "tests" : "does not test") the directory: \(probes)")
+            #expect(host.sftp.node(host.cacheDirectory) == nil, "Q43: after \(key) \(value)")
+        }
+        #expect(host.unrecognisedScripts.isEmpty)
+    }
+}
+
 // MARK: - Q42: a server move and the removal `helper off` owes
 
 extension AgentScenarios.AddFlowScenarios {

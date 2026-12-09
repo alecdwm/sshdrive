@@ -606,8 +606,14 @@ Over the existing connection:
 
 1. **Probe** `uname -sm` and a writable, executable directory: `$XDG_CACHE_HOME/sshdrive`, else
    `~/.cache/sshdrive`, else `/tmp/sshdrive-<uid>`.
-    - Created with `mkdir -m 700`, then the mode is asserted with a `setstat`, because `mkdir`'s
-      attributes pass through the server's umask and 0700 can land as 0755.
+    - Only the probe of a location that runs the helper (`helper` on and `watchMode` `auto` or
+      `helper`) tests the directory, by running a program it writes there, and it removes again
+      whatever it had to make for the test, parents included. Any other location's probe names the
+      directory and writes nothing on the server.
+    - The deployment makes the directory, and any parent missing above it, with `mkdir -m 700`,
+      so the directory exists only on a server the helper has been deployed to. The mode is then
+      asserted with a `setstat`, because `mkdir`'s attributes pass through the server's umask and
+      0700 can land as 0755.
     - Used only if owned by the account. Ours and too open: set back to 0700. Not ours, or will not
       take the mode: refused, not adopted, since `/tmp/sshdrive-<uid>` is a predictable name on a
       shared host.

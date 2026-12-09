@@ -678,8 +678,10 @@ The probe runs on every connection and on `status --probe`. Its result is cached
 - whether an exec channel opens and delivers its sentinel
 - from one shell script: `uname -sm`; `id -u` and `id -G` (two commands, because POSIX `id`
   accepts only one of `-u`, `-g`, `-G` per invocation); `$HOME` as the account spells it; the
-  `find` flavour and whether it takes `-cmin`; whether `sha256sum`/`shasum` exist; a writable,
-  executable cache directory
+  `find` flavour and whether it takes `-cmin`; whether `sha256sum`/`shasum` exist; the helper's
+  directory, and for a location that runs the helper whether a program written there runs. The
+  test removes whatever it made, so the probe leaves nothing on the server; the deployment makes
+  the directory ([change detection](change-detection.md#deployment)).
 
 The `find` flavour comes from the `busybox` banner and the `-cmin` answer, never from an exit
 status: busybox `find --version` exits 0 (SQ-002).

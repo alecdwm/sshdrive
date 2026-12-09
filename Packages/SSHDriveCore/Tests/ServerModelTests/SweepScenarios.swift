@@ -115,6 +115,54 @@ final class SweepScenarios: XCTestCase {
         }
     }
 
+    // MARK: - Q43: the probe and the helper's directory
+
+    /// **Q43** - the server probe writes nothing for a location that does not run the
+    /// helper, and leaves no directory it did not find for one that does.
+    ///
+    /// The shipping `ServerProbe.script` on a real shell, with `$HOME` an empty directory.
+    /// Without `check` it names `~/.cache/sshdrive` and makes nothing. With `check` it
+    /// makes the directory, finds that a program written there runs, says `exec`, and
+    /// removes the directory and the `~/.cache` it made for the test. With the directory
+    /// already there and holding a file, the test runs in it and leaves both as they were.
+    func testQ43_theProbeLeavesNoHelperDirectoryItDidNotFind() async throws {
+        if ProcessInfo.processInfo.environment["XDG_CACHE_HOME"] != nil {
+            throw XCTSkip("XDG_CACHE_HOME is set, so the probe would test the directory there")
+        }
+        let files = FileManager.default
+        let home = files.temporaryDirectory.appendingPathComponent("q43-home-\(UUID().uuidString)")
+        try files.createDirectory(at: home, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+        let server = try sshd(ServerProfile.debian.with(home: home.path))
+        let cache = home.appendingPathComponent(".cache").path
+        let directory = cache + "/sshdrive"
+        func cacheRecord(_ arguments: [String]) async throws -> String {
+            let probe = try await records(
+                server, body: ServerProbe.script, arguments: arguments,
+                expecting: ServerProbe.recordCount, timeout: 25)
+            XCTAssertGreaterThanOrEqual(probe.count, ServerProbe.recordCount)
+            return probe.count > 10 ? probe[10] : ""
+        }
+
+        let unchecked = try await cacheRecord([])
+        XCTAssertEqual(unchecked, "unchecked \(directory)")
+        XCTAssertFalse(files.fileExists(atPath: cache), "Q43: no test, no write")
+
+        let made = try await cacheRecord(["check"])
+        XCTAssertEqual(made, "exec \(directory)")
+        XCTAssertFalse(
+            files.fileExists(atPath: cache), "Q43: the test removes the directories it made")
+
+        try files.createDirectory(atPath: directory, withIntermediateDirectories: true)
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        try Data("#!/bin/sh\n".utf8).write(to: URL(fileURLWithPath: directory + "/" + binary))
+        let found = try await cacheRecord(["check"])
+        XCTAssertEqual(found, "exec \(directory)")
+        XCTAssertEqual(
+            try files.contentsOfDirectory(atPath: directory), [binary],
+            "Q43: a directory that was there keeps what it held, and only that")
+    }
+
     // MARK: - H2 / SQ-004: the second refusal
 
     /// **H2** (`SQ-004`): a busybox `-cmin` does not lose a field, it **fails the whole

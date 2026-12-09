@@ -234,8 +234,11 @@ enum HelperDeployer {
     /// when taking ours out left it empty.
     @discardableResult
     static func remove(connection: any LiveConnection, locationID: String) async -> [String] {
-        guard !connection.probe.cacheDirectory.isEmpty,
-            let directory = HelperDirectory(absolute: connection.probe.cacheDirectory),
+        // A location that no longer runs the helper has its directory named and not tested,
+        // so the removal cannot wait for a tested one.
+        let named = connection.probe.knownHelperDirectory
+        guard !named.isEmpty,
+            let directory = HelperDirectory(absolute: named),
             let manifest = manifest(),
             let sftp = connection.metadataTransport
         else { return [] }
