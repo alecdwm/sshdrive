@@ -22,7 +22,7 @@ sshdrive-helper sweep --root <dir> [--since <epoch seconds>] [--shallow P]…
 | | |
 |---|---|
 | Linux | inotify, read directly, not `inotifywait` (`docs/design/change-detection.md`), which is not installed on a NAS and does not expose the rename cookie |
-| FreeBSD, macOS | kqueue on **directories** plus its own `sweep` every 60 s. kqueue reports a content change only through a descriptor held open on each watched *file*, and a hundred thousand of those does not fit; `status` says `helper (kqueue + 60s sweep)` rather than claiming push latency |
+| FreeBSD, macOS | kqueue on **directories** plus its own `sweep` every 60 s. kqueue reports a content change only through a descriptor held open on each watched *file*, and a hundred thousand of those does not fit; `status` says `helper (kqueue + 60s sweep)` rather than claiming push latency. Each watched directory holds a descriptor, so the helper raises its soft descriptor limit at startup as far as the system allows (`kern.maxfilesperproc`; an ssh session on macOS starts at 256) and watches as many directories as that allows, less 32 (`SQ-092`) |
 | Scope | the root set (`docs/design/root-set.md`), sent on stdin and applied live: `--shallow` roots are watched one level deep, `--recursive` roots all the way down, `--exclude` prunes a subtree out of the recursive root it sits in. A root at or under an exclusion is still watched as a root |
 | Ignored | `.sshdrive-upload-*`, `.*.swp`, `*~`, `.#*`, `4913`. **`.git` is deliberately not on the list**: a repository browsed through the mount must show a current `.git` |
 | Containment | symlinks are never followed (`IN_DONT_FOLLOW`, `O_NOFOLLOW`), so a directory swapped for a link to `/etc` yields the link and nothing under it (`docs/design/security.md`) |
@@ -69,7 +69,8 @@ write it for a directory whose watch was refused for want of permission, once th
 in place, and for every directory under it the watch then reaches. A refused directory
 has no watch of its own, and a directory above a watched one regaining search permission
 raises nothing on the watch below it, so every 15 s both builds try again what they could
-not watch or read.
+not watch or read. A watch refused for want of watches (inotify's `ENOSPC`) or of
+descriptors is tried again the same way (`SQ-092`).
 
 Paths are **relative to `--root`** and are in server bytes. A name that is valid UTF-8
 travels as `"path"`; one that is not travels as `"path_b64"`, base64 of the raw bytes,

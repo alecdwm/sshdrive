@@ -578,9 +578,10 @@ plus a heartbeat every 15 s, and four more lines:
       cannot read or search it. A directory a change arrived in meanwhile is reported this way
       once the account can.
     - A watch refused for want of permission - on a directory without read permission, or one
-      under a directory without search permission - is tried again, and once it is in place
-      the directory and every directory under it that a recursive watch then reaches are
-      reported this way: nothing saw what changed in them before.
+      under a directory without search permission - or for want of watches or descriptors
+      (`SQ-092`, [kqueue](#freebsd-kqueue-plus-a-sweep)) is tried again, and once it is in
+      place the directory and every directory under it that a recursive watch then reaches
+      are reported this way: nothing saw what changed in them before.
     - Neither build can wait for a mode to come back: a refused directory has no watch of its
       own, and a directory above a watched one regaining search permission raises nothing on
       the watch below it. So every 15 s the helper tries the refused watches again, the kqueue
@@ -650,6 +651,17 @@ renames, and finds content changes with its own `sweep` every 60 s over its root
 directory changed, so the helper reads the directory and compares the reading with its last
 complete one; a directory it cannot read in full is a `rescan`, never an emptied directory
 (`SQ-091`).
+
+Each watched directory holds a descriptor, and a session starts with a soft limit far below what
+the system allows: 256 in an ssh session on macOS, where the hard limit is unlimited (`SQ-092`).
+The helper raises its soft limit at startup as far as the system lets it - to the hard limit,
+and on macOS and FreeBSD no further than `kern.maxfilesperproc` (46080 on the build VM), which
+caps it even when the hard limit is unlimited - and watches as many directories as that allows,
+less 32 it keeps for reading them. A directory past that is refused like one without read
+permission: one complaint, so the agent sweeps, and a retry every 15 s that watches it as
+descriptors come free, as they do when a watched directory is deleted. The inotify build holds one descriptor whatever it watches; its limit is
+`fs.inotify.max_user_watches`, per user and shared with every other program of that user, and
+a watch refused with `ENOSPC` is tried again the same way.
 
 ### Telling the user, and failures
 
