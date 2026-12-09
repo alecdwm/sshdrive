@@ -306,11 +306,16 @@ extension AgentScenarios {
             let transport = ReconnectingTransport(gate: gate, locationID: location.id)
 
             let gateAttemptsBefore = await gate.attempts
+            let connectStarts = harness.clock.uptime()
             async let firstRead = transport.readdir(.root)
             // The gate counts the attempt when it starts it; the launcher counts it when
-            // the 20 s of connect are over, which is exactly the window under test.
+            // the 20 s of connect are over, which is exactly the window under test. The
+            // clock must not move until the attempt's own 20 s sleep is parked, and the
+            // agent parks other timers on it - the index's upkeep, the connection's
+            // recheck - so the wait is for the one sleeper due at exactly 20 s.
             await harness.settle {
-                await gate.attempts == gateAttemptsBefore + 1 && harness.clock.sleeperCount >= 1
+                await gate.attempts == gateAttemptsBefore + 1
+                    && harness.clock.sleeperCount(until: connectStarts + 20) == 1
             }
             #expect(await gate.attempts == gateAttemptsBefore + 1, "F5: the first call connects")
             #expect(
@@ -365,9 +370,13 @@ extension AgentScenarios {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             await harness.installSystemObservers()
-            _ = try await harness.manager.runtime(for: location)
+            let runtime = try await harness.manager.runtime(for: location)
             await harness.manager.detector(locationID: location.id)?.stop()
             await harness.manager.evictor(locationID: location.id)?.stop()
+            // The index's upkeep loop parks a sleep of its own on the driven clock once
+            // its first pass has run, at a moment the test does not choose, and the
+            // sleepers are counted below.
+            await runtime.stopIndexUpkeep()
             await harness.quiesceConnects()
             let gate = try #require(await harness.manager.gate(locationID: location.id))
 
@@ -377,6 +386,11 @@ extension AgentScenarios {
             await gate.drop(reason: "the link went")
             await harness.settle { await (gate.report()["state"] as? String)?.hasPrefix("backing off") == true }
             #expect(await gate.report()["retryScheduled"] as? Bool == true)
+            // The dropped connection's recheck is cancelled by a task the drop does not wait
+            // for, and the sleepers are counted below.
+            await harness.settle {
+                await harness.manager.recheckIsScheduled(locationID: location.id) == false
+            }
 
             await harness.network.setAvailable(false)
             await harness.settle()
@@ -435,9 +449,11 @@ extension AgentScenarios {
         @Test func f12ADropWithNoConnectionKeepsTheScheduledRetry() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
-            _ = try await harness.manager.runtime(for: location)
+            let runtime = try await harness.manager.runtime(for: location)
             await harness.manager.detector(locationID: location.id)?.stop()
             await harness.manager.evictor(locationID: location.id)?.stop()
+            // As in F11: the upkeep loop's sleep would land among the sleepers counted.
+            await runtime.stopIndexUpkeep()
             await harness.quiesceConnects()
             let gate = try #require(await harness.manager.gate(locationID: location.id))
 
@@ -445,6 +461,10 @@ extension AgentScenarios {
             await gate.drop(reason: "the link went")
             await harness.settle { await (gate.report()["state"] as? String)?.hasPrefix("backing off") == true }
             #expect(await gate.report()["retryScheduled"] as? Bool == true)
+            // As in F11: the dropped connection's recheck goes once the drop's task has run.
+            await harness.settle {
+                await harness.manager.recheckIsScheduled(locationID: location.id) == false
+            }
             let sleepers = harness.clock.sleeperCount
 
             await gate.noteCallFailed(.connectionLost, generation: 1)
