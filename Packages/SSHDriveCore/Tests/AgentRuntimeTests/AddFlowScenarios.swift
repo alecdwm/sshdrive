@@ -3572,6 +3572,78 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q42: a server move and the removal `helper off` owes
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q42** - a server move clears the helper removal the location owes the old server.
+    ///
+    /// `docs` on `nas` turns its helper off while unmounted, which leaves the binary in
+    /// `~/.cache/sshdrive` and saves the removal it owes (Q35). `set docs host
+    /// alec@lab:2201` moves it: the debt goes in the same save, and `set -v` says the
+    /// helper stays on `alec@nas:2201` in the directory the last probe of `nas` named, as
+    /// `remove` says of a location that is not connected. Mounted again, the location's
+    /// first connection reaches the same disk in this bed, and removes nothing from it.
+    @Test func q42AServerMoveLeavesTheHelperTheOldServerIsOwed() async throws {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        bed.server.putDirectory(directory)
+        bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        // What the last connection to `nas` probed, as a connection caches it.
+        bed.harness.capabilityCache.storeProbe(probe, extensions: [], locationID: docs.id)
+        _ = try await bed.harness.control("unmount", ["name": "docs"])
+        _ = try await bed.harness.control(
+            "set", ["name": "docs", "key": "helper", "value": "off", "verbose": "true"])
+        #expect(try await bed.locations.map(\.helperRemovalOwed) == [true])
+
+        let reply = try await Self.setKey(
+            bed, "host", "alec@lab:2201",
+            ScriptedTerminal([.init(match: "alec@lab's password: ", answer: "lab-password")]))
+        let notes = reply["notes"] as? [String] ?? []
+        #expect(
+            notes.contains(
+                "Helper kept for docs on alec@nas:2201 in \(directory) "
+                    + "(not connected, so its server was not checked)"),
+            "Q42: set -v says where the old server keeps the helper: \(notes)")
+        let configURL = try bed.harness.environment.container.configURL()
+        #expect(
+            try ConfigStore(url: configURL).load().locations.map(\.helperRemovalOwed) == [false],
+            "Q42: the debt went with the move, in config.json")
+        #expect(bed.server.exists("\(directory)/\(binary)"))
+
+        bed.harness.replica.resetCalls()
+        _ = try await bed.harness.control("mount", ["name": "docs"])
+        await bed.harness.settle {
+            bed.harness.replica.calls.contains(.signalErrorResolved(locationID: docs.id))
+        }
+        await bed.harness.settle(timeoutSeconds: 0.5) { false }
+        #expect(
+            bed.server.exists("\(directory)/\(binary)"),
+            "Q42: the new server was asked to remove nothing for the old one")
+        #expect(try await bed.locations.map(\.helperRemovalOwed) == [false])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

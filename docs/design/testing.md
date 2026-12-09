@@ -887,6 +887,7 @@ is a stub of ours:
 | Q38 | A `pins.json` that cannot be written is logged once and shown by `status`, and the next eviction pass or marker change writes it again |
 | Q39 | A `set` that moves the server drops the old server's rows and keeps every pin marker, waiting for its path: a listing that finds the path takes the row back with its identifier, and `unpin` or a create at the path takes a waiting one |
 | Q40 | A `set` that moves the server leaves `capabilities.json` only the version its collect connection read, so a full channel budget cached for the old server is not believed on a new one with `MaxSessions 2` |
+| Q42 | A `set` that moves the server clears the helper removal a `helper off` owes the old one in the same save: `-v` says on which account and in which directory the helper stays, and the new server's first connection removes nothing |
 
 ## What stays a manual check
 

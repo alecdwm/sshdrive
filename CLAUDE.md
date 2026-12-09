@@ -480,6 +480,8 @@ in brackets is a page of `docs/design/`.
 
 185. **A server move forgets what the old server answered.** `capabilities.json` is kept per location, not per server, and a cached full channel budget is believed as soon as the bulk channel opens (gotcha 44). A `set` that moves the location to another server or account leaves the file only the server version the move's own collect connection read (`CapabilityCache.forgetServer`), so the first connection probes the new server; a budget kept from the old one runs a `MaxSessions 2` server on three channels until the third fails. A collect connection that did not authenticate stores no version, since the location never moved to the server it tried (`ssh.md`, `cli.md`).
 
+186. **A helper removal is owed to one server.** `helperRemovalOwed` is made over the location's next connection, and after a `set` that moves the location that connection reaches another server, which is owed nothing, while the old one keeps its copy with nothing to say so. The move clears the debt in the same save: over a connection to the old server that is still up the removal is made there first, and without one the old server keeps the helper and `set -v` says on which account and in which directory, as `remove` does for a location that is not connected (`cli.md`, `change-detection.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
