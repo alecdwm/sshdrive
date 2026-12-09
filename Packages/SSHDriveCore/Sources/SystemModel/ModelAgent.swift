@@ -166,6 +166,10 @@ public final class ModelAgent: AgentChannel {
     ) {
         calls.append("item(\(identifier.rawValue))")
         guard isReachable else { return completion(.failure(.serverUnreachable)) }
+        // Refused while the index is reconciled, as the agent refuses it
+        // (`LocationRuntime.snapshot`): a row the walk has not written
+        // yet is not `.noSuchItem`.
+        guard !writer.isReconciling else { return completion(.failure(.serverUnreachable)) }
         guard let row = try? writer.item(identifier: identifier.rawValue) else {
             return completion(.failure(.noSuchItem))
         }

@@ -6,6 +6,7 @@ import Foundation
 import Index
 import SFTP
 import Testing
+import XPCProtocols
 
 /// The agent's upkeep of a location's index (docs/design/item-index.md): the anchors are
 /// pruned when the location starts and once a day after that, on the clock that counts
@@ -668,6 +669,52 @@ extension AgentScenarios {
                 #expect(!ranBeside, "E12: a call used the index while the walk's statement ran")
                 #expect(report != nil, "the walk ran to its end")
                 #expect(answered.isSet, "the call was answered once the walk went on")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// How the agent answers an `item(for:)` the extension's reader handed it.
+        private static func itemAnswer(_ identifier: String, _ runtime: LocationRuntime)
+            async -> SSHDriveAgentError?
+        {
+            do {
+                _ = try await runtime.snapshot(identifier: identifier)
+                return nil
+            } catch let error as NSError {
+                return error.sshDriveAgentError
+            }
+        }
+
+        /// **E12** - the agent refuses the `item(for:)` calls the extension's reader hands
+        /// it while the index is reconciled, for a row the walk has not written yet and for
+        /// one it has, with `.serverUnreachable`. The reader hands every call over while
+        /// `meta.reconciling` is set, and `.noSuchItem` would make the system delete the
+        /// user's file (`MQ-011`). Once the walk is done, a row is answered and an
+        /// identifier with none is `.noSuchItem`.
+        @Test func e12TheAgentRefusesAnItemWhileTheIndexIsReconciled() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                let readme = try #require(await harness.indexRow("README.txt"))
+                let unwritten = UUID().uuidString
+                try await runtime.markReconciling()
+                #expect(
+                    await Self.itemAnswer(unwritten, runtime) == .serverUnreachable,
+                    "E12: a row the walk has not written is refused, not .noSuchItem")
+                #expect(
+                    await Self.itemAnswer(readme.identifier, runtime) == .serverUnreachable,
+                    "E12: and so is one it has")
+
+                let report = await runtime.finishReconcileIfOwed()
+                #expect(report != nil, "the walk ran to its end")
+                #expect(await Self.itemAnswer(readme.identifier, runtime) == nil)
+                #expect(await Self.itemAnswer(unwritten, runtime) == .noSuchItem)
             } catch {
                 Issue.record(error)
             }

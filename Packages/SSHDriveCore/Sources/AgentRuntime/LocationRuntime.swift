@@ -496,7 +496,12 @@ public actor LocationRuntime {
         return try RelativePath.fromIndexBytes(row.path)
     }
 
+    /// The agent's answer to an `item(for:)` the extension's reader handed it. While the
+    /// index is reconciled it refuses, as it refuses every other call: the reader hands every
+    /// call over while `meta.reconciling` is set, and a row the walk has not written yet must
+    /// not read as `.noSuchItem`, which makes the system delete the user's file (`MQ-011`).
     public func snapshot(identifier: String) throws -> SSHDriveItemSnapshot {
+        try refuseWhileReconciling()
         guard let row = try index.item(identifier: identifier) else {
             throw SSHDriveAgentError.noSuchItem.asNSError("No row for \(identifier).")
         }
