@@ -293,7 +293,7 @@ enum IndexReconcile {
         // into the live database and never over the file, so the inode is stable and the
         // extension's reader keeps reading the file it already has open.
         // No close-and-reopen is needed on this path, which is the whole reason it is a
-        // separate one.
+        // separate one; the flag goes in with the backup's rows instead (`restore`).
         if state == .corrupt, haveBackup, let openable = live {
             if restore(
                 backupAt: backupURL, into: openable, locationID: locationID,
@@ -470,12 +470,20 @@ enum IndexReconcile {
         backupAt backupURL: URL, into writer: IndexWriter, locationID: String,
         replacedSequence: Int64?, report: inout Report
     ) -> Bool {
+        let staged = stagedBackupURL(for: backupURL)
+        defer { removeDatabaseFiles(at: staged) }
         do {
+            // The flag goes in with the backup's rows, in the copy's one transaction. A
+            // reader that is not shut reads the rows from the moment the copy commits, and
+            // the backup was written with the flag clear: set after the copy, it would
+            // leave a moment in which every row created since the backup reads as
+            // `.noSuchItem`. So what goes in is a copy of the backup with the flag set.
+            try stage(backupAt: backupURL, as: staged)
             // `restore(fromBackupAt:)` bumps `meta.generation` itself - that is the
             // signal that says the contents were replaced wholesale - so
             // the generation is deliberately not bumped a second time here.
             let start = try writer.restore(
-                fromBackupAt: backupURL, replacedSequence: replacedSequence)
+                fromBackupAt: staged, replacedSequence: replacedSequence)
             // The anchors that came back are the backup's, and the system may hold one
             // newer than any of them. Expiring them makes the extension answer
             // `.syncAnchorExpired`, which the agent answers with one full sweep and an
@@ -498,6 +506,29 @@ enum IndexReconcile {
                 "\(locationID, privacy: .public): restoring the index backup failed: \(error.localizedDescription, privacy: .public)"
             )
             return false
+        }
+    }
+
+    /// `index.sqlite.bak.restoring` beside the backup: the copy of it that goes in, with
+    /// `meta.reconciling` set.
+    static func stagedBackupURL(for backupURL: URL) -> URL {
+        URL(fileURLWithPath: backupURL.path + ".restoring")
+    }
+
+    /// Copies the backup to `staged` and sets the flag in the copy, leaving the backup as
+    /// it was. A copy an earlier start left there is replaced. A backup that cannot be
+    /// copied, or whose copy will not take the flag, does not go in.
+    private static func stage(backupAt backupURL: URL, as staged: URL) throws {
+        removeDatabaseFiles(at: staged)
+        try FileManager.default.copyItem(at: backupURL, to: staged)
+        let copy = try IndexWriter(path: staged.path)
+        defer { copy.close() }
+        try copy.setReconciling(true)
+    }
+
+    private static func removeDatabaseFiles(at url: URL) {
+        for suffix in ["", "-wal", "-shm"] {
+            try? FileManager.default.removeItem(atPath: url.path + suffix)
         }
     }
 

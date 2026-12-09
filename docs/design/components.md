@@ -122,6 +122,9 @@ domains/<location-id>/
                              database when the index is corrupt (item-index.md)
     index.sqlite.reconciling while a restore or a rebuild is under way: the reconcile walk it
                              owes, until the index's own flag holds that (item-index.md)
+    index.sqlite.bak.restoring
+                             during a restore: the copy of the backup that goes in, with the
+                             reconcile flag set (item-index.md)
     pins.json                write-only copy of the pin markers, read only to restore them
                              after a rebuild (pinning.md, item-index.md)
     reader-state.json        the extension's last word on its read-only reader; the one file

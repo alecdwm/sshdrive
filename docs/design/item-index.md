@@ -438,19 +438,24 @@ it**.
        naming it starts it again from the top. The extension's reader stays closed: let back in
        on an emptied file, it would read what the next start creates there before the flag.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection
-   as destination) in one write transaction, apply the schema again as an open does - a backup
-   written by an earlier version brings that version's schema back with it - and bump
-   `meta.generation`. The backup's anchor sequence is older than the one it replaces, and the
-   system may hold any anchor the replaced database handed out, so the highest sequence number
-   that database issued is read before anything is copied over it or emptied, and the next
-   number is set past it. A database too damaged to answer, and one that could not be opened at
-   all, give no number, and the next is set 2^40 past the backup's own instead, which the agent
-   logs: backups are a day apart, an hour more while one fails, and 2^40 anchors at a hundred
-   thousand a second take four months. The anchors are then expired, and the fresh row lands
-   beyond every anchor the system can hold: each is answered `.syncAnchorExpired`, however many
-   anchors the walk and the first sweep write before the system asks. An emptied file with no
-   backup to copy in, or one that would not go in, starts the same way: past the replaced number,
-   or 2^40 past 0, with one fresh row.
+   as destination) in one write transaction, from a copy of the backup with `meta.reconciling`
+   set, `index.sqlite.bak.restoring`. A reader that is not closed - the extension's, when the
+   index opened - reads the restored rows from the moment that transaction commits, and the
+   backup was written with the flag clear: set after the copy, the flag would leave a moment in
+   which every row created since the backup reads as `.noSuchItem` (`E12`). A backup that cannot
+   be copied, or whose copy will not take the flag, does not go in. Then apply the schema again
+   as an open does - a backup written by an earlier version brings that version's schema back
+   with it - and bump `meta.generation`. The backup's anchor sequence is older than the one it
+   replaces, and the system may hold any anchor the replaced database handed out, so the highest
+   sequence number that database issued is read before anything is copied over it or emptied, and
+   the next number is set past it. A database too damaged to answer, and one that could not be
+   opened at all, give no number, and the next is set 2^40 past the backup's own instead, which
+   the agent logs: backups are a day apart, an hour more while one fails, and 2^40 anchors at a
+   hundred thousand a second take four months. The anchors are then expired, and the fresh row
+   lands beyond every anchor the system can hold: each is answered `.syncAnchorExpired`,
+   however many anchors the walk and the first sweep write before the system asks. An emptied
+   file with no backup to copy in, or one that would not go in, starts the same way: past the
+   replaced number, or 2^40 past 0, with one fresh row.
 3. **Set `meta.reconciling`** and leave it set; the [reconcile walk](#reconcile-against-the-replica)
    clears it.
 4. If the extension was closed in step 1, ask it to reopen, and never before step 3.
