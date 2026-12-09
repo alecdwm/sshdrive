@@ -11,9 +11,11 @@ import SSHProcess
 ///
 /// What it reproduces, each a row of `docs/quirks/servers.md`:
 ///
-/// - `SQ-038` OpenSSH's readconf **first-setting-wins** rule, so writing `ProxyJump=none`
-///   *before* `ProxyCommand=…` really does discard the ProxyCommand and leave the master
-///   resolving the inner hostname itself.
+/// - `SQ-038` OpenSSH's readconf **first-setting-wins** rule, on the command line as in a
+///   config file and with `-p` and `-l` setting `Port` and `User`: writing
+///   `ProxyJump=none` *before* `ProxyCommand=…` really does discard the ProxyCommand and
+///   leave the master resolving the inner hostname itself, and an option a location
+///   brings never outweighs the destination the agent writes ahead of it.
 /// - `SQ-039` a `ProxyCommand` is percent-expanded **once** before `/bin/sh -c` sees it,
 ///   which is why a nested hop's `%h`/`%p` must be doubled per level.
 /// - `SQ-090` `ssh -G` prints the last `ProxyJump` hop as `[user@]host[:port]` and every
@@ -559,6 +561,14 @@ public final class FakeSSH: @unchecked Sendable {
         false_proxy=0
         other_keys=""        # every other `-o` keyword, `/`-delimited, as written
         other_options=""     # and its first value, `keyword value` lines \\001-separated
+        set_keys=""          # SQ-038: the keywords set so far, `/`-delimited
+
+        # SQ-038: `ssh` keeps the first value it is given for a keyword, and `-p` and `-l`
+        # set `Port` and `User`. True the first time a keyword is set, false after.
+        __first_set() {
+          case "$set_keys" in */"$1"/*) return 1 ;; esac
+          set_keys="$set_keys/$1/"
+        }
 
         while [ $# -gt 0 ]; do
           case "$1" in
@@ -569,29 +579,29 @@ public final class FakeSSH: @unchecked Sendable {
             -O) control_command="$2"; mode=control; shift ;;
             -s) mode=subsystem ;;
             -F) config_file="$2"; shift ;;
-            -l) session_user="$2"; shift ;;
+            -l) __first_set User && session_user="$2"; shift ;;
             -i) identity_files="$identity_files$(printf '\\001')$2"; shift ;;
-            -p) port="$2"; shift ;;
+            -p) __first_set Port && port="$2"; shift ;;
             -o)
               __k=$(printf '%s' "$2" | cut -d= -f1)
               __v=$(printf '%s' "$2" | cut -d= -f2-)
               case "$__k" in
                 ControlPath) [ -z "$ctl" ] && ctl="$__v" ;;
-                ControlPersist) control_persist="$__v" ;;
-                BatchMode) batch_mode="$__v" ;;
-                LogLevel) log_level="$__v" ;;
-                Port) port="$__v" ;;
+                ControlPersist) __first_set ControlPersist && control_persist="$__v" ;;
+                BatchMode) __first_set BatchMode && batch_mode="$__v" ;;
+                LogLevel) __first_set LogLevel && log_level="$__v" ;;
+                Port) __first_set Port && port="$__v" ;;
                 # `-o User=` is how the agent names the account (SSHCommandBuilder's
                 # destinationOverrides); `-l` is how a ProxyJump hop does.
-                User) [ -z "$session_user" ] && session_user="$__v" ;;
+                User) __first_set User && session_user="$__v" ;;
                 # The password prompt names `HostKeyAlias` where the config sets one,
                 # which is exactly why the keychain key is built from the `ssh -G`
                 # resolution and never parsed out of the prompt text.
-                HostKeyAlias) host_key_alias="$__v" ;;
+                HostKeyAlias) __first_set HostKeyAlias && host_key_alias="$__v" ;;
                 # SQ-038: readconf keeps the first setting of a keyword, so a `HostName=`
                 # in the location's options takes the alias's place in every resolution.
                 HostName) [ -z "$host_name" ] && host_name="$__v" ;;
-                IdentityAgent) identity_agent="$__v" ;;
+                IdentityAgent) __first_set IdentityAgent && identity_agent="$__v" ;;
                 IdentityFile) identity_files="$identity_files$(printf '\\001')$__v" ;;
                 # SQ-038: ProxyCommand and ProxyJump write the same field, and readconf
                 # keeps the first setting of it. `ProxyJump=none` written first therefore

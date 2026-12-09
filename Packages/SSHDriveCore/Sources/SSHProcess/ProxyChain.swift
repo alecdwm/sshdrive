@@ -36,10 +36,8 @@ public struct JumpHop: Sendable, Equatable {
     /// from any position but the last, and from a `--jump`.
     ///
     /// The host runs to the first `:`, or past the `]` of a bracketed one, and the port
-    /// after it is a number from 1 to 65535, or none when it is empty (`bastion:`), as
-    /// `ssh` reads them. `ssh` also takes a service name for the port, which it looks up in
-    /// the services database; that hop is refused here, in either form, rather than read
-    /// as a host whose name holds a `:`.
+    /// after it is read by `port(_:)`, or is none when it is empty (`bastion:`), as `ssh`
+    /// reads them.
     public static func parse(_ specification: String) throws -> JumpHop {
         var rest = specification.trimmingCharacters(in: .whitespaces)
         guard !rest.isEmpty, rest != "none" else { throw SSHProcessError.malformedJumpHost(specification) }
@@ -78,14 +76,33 @@ public struct JumpHop: Sendable, Equatable {
         return JumpHop(host: rest, user: user, port: port)
     }
 
-    /// The port of a plain hop: none when empty, otherwise a number from 1 to 65535.
+    /// The port of a plain hop: none when empty, otherwise what `port(_:)` reads.
     private static func portNumber(_ text: Substring, of specification: String) throws -> Int? {
         guard !text.isEmpty else { return nil }
-        guard let value = Int(text), value > 0, value < 65536 else {
-            throw SSHProcessError.malformedJumpHost(specification)
-        }
+        guard let value = port(text) else { throw SSHProcessError.malformedJumpHost(specification) }
         return value
     }
+
+    /// A hop's port as OpenSSH's `a2port` reads it, in either form: a number from 1 to
+    /// 65535, or else a service name, which `ssh` looks up in the services database for
+    /// TCP (`ssh` is 22). Nil for 0 and for anything else.
+    static func port(_ text: Substring) -> Int? {
+        if let value = Int(text) { return (1 ... 65535).contains(value) ? value : nil }
+        return servicePort(String(text))
+    }
+
+    /// `getservbyname(name, "tcp")`. The entry it answers is a buffer the whole process
+    /// shares, so lookups take turns and copy the port out before the next one.
+    private static func servicePort(_ name: String) -> Int? {
+        guard !name.isEmpty, !name.utf8.contains(0) else { return nil }
+        servicesLock.lock()
+        defer { servicesLock.unlock() }
+        guard let entry = getservbyname(name, "tcp") else { return nil }
+        let value = Int(UInt16(bigEndian: UInt16(truncatingIfNeeded: entry.pointee.s_port)))
+        return value > 0 ? value : nil
+    }
+
+    private static let servicesLock = NSLock()
 
     /// The scheme OpenSSH reads a hop as a URI by. The match is case-sensitive: `ssh` reads
     /// `SSH://alec@bastion` as a plain hop whose user is `SSH://alec`.
@@ -100,11 +117,11 @@ public struct JumpHop: Sendable, Equatable {
     ///   loses its brackets; it must be a hostname or an IPv4 address (`hostname(_:)`),
     ///   and a trailing dot is dropped, so an IPv6 address is refused in this form, as
     ///   `ssh` refuses it;
-    /// - the port is a number from 1 to 65535, and an empty one is none;
+    /// - the port is read by `port(_:)`, and an empty one is none;
     /// - a path is refused, and an empty one, `ssh://bastion/`, is no path.
     ///
-    /// Nil where `ssh` refuses the hop, and for two hops it reads: a port given as a
-    /// service name, and a user that decodes to bytes that are not UTF-8.
+    /// Nil where `ssh` refuses the hop, and for one hop it reads: a user that decodes to
+    /// bytes that are not UTF-8.
     static func parseURI(_ uri: Substring) -> JumpHop? {
         var rest = uri
         var user: String?
@@ -149,7 +166,7 @@ public struct JumpHop: Sendable, Equatable {
                 digits = rest
                 rest = rest[rest.endIndex...]
             }
-            guard let value = Int(digits), value > 0, value < 65536 else { return nil }
+            guard let value = Self.port(digits) else { return nil }
             port = value
         }
         guard rest.isEmpty else { return nil }

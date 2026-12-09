@@ -105,8 +105,8 @@ that location. `-v` prints the items deleted, and each item kept with the reason
 `list [--json]` prints one row per location: name, host, secrets, mounted, TTL, state. The secrets
 column is the location's `secrets`. The items it has in question, which it might use and may never
 have used ([`remove`](#remove)), are left out of the table, where another host's password would
-read as this location's; `--json` carries them as `secretsInQuestion`, so a script that audits the
-keychain sees every item a location keeps.
+read as this location's; `--json` carries them as `secretsInQuestion`, as `show --json` and
+`status --json` do, so a script that audits the keychain sees every item a location keeps.
 
 `show <name> [--json]` prints the `ssh` binary and version, the `ssh -G` resolution, the
 environment snapshot ([ssh](ssh.md)), whether the location runs with `IdentityAgent=none` or
@@ -145,8 +145,12 @@ sshdrive remove --all
   server when no other location of this Mac logs in to the same `user@hostname:port`, as `ssh -G`
   resolves it: an alias and the hostname it stands for are one server. When `ssh -G` fails for
   the location or for another one, the helper stays, and so it does when the location is not
-  connected, since nothing reaches the server then. Another Mac's helper running from there keeps
-  its inode and re-uploads on its next connection.
+  connected, since nothing reaches the server then. A helper that stays is left in the directory
+  its deployment chose ([change detection](change-detection.md#deployment)), usually
+  `~/.cache/sshdrive`. The next location of this Mac on that account uses it if it is the same
+  build and verifies, and otherwise uploads its own; a copy of another version is removed once it
+  is seven days old. Another Mac's helper running from there keeps its inode, and that Mac uploads
+  it again on its next connection.
 - Runs `ssh -G` at most once for each command line and each hop, shared by the keychain decision
   and the helper check.
 - Refuses while uploads are pending unless `--force`: an upload the agent has in flight, or a
@@ -294,8 +298,9 @@ Per-location state, the last connection error, held deletions, hidden names and 
 [capability report](#capability-report). After a refusal that followed a prompt with nothing
 stored, the last error names the item and the `sshdrive auth` that stores it
 ([secrets](secrets.md#prompts-with-no-stored-answer)). `--probe` re-runs the server probe instead
-of using the cached result. Upload and sync errors are not listed. How it is built is under
-[How `status` is built](#how-status-is-built).
+of using the cached result. Upload and sync errors are not listed. `--json` carries each
+location's keychain items as `secrets` and `secretsInQuestion`, as [`list --json`](#list-show)
+does. How it is built is under [How `status` is built](#how-status-is-built).
 
 ### `evict`, `accept-deletions`
 

@@ -802,7 +802,7 @@ is a stub of ours:
 | Q24 | `set option` with an option that changes what `ssh -G` resolves runs the collect connection first: a refusal changes nothing, a success settles the old account's password |
 | Q25 | A `ProxyJump` hop written `ssh://user@host:port` reaches the hop's command line, its prompt and its keychain item as the user, port and host it names |
 | Q26 | `remove` of a location that is not connected says the helper stays on its server |
-| Q27 | An item a `set` keeps in question goes into `secretsInQuestion`, which `show` and `list --json` carry apart from `secrets` |
+| Q27 | An item a `set` keeps in question goes into `secretsInQuestion`, which `show`, `list --json` and `status --json` carry apart from `secrets` |
 | Q28 | An item in question moves to `secrets` once the location's own collect connection or `auth` uses it |
 | Q29 | A `set` that changes only the key keeps the domain, its cached files and its pending uploads |
 | Q30 | A `set` that moves the server is refused while uploads are pending, and with `--force` re-creates the domain and says what it dropped |

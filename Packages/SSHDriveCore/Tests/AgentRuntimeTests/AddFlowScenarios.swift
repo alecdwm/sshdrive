@@ -2521,8 +2521,8 @@ extension AgentScenarios.AddFlowScenarios {
     /// `far`'s `ProxyJump` names a hop with an empty user name, which the agent cannot
     /// read, so when `set host` moves `one` off `nas`, `far` might use `nas`'s password and
     /// it is kept. `far` never used it, so it goes into `far`'s `secretsInQuestion` and not
-    /// its `secrets`: `show` carries the two lists apart, and so does `list --json`, whose
-    /// table prints `secrets` alone.
+    /// its `secrets`: `show` carries the two lists apart, and so do `list --json`, whose
+    /// table prints `secrets` alone, and `status --json`.
     @Test func q27AnItemASetKeepsInQuestionIsListedApart() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -2562,6 +2562,13 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(rows.compactMap { $0["secrets"] as? [String] } == [[lab.report], []])
         #expect(
             rows.compactMap { $0["secretsInQuestion"] as? [String] } == [[], [nas.report]])
+
+        let status = try await bed.harness.control("status")
+        let sections = status["locations"] as? [[String: Any]] ?? []
+        #expect(sections.compactMap { $0["secrets"] as? [String] } == [[lab.report], []])
+        #expect(
+            sections.compactMap { $0["secretsInQuestion"] as? [String] } == [[], [nas.report]],
+            "Q27: status --json carries both")
     }
 
     /// **Q28** - an item a location has in question moves to its `secrets` once its own

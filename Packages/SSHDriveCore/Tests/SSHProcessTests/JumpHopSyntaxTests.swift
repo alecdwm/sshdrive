@@ -1,3 +1,4 @@
+import Foundation
 import XCTest
 @testable import SSHProcess
 
@@ -87,14 +88,43 @@ final class JumpHopSyntaxTests: XCTestCase {
         }
     }
 
-    /// Two hops `ssh` reads and this does not: a port given as a service name, which
-    /// `ssh` looks up in the services database (`bastion:ssh` is `bastion:22`), and a user
-    /// that decodes to bytes that are not UTF-8, which `ssh` takes as they are. A hop
-    /// refused here fails with its text named, never guessed at.
-    func testWhatIsRefusedHereAndNotBySSH() {
-        for hop in ["ssh://bastion:ssh", "bastion:ssh", "alec@[10.0.0.1]:ssh", "ssh://al%FFec@bastion"] {
+    /// A port may be a service name, which `ssh` looks up in the services database for
+    /// TCP, in either form: `bastion:ssh` is `bastion:22`. `ssh -G` prints the last hop
+    /// with the number, and an earlier one as it was written.
+    func testAPortMayBeAServiceName() throws {
+        guard getservbyname("ssh", "tcp") != nil else {
+            throw XCTSkip("this machine's services database has no ssh entry")
+        }
+        XCTAssertEqual(try JumpHop.parse("bastion:ssh"), JumpHop(host: "bastion", port: 22))
+        XCTAssertEqual(
+            try JumpHop.parse("alec@[10.0.0.1]:ssh"),
+            JumpHop(host: "10.0.0.1", user: "alec", port: 22))
+        XCTAssertEqual(try JumpHop.parse("ssh://bastion:ssh"), JumpHop(host: "bastion", port: 22))
+        XCTAssertEqual(
+            try JumpHop.parse("ssh://alec@bastion:ssh/"),
+            JumpHop(host: "bastion", user: "alec", port: 22))
+        XCTAssertEqual(
+            try JumpHop.parseChain("bastion-a:ssh,bastion-b:22"),
+            [JumpHop(host: "bastion-a", port: 22), JumpHop(host: "bastion-b", port: 22)])
+        XCTAssertEqual(try JumpHop.parse("bastion:+22").port, 22, "a2port reads a sign")
+    }
+
+    /// A name the services database does not know is refused, as `ssh` refuses it, and so
+    /// is a number outside the range, which `ssh` also looks up as a name and does not find.
+    func testAPortThatIsNoNumberAndNoServiceIsRefused() {
+        for hop in [
+            "bastion:no-such-service", "ssh://bastion:no-such-service", "bastion:70000",
+            "bastion:-22", "bastion:0x16", "ssh://bastion:/",
+        ] {
             XCTAssertThrowsError(try JumpHop.parse(hop), hop)
         }
+    }
+
+    /// A hop `ssh` reads and this does not: a user that decodes to bytes that are not
+    /// UTF-8, which `ssh` takes as they are. A hop refused here fails with its text named,
+    /// never guessed at.
+    func testWhatIsRefusedHereAndNotBySSH() {
+        XCTAssertThrowsError(try JumpHop.parse("ssh://al%FFec@bastion"))
     }
 
     /// Only the lower-case scheme makes a URI: `ssh` reads anything else as a plain hop,

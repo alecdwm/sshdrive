@@ -1288,6 +1288,8 @@ public enum LocationCommands {
             "watchMode": location.watchMode.rawValue,
             "identity": location.agentDependent ? "key agent" : "IdentityAgent=none",
             "secrets": location.secrets.compactMap { SecretKey(account: $0)?.report },
+            "secretsInQuestion":
+                location.secretsInQuestion.compactMap { SecretKey(account: $0)?.report },
         ])
         let clock = AgentCommandContext.manager.environment.clock
         do {
