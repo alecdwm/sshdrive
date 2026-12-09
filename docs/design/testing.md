@@ -743,6 +743,7 @@ fault they apply.
 | N11 | A rebuild in progress, and an index that is not there yet |
 | N12 | `status` says what releases a held deletion |
 | N13 | `status` says what the last cycle could not do, a helper batch's included |
+| N14 | Every line about a location names it |
 | N15 | The writers of one `capabilities.json` keep each other's keys |
 
 ### P - packaging and lifecycle

@@ -204,7 +204,8 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
     ///
     /// The master is shut down when anything here fails. `sftpConfiguration` is the base
     /// every SFTP channel's client is built from; the agent takes the default, and a
-    /// scenario sets its `clock` so a missed request deadline happens in model time.
+    /// scenario sets its `clock` so a missed request deadline happens in model time. Its
+    /// `label` is always the location's identifier.
     public static func establish(
         master: any RemoteMaster,
         location: Location,
@@ -214,6 +215,8 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
         clock: any AgentClock = SystemAgentClock(),
         sftpConfiguration: SFTPClient.Configuration = SFTPClient.Configuration()
     ) async throws -> SSHBackedTransport {
+        var sftpConfiguration = sftpConfiguration
+        sftpConfiguration.label = location.id
         let channel: any RemoteSFTPChannel
         do {
             channel = try await master.openSFTPChannel(readinessDeadline: 15)
@@ -289,7 +292,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
             // the budget itself was inconclusive.
             var probe = ServerProbe.Result()
             if granted.allowsExecChannel {
-                probe = await ServerProbe.run(master: master, clock: clock)
+                probe = await ServerProbe.run(locationID: location.id, master: master, clock: clock)
                 if probe.sessionRefused {
                     capabilityCache.markChannelBudgetSuspect(locationID: location.id)
                 }

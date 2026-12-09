@@ -15,6 +15,7 @@ final class RemoteWriterTests: XCTestCase {
         _ transport: any SFTPTransport, createCheck: CreateCheck = .auto
     ) -> RemoteWriter {
         RemoteWriter(
+            locationID: "test",
             transport: transport,
             options: RemoteWriter.Options(
                 macID: "aabbccdd", localHostName: "test-mac", createCheck: createCheck))

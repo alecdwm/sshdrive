@@ -33,7 +33,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         self.domain = domain
         self.domainIdentifier = domain.identifier.rawValue
         self.displayName = domain.displayName
-        self.connection = AgentConnection(callbacks: callbacks)
+        self.connection = AgentConnection(
+            callbacks: callbacks, domainIdentifier: domain.identifier.rawValue)
         self.manager = NSFileProviderManager(for: domain)
 
         let reader = IndexReaderStore(

@@ -394,6 +394,8 @@ in brackets is a page of `docs/design/`.
 
 142. **A content change always comes with a URL the extension can open (MQ-092), so one whose URL did not open is failed `.serverUnreachable` in `ProviderService` and never reaches the agent:** nil contents there would upload an empty file over the server's copy. A change to metadata alone comes with no URL (`writes.md`, `extension.md`).
 
+143. **Every line about a location starts with its identifier, written `privacy: .public`.** `sshdrive logs <name>` keeps a line of ours only when `eventMessage CONTAINS[c]` finds the identifier or the display name, and the display name is in few lines and changes with `set nickname`, so a line without the identifier is a line the named form drops. A type that logs for one location takes the identifier (`RemoteWriter`, `ServerProbe.run`, `HandleSink`, `SFTPClient.Configuration.label`, `SSHResolving.resolve`, `IdentityAgentCheck.probe`). fileproviderd's half cannot be narrowed: it prints domain identifiers obfuscated. N14 holds captured lines to `LogQuery.shows` on Linux; on Darwin `Log.*` never reaches a capture (`cli.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

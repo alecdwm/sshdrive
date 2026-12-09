@@ -25,7 +25,11 @@ struct Logs: ParsableCommand {
             Reads our own os_log subsystem (org.shirls.sshdrive: the agent, the extension,
             the CLI and askpass) together with the fileproviderd lines about our domains,
             which is where the system records what it asked the extension for and what it
-            made of the answer. Naming a location narrows both halves to that domain.
+            made of the answer. Naming a location narrows our half to the lines about it,
+            the agent's and the extension's; fileproviderd's half stays whole, because it
+            does not print domain identifiers in the clear. Lines about the agent as a
+            whole - its start and exit, sleep and wake, the network path, doctor - name no
+            location and appear only without a name.
 
             Ctrl-C ends a --follow. Add --debug for the noisiest level.
             """)

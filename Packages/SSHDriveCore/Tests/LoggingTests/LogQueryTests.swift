@@ -28,9 +28,9 @@ final class LogQueryTests: XCTestCase {
         }
     }
 
-    /// Our own lines carry the location's UUID in most places and its display name in the
-    /// ones written for a person, so a named query has to match either or it drops half of
-    /// what it was asked for.
+    /// Every line of ours about a location carries its UUID, and the ones written for a
+    /// person its display name as well. A name the agent could not resolve is all `logs`
+    /// has to go on, so a named query matches either.
     func testNamedPredicateMatchesBothTheIdentifierAndTheDisplayName() {
         let predicate = LogQuery.predicate(
             domainIdentifier: "1B5C5E86-FCA9-4663-9E74-4148BF86FA41", displayName: "nas")
@@ -62,6 +62,26 @@ final class LogQueryTests: XCTestCase {
         XCTAssertEqual(
             LogQuery.predicate(domainIdentifier: "abc", displayName: "nas")
                 .components(separatedBy: "CONTAINS[c] ").count - 1, 2)
+    }
+
+    /// `shows` is the named predicate's narrowing of our half as a scenario applies it to
+    /// the lines it captured: one of the needles anywhere in the message, case folded
+    /// (`N14`).
+    func testShowsAnswersWhatTheNamedPredicateMatches() {
+        let id = "1B5C5E86-FCA9-4663-9E74-4148BF86FA41"
+        XCTAssertTrue(
+            LogQuery.shows("\(id): modifyItem docs changedFields=0x80", domainIdentifier: id))
+        XCTAssertTrue(LogQuery.shows("\(id.lowercased()): connected", domainIdentifier: id))
+        XCTAssertFalse(LogQuery.shows("modifyItem docs changedFields=0x80", domainIdentifier: id))
+        XCTAssertTrue(
+            LogQuery.shows(
+                "remove left the helper on the server for NAS: in use", domainIdentifier: id,
+                displayName: "nas"))
+        XCTAssertFalse(
+            LogQuery.shows("server probe: Linux aarch64", domainIdentifier: id, displayName: "nas"))
+        XCTAssertEqual(LogQuery.needles(domainIdentifier: id, displayName: "nas"), [id, "nas"])
+        XCTAssertEqual(LogQuery.needles(domainIdentifier: id, displayName: id), [id])
+        XCTAssertEqual(LogQuery.needles(domainIdentifier: id, displayName: ""), [id])
     }
 
     func testEmptyIdentifierIsTheUnfilteredQuery() {

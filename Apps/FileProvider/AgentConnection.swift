@@ -17,14 +17,17 @@ import XPCProtocols
 /// those rules through `onUnreachable`.
 final class AgentConnection: NSObject {
     private let callbacks: ExtensionCallbacks
+    /// The domain this instance serves, which every line logged here starts with.
+    private let domainIdentifier: String
     private var connection: NSXPCConnection?
     private let lock = NSLock()
 
     /// Called when a call actually fails, which is the only evidence of a missing agent.
     var onUnreachable: (() -> Void)?
 
-    init(callbacks: ExtensionCallbacks) {
+    init(callbacks: ExtensionCallbacks, domainIdentifier: String) {
         self.callbacks = callbacks
+        self.domainIdentifier = domainIdentifier
     }
 
     /// A proxy, or nil when the agent cannot be reached. `onError` fires for a connection
@@ -49,8 +52,10 @@ final class AgentConnection: NSObject {
             connection = created
         }
 
-        return connection?.remoteObjectProxyWithErrorHandler { [weak self] error in
-            Log.extensionLog.error("the agent is unreachable: \(error, privacy: .public)")
+        return connection?.remoteObjectProxyWithErrorHandler {
+            [weak self, domainIdentifier = self.domainIdentifier] error in
+            Log.extensionLog.error(
+                "\(domainIdentifier, privacy: .public): the agent is unreachable: \(error, privacy: .public)")
             self?.onUnreachable?()
             onError(error)
         } as? SSHDriveAgentProtocol
@@ -79,35 +84,42 @@ final class AgentConnection: NSObject {
 /// `NSFileProviderManager`'s three calls, behind `ProviderDomainSignalling`.
 final class ManagerSignalling: ProviderDomainSignalling {
     private let manager: NSFileProviderManager?
+    /// The domain's identifier, which every line logged here starts with.
+    private let domainIdentifier: String
 
     init(domain: NSFileProviderDomain) {
         self.manager = NSFileProviderManager(for: domain)
+        self.domainIdentifier = domain.identifier.rawValue
     }
 
     func signalErrorResolved(_ failure: ProviderFailure) {
         guard let manager else { return }
-        manager.signalErrorResolved(AppleMapping.nsError(failure)) { error in
+        manager.signalErrorResolved(AppleMapping.nsError(failure)) {
+            [domainIdentifier = self.domainIdentifier] error in
             if let error {
                 Log.extensionLog.error(
-                    "signalErrorResolved failed: \(error, privacy: .public)")
+                    "\(domainIdentifier, privacy: .public): signalErrorResolved failed: \(error, privacy: .public)")
             }
         }
     }
 
     func disconnect(reason: String) {
         guard let manager else { return }
-        manager.disconnect(reason: reason, options: []) { error in
+        manager.disconnect(reason: reason, options: []) {
+            [domainIdentifier = self.domainIdentifier] error in
             if let error {
-                Log.extensionLog.error("disconnect(reason:) failed: \(error, privacy: .public)")
+                Log.extensionLog.error(
+                    "\(domainIdentifier, privacy: .public): disconnect(reason:) failed: \(error, privacy: .public)")
             }
         }
     }
 
     func reconnect() {
         guard let manager else { return }
-        manager.reconnect { error in
+        manager.reconnect { [domainIdentifier = self.domainIdentifier] error in
             if let error {
-                Log.extensionLog.error("reconnect() failed: \(error, privacy: .public)")
+                Log.extensionLog.error(
+                    "\(domainIdentifier, privacy: .public): reconnect() failed: \(error, privacy: .public)")
             }
         }
     }

@@ -10,13 +10,16 @@ import Logging
 /// container.
 final class HandleSink: @unchecked Sendable {
     private let handle: FileHandle
+    /// The location the transfer is for, which the line a failed write logs starts with.
+    private let locationID: String
     private let lock = NSLock()
     private var highWaterMark: Int64 = 0
     private var bytes: Int64 = 0
     private var failure: Error?
 
-    init(handle: FileHandle) {
+    init(handle: FileHandle, locationID: String) {
         self.handle = handle
+        self.locationID = locationID
     }
 
     /// Bytes delivered so far, which is what the progress callback reports.
@@ -49,7 +52,8 @@ final class HandleSink: @unchecked Sendable {
             // Kept and rethrown at `finish`, because the receiver the wire client calls
             // cannot throw: a failure here must not be mistaken for a short file.
             failure = error
-            Log.agent.error("writing a fetched chunk failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(self.locationID, privacy: .public): writing a fetched chunk failed: \(error, privacy: .public)")
         }
     }
 

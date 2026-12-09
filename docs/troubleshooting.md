@@ -13,7 +13,8 @@ sshdrive logs -f nas              # one location, live
 
 `sshdrive logs` shows SSH Drive's own log and the system's `fileproviderd` lines about your
 locations. The second half is where macOS records what it asked for and what it made of the
-answer.
+answer. Naming a location narrows SSH Drive's own lines to that location; the `fileproviderd`
+lines are shown in full, because macOS does not print which location they are about.
 
 ## `doctor` checks
 

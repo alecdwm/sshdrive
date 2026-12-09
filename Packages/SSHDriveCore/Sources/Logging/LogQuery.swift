@@ -20,10 +20,14 @@ import Foundation
 ///   (n{1}s)`), so a predicate naming the UUID matches none of its 500-odd lines while
 ///   the provider identifier matches all of them (measured 2026-09-05). Naming a location
 ///   therefore narrows our half and leaves the system's whole.
-/// - **A location is named by two strings.** Our own lines carry the location's UUID
-///   (`Log.agent.notice("\(location.id, privacy: .public): …")`) and, in the places that
-///   are addressed to a person, its display name. Filtering on the id alone would drop
-///   the second kind, so a named query matches either.
+/// - **A location is named by two strings.** Every line of ours about a location, the
+///   agent's and the extension's alike, carries the location's UUID
+///   (`Log.agent.notice("\(location.id, privacy: .public): …")`, `N14`), and a few that
+///   are addressed to a person carry its display name as well. A named query matches
+///   either, so a name the agent could not resolve still finds the lines that print it.
+///   Lines about the agent as a whole - its start and exit, the login item, sleep and
+///   wake, the network path, `doctor` - name no location and are left to the unnamed
+///   query.
 ///
 /// Everything here is a pure string builder so the predicate can be tested without a Mac.
 public enum LogQuery {
@@ -55,17 +59,34 @@ public enum LogQuery {
             return "(\(ours)) OR (\(system) AND eventMessage CONTAINS \(quote(subsystem)))"
         }
 
-        var needles = [domainIdentifier]
-        if let displayName, !displayName.isEmpty, displayName != domainIdentifier {
-            needles.append(displayName)
-        }
-        let oursFiltered = needles
+        let oursFiltered = needles(domainIdentifier: domainIdentifier, displayName: displayName)
             .map { "eventMessage CONTAINS[c] \(quote($0))" }
             .joined(separator: " OR ")
         // The system half stays unfiltered: fileproviderd never prints the domain
         // identifier in the clear, so narrowing it would drop all of it.
         return "(\(ours) AND (\(oursFiltered)))"
             + " OR (\(system) AND eventMessage CONTAINS \(quote(subsystem)))"
+    }
+
+    /// The strings a named query looks for in our own lines: the identifier and, when
+    /// there is one that differs from it, the display name.
+    public static func needles(domainIdentifier: String, displayName: String? = nil) -> [String] {
+        var needles = [domainIdentifier]
+        if let displayName, !displayName.isEmpty, displayName != domainIdentifier {
+            needles.append(displayName)
+        }
+        return needles
+    }
+
+    /// Whether the named query shows a line of ours: what `eventMessage CONTAINS[c]` answers
+    /// for one of the needles, so a scenario can hold the lines it captured to the
+    /// predicate without `log show` (`N14`). `[c]` folds case and nothing else.
+    public static func shows(
+        _ message: String, domainIdentifier: String, displayName: String? = nil
+    ) -> Bool {
+        needles(domainIdentifier: domainIdentifier, displayName: displayName).contains {
+            message.range(of: $0, options: .caseInsensitive) != nil
+        }
     }
 
     /// `/usr/bin/log`, by absolute path. `zsh` has a `log` builtin that shadows it and

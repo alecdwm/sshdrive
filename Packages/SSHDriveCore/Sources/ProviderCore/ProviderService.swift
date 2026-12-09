@@ -59,7 +59,7 @@ public final class ProviderService {
         }
         reader.askAgent?({ [weak self] ready in self?.reader.markReady(ready) })
         Log.extensionLog.notice(
-            "extension instance for \(self.displayName, privacy: .public) started")
+            "\(self.domainIdentifier, privacy: .public): extension instance for \(self.displayName, privacy: .public) started")
     }
 
     /// The system is tearing this instance down. The reader shuts down and reports
@@ -116,7 +116,7 @@ public final class ProviderService {
         workingSetLock.unlock()
         guard recovering else { return }
         Log.extensionLog.notice(
-            "workingSet recovered; clearing the domain's serverUnreachable throttle")
+            "\(self.domainIdentifier, privacy: .public): workingSet recovered; clearing the domain's serverUnreachable throttle")
         signalling?.signalErrorResolved(.serverUnreachable)
     }
 
@@ -338,7 +338,7 @@ public final class ProviderService {
         _ completion: @escaping (ProviderFailure?) -> Void
     ) {
         Log.extensionLog.notice(
-            "performAction \(actionIdentifier, privacy: .public) on \(itemIdentifiers.count, privacy: .public) item(s)"
+            "\(self.domainIdentifier, privacy: .public): performAction \(actionIdentifier, privacy: .public) on \(itemIdentifiers.count, privacy: .public) item(s)"
         )
         agent.performAction(
             actionIdentifier: actionIdentifier, itemIdentifiers: itemIdentifiers, completion)

@@ -124,7 +124,7 @@ let package = Package(
         .target(name: "ServerModel", dependencies: ["Logging", "SFTP", "SSHProcess", "XPCProtocols"]),
 
         .testTarget(name: "LoggingTests", dependencies: ["Logging"]),
-        .testTarget(name: "ProviderCoreTests", dependencies: ["ProviderCore", "Config", "Index", "XPCProtocols"]),
+        .testTarget(name: "ProviderCoreTests", dependencies: ["ProviderCore", "Config", "Index", "Logging", "XPCProtocols"]),
         .testTarget(name: "SystemModelTests", dependencies: ["SystemModel", "AgentCore", "ProviderCore", "Config", "Index", "Logging", "XPCProtocols"]),
         .testTarget(name: "AgentCoreTests", dependencies: ["AgentCore", "Config", "Index", "SFTP", "Secrets", "SSHProcess", "XPCProtocols"]),
         .testTarget(

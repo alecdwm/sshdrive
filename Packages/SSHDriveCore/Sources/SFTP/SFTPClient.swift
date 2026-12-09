@@ -77,6 +77,10 @@ public actor SFTPClient {
         /// the agent runs; a scenario passes its driven clock so a missed deadline happens in
         /// model time, and no step of its wall clock moves one.
         public var clock: (any TimeSource)?
+        /// What every line the client logs starts with, followed by `: `. The agent sets
+        /// the location's identifier, which is what `sshdrive logs <name>` looks for
+        /// (docs/design/cli.md); nil logs the lines bare.
+        public var label: String?
 
         public init() {}
     }
@@ -86,6 +90,8 @@ public actor SFTPClient {
     private let stream: any ByteStream
     private let configuration: Configuration
     private let log = Log.sftp
+    /// `configuration.label` as every logged line starts with it.
+    private nonisolated var logPrefix: String { configuration.label.map { "\($0): " } ?? "" }
 
     private var nextRequestID: UInt32 = 1
     private var pending: [UInt32: PendingRequest] = [:]
@@ -205,7 +211,9 @@ public actor SFTPClient {
             limits = try? await requestLimits()
         }
         let names = serverExtensionNames.joined(separator: " ")
-        log.info("SFTP v\(version, privacy: .public) ready; extensions: \(names, privacy: .public)")
+        log.info(
+            "\(self.logPrefix, privacy: .public)SFTP v\(version, privacy: .public) ready; extensions: \(names, privacy: .public)"
+        )
     }
 
     /// True until the channel dies.
@@ -284,7 +292,8 @@ public actor SFTPClient {
             pending.removeValue(forKey: id)
             request.continuation.resume(throwing: SFTPError.deadlineExceeded)
         }
-        log.error("SFTP request deadline missed; the channel is dead")
+        log.error(
+            "\(self.logPrefix, privacy: .public)SFTP request deadline missed; the channel is dead")
         // The request that missed reports `.deadlineExceeded` to its own caller, which
         // the agent turns into `.serverUnreachable`; everything after it sees a dead
         // channel.
@@ -324,7 +333,8 @@ public actor SFTPClient {
                 Int(inbound[inboundStart]) << 24 | Int(inbound[inboundStart + 1]) << 16
                 | Int(inbound[inboundStart + 2]) << 8 | Int(inbound[inboundStart + 3])
             guard length > 0, length <= configuration.maximumPacketLength else {
-                log.error("SFTP packet length \(length, privacy: .public) is out of range")
+                log.error(
+                    "\(self.logPrefix, privacy: .public)SFTP packet length \(length, privacy: .public) is out of range")
                 die(with: .badMessage)
                 return
             }
@@ -413,7 +423,8 @@ public actor SFTPClient {
             }
             complete(id: id, with: .success(reply))
         } catch {
-            log.error("SFTP reply could not be parsed; the channel is dead")
+            log.error(
+                "\(self.logPrefix, privacy: .public)SFTP reply could not be parsed; the channel is dead")
             die(with: .badMessage)
         }
     }

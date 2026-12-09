@@ -20,7 +20,9 @@ public struct SSHResolution: Equatable, Sendable {
 /// hops, which the agent never sees start and tells apart from the master by the argv the
 /// askpass sends.
 public protocol SSHResolving: AnyObject, Sendable {
-    func resolve(argv: [String]) -> SSHResolution?
+    /// `locationID` is the location the asking `ssh` connects for, which every line the
+    /// resolver logs starts with.
+    func resolve(argv: [String], locationID: String) -> SSHResolution?
 }
 
 /// `ssh -G` over the hop's own argv. `-G` resolves and prints; it opens no connection
@@ -36,7 +38,7 @@ public final class SSHGResolver: SSHResolving, @unchecked Sendable {
         self.timeout = timeout
     }
 
-    public func resolve(argv: [String]) -> SSHResolution? {
+    public func resolve(argv: [String], locationID: String) -> SSHResolution? {
         guard argv.count > 1 else { return nil }
         let arguments = Array(argv.dropFirst())
         lock.lock()
@@ -46,7 +48,7 @@ public final class SSHGResolver: SSHResolving, @unchecked Sendable {
         }
         lock.unlock()
 
-        guard let output = runSSHG(arguments) else { return nil }
+        guard let output = runSSHG(arguments, locationID: locationID) else { return nil }
         guard let resolution = SSHGResolver.parse(output) else { return nil }
         lock.lock()
         cache[arguments] = resolution
@@ -90,7 +92,7 @@ public final class SSHGResolver: SSHResolving, @unchecked Sendable {
         return (path as NSString).expandingTildeInPath
     }
 
-    private func runSSHG(_ arguments: [String]) -> String? {
+    private func runSSHG(_ arguments: [String], locationID: String) -> String? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: sshPath)
         process.arguments = ["-G"] + arguments
@@ -109,7 +111,8 @@ public final class SSHGResolver: SSHResolving, @unchecked Sendable {
         do {
             try process.run()
         } catch {
-            Log.ssh.error("ssh -G could not be started: \(error, privacy: .public)")
+            Log.ssh.error(
+                "\(locationID, privacy: .public): ssh -G could not be started: \(error, privacy: .public)")
             return nil
         }
 
@@ -117,7 +120,8 @@ public final class SSHGResolver: SSHResolving, @unchecked Sendable {
         // on inside the 60 s authentication deadline.
         let deadline = DispatchWorkItem { [weak process] in
             guard let process, process.isRunning else { return }
-            Log.ssh.error("ssh -G did not finish within the deadline; killing it")
+            Log.ssh.error(
+                "\(locationID, privacy: .public): ssh -G did not finish within the deadline; killing it")
             process.terminate()
         }
         DispatchQueue.global().asyncAfter(deadline: .now() + timeout, execute: deadline)
@@ -147,7 +151,7 @@ public final class StaticSSHResolver: SSHResolving, @unchecked Sendable {
         table[argv] = resolution
     }
 
-    public func resolve(argv: [String]) -> SSHResolution? {
+    public func resolve(argv: [String], locationID: String) -> SSHResolution? {
         lock.lock(); defer { lock.unlock() }
         return table[argv] ?? fallback
     }

@@ -115,6 +115,8 @@ public actor RemoteWriter {
             copy: RelativePath, copyAttributes: SFTPFileAttributes, remote: SFTPFileAttributes)
     }
 
+    /// The location this writer uploads for, which every line it logs starts with.
+    private let locationID: String
     private let transport: any SFTPTransport
     private var options: Options
 
@@ -136,7 +138,8 @@ public actor RemoteWriter {
     /// rename gets an `lstat` preflight instead (docs/design/writes.md).
     private var renameRefusesExisting: Bool?
 
-    public init(transport: any SFTPTransport, options: Options) {
+    public init(locationID: String, transport: any SFTPTransport, options: Options) {
+        self.locationID = locationID
         self.transport = transport
         self.options = options
     }
@@ -266,7 +269,7 @@ public actor RemoteWriter {
         // Step 2. `lstat` after the upload, immediately before the rename.
         if options.conflictWindowHoldMilliseconds > 0 {
             Log.agent.notice(
-                "holding the conflict window open on \(path.description, privacy: .public) for \(self.options.conflictWindowHoldMilliseconds, privacy: .public) ms (debug fault --upload-delay)"
+                "\(self.locationID, privacy: .public): holding the conflict window open on \(path.description, privacy: .public) for \(self.options.conflictWindowHoldMilliseconds, privacy: .public) ms (debug fault --upload-delay)"
             )
             try? await Task.sleep(
                 nanoseconds: UInt64(options.conflictWindowHoldMilliseconds) * 1_000_000)
@@ -282,7 +285,7 @@ public actor RemoteWriter {
                 || currentGeneration != base.generation
             if moved {
                 Log.agent.notice(
-                    "conflict on \(path.description, privacy: .public): base \(base.size, privacy: .public)-\(base.mtime, privacy: .public)-\(base.generation, privacy: .public), server \(existing.size, privacy: .public)-\(existing.mtime, privacy: .public)-\(currentGeneration, privacy: .public)"
+                    "\(self.locationID, privacy: .public): conflict on \(path.description, privacy: .public): base \(base.size, privacy: .public)-\(base.mtime, privacy: .public)-\(base.generation, privacy: .public), server \(existing.size, privacy: .public)-\(existing.mtime, privacy: .public)-\(currentGeneration, privacy: .public)"
                 )
                 let copy = try await divertToConflictCopy(temporary, beside: path)
                 let copyAttributes = try await transport.lstat(copy)
@@ -384,7 +387,7 @@ public actor RemoteWriter {
             do {
                 try await place(candidate)
                 Log.agent.notice(
-                    "conflict copy \(candidate.description, privacy: .public) kept the local content"
+                    "\(self.locationID, privacy: .public): conflict copy \(candidate.description, privacy: .public) kept the local content"
                 )
                 return candidate
             } catch let error as SFTPError {
@@ -483,7 +486,7 @@ public actor RemoteWriter {
         renameRefusesExisting = refuses
         if !refuses {
             Log.agent.notice(
-                "this server's plain rename overwrites; every create and rename gets an lstat preflight (docs/design/writes.md)"
+                "\(self.locationID, privacy: .public): this server's plain rename overwrites; every create and rename gets an lstat preflight (docs/design/writes.md)"
             )
         }
         return refuses
@@ -527,10 +530,10 @@ public actor RemoteWriter {
                 try await transport.remove(path)
                 removed.append(path)
                 Log.agent.notice(
-                    "removed a stale upload temp file: \(path.description, privacy: .public)")
+                    "\(self.locationID, privacy: .public): removed a stale upload temp file: \(path.description, privacy: .public)")
             } catch {
                 Log.agent.debug(
-                    "could not remove \(path.description, privacy: .public): \(error, privacy: .public)"
+                    "\(self.locationID, privacy: .public): could not remove \(path.description, privacy: .public): \(error, privacy: .public)"
                 )
             }
         }

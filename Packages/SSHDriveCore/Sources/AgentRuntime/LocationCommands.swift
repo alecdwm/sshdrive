@@ -572,7 +572,7 @@ public enum LocationCommands {
                     }
                     if let kept {
                         Log.agent.notice(
-                            "remove left the helper on the server for \(location.displayName, privacy: .public): \(kept, privacy: .public)"
+                            "\(location.id, privacy: .public): remove left the helper on the server for \(location.displayName, privacy: .public): \(kept, privacy: .public)"
                         )
                         helperKept.append(["name": location.displayName, "reason": kept])
                     }
@@ -709,7 +709,7 @@ public enum LocationCommands {
             }
             if let kept = helper.kept {
                 Log.agent.notice(
-                    "set helper off left the helper on the server for \(location.displayName, privacy: .public): \(kept, privacy: .public)"
+                    "\(location.id, privacy: .public): set helper off left the helper on the server for \(location.displayName, privacy: .public): \(kept, privacy: .public)"
                 )
                 notes.append("Helper kept for \(location.displayName) (\(kept))")
             }
@@ -856,7 +856,7 @@ public enum LocationCommands {
                     target: SSHProcess.target(for: location), environment: environment)
             } catch {
                 Log.agent.notice(
-                    "set: ssh -G failed for \(location.displayName, privacy: .public) \(which, privacy: .public) the change: \(error, privacy: .public)"
+                    "\(location.id, privacy: .public): set: ssh -G failed for \(location.displayName, privacy: .public) \(which, privacy: .public) the change: \(error, privacy: .public)"
                 )
                 return nil
             }
@@ -1143,7 +1143,7 @@ public enum LocationCommands {
                     }
                 } catch {
                     Log.agent.error(
-                        "auth could not record the stored items on \(other.displayName, privacy: .public): \(error, privacy: .public)"
+                        "\(location.id, privacy: .public): auth could not record the stored items on \(other.displayName, privacy: .public) (\(other.id, privacy: .public)): \(error, privacy: .public)"
                     )
                 }
             }

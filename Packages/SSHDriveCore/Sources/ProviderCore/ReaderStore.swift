@@ -172,7 +172,8 @@ public final class IndexReaderStore: ReaderStoring {
             failed(IndexError.reconciling)
             return nil
         } catch {
-            Log.extensionLog.error("index reader failed: \(error, privacy: .public)")
+            Log.extensionLog.error(
+                "\(self.locationID, privacy: .public): index reader failed: \(error, privacy: .public)")
             failed(error)
             return nil
         }
@@ -225,7 +226,8 @@ public final class IndexReaderStore: ReaderStoring {
         } catch let failure as ProviderFailure {
             throw failure
         } catch {
-            Log.extensionLog.error("index reader failed: \(error, privacy: .public)")
+            Log.extensionLog.error(
+                "\(self.locationID, privacy: .public): index reader failed: \(error, privacy: .public)")
             failed(error)
             return nil
         }
@@ -312,7 +314,7 @@ public final class IndexReaderStore: ReaderStoring {
             // the log has to carry, because the file that would have carried it is the one
             // that could not be written.
             Log.extensionLog.error(
-                "could not write the reader state file: \(error, privacy: .public)")
+                "\(self.locationID, privacy: .public): could not write the reader state file: \(error, privacy: .public)")
         }
     }
 }

@@ -162,7 +162,8 @@ public actor SSHMaster {
     /// authentication has succeeded, so its appearance is the signal the deadline waits for.
     public func connect() async throws {
         if configuration.agentDependent {
-            let result = IdentityAgentCheck.probe(configuration.identityAgentSocket)
+            let result = IdentityAgentCheck.probe(
+                configuration.identityAgentSocket, locationID: configuration.locationID)
             if result.isTransientFailure {
                 lastClassification = .keyAgentNotReady
                 throw SSHProcessError.keyAgentUnavailable(result)
@@ -371,7 +372,9 @@ public actor SSHMaster {
     /// key the server refused, and only the socket can tell them apart (gotcha 40).
     private func keyAgentSocketFailedNow() -> Bool {
         guard configuration.agentDependent else { return false }
-        return IdentityAgentCheck.probe(configuration.identityAgentSocket).isTransientFailure
+        return IdentityAgentCheck.probe(
+            configuration.identityAgentSocket, locationID: configuration.locationID
+        ).isTransientFailure
     }
 
     /// Whether this spawn's token was served a password or keyboard-interactive prompt.

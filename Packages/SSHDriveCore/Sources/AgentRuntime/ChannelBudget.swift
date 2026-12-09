@@ -337,7 +337,8 @@ public struct CapabilityCache: Sendable {
                     withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
                 try data.write(to: url, options: .atomic)
             } catch {
-                Log.agent.error("cannot write capabilities.json: \(error, privacy: .public)")
+                Log.agent.error(
+                    "\(locationID, privacy: .public): cannot write capabilities.json: \(error, privacy: .public)")
             }
         }
     }

@@ -13,9 +13,12 @@ import Logging
 /// cannot be reached, which is the one case where there is nothing to say.
 public final class WorkingSetEnumeration: ProviderEnumerating {
     private unowned let service: ProviderService
+    /// The location's identifier, which every line logged here starts with.
+    private let domainIdentifier: String
 
     public init(service: ProviderService) {
         self.service = service
+        self.domainIdentifier = service.domainIdentifier
     }
 
     public func invalidate() {}
@@ -25,7 +28,8 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
     public func enumerateItems(
         for observer: EnumerationObserving, startingAt page: ProviderPageToken?
     ) {
-        Log.extensionLog.notice("workingSet enumerateItems -> 0 items")
+        Log.extensionLog.notice(
+            "\(self.domainIdentifier, privacy: .public): workingSet enumerateItems -> 0 items")
         observer.didEnumerate([])
         observer.finishEnumerating(upTo: nil)
     }
@@ -34,7 +38,7 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
         let anchorValue = anchor.sequence
         let readerState = service.reader.stateName
         Log.extensionLog.notice(
-            "workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) reader=\(readerState, privacy: .public)"
+            "\(self.domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) reader=\(readerState, privacy: .public)"
         )
         do {
             guard let result = try service.reader.changes(since: anchorValue) else {
@@ -54,7 +58,7 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
                 return
             }
             Log.extensionLog.notice(
-                "workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> \(result.items.count, privacy: .public) changed, \(result.deleted.count, privacy: .public) deleted, newAnchor=\(result.newAnchor, privacy: .public), moreComing=\(result.hasMore, privacy: .public), source=reader"
+                "\(self.domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> \(result.items.count, privacy: .public) changed, \(result.deleted.count, privacy: .public) deleted, newAnchor=\(result.newAnchor, privacy: .public), moreComing=\(result.hasMore, privacy: .public), source=reader"
             )
             service.noteWorkingSetSucceeded()
             observer.didUpdate(result.items)
@@ -67,20 +71,20 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
             // (docs/design/item-index.md, `MQ-006`).
             let fresh = service.reader.currentSequence() ?? 0
             Log.extensionLog.notice(
-                "workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> syncAnchorExpired, fresh=\(fresh, privacy: .public)"
+                "\(self.domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> syncAnchorExpired, fresh=\(fresh, privacy: .public)"
             )
             service.reportAnchorExpired(freshAnchor: String(fresh))
             service.noteWorkingSetFailed()
             observer.finishEnumerating(with: .syncAnchorExpired)
         } catch let failure as ProviderFailure {
             Log.extensionLog.notice(
-                "workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> error \(String(describing: failure), privacy: .public)"
+                "\(self.domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> error \(String(describing: failure), privacy: .public)"
             )
             service.noteWorkingSetFailed()
             observer.finishEnumerating(with: failure)
         } catch {
             Log.extensionLog.notice(
-                "workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> error \(String(describing: error), privacy: .public)"
+                "\(self.domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> error \(String(describing: error), privacy: .public)"
             )
             service.noteWorkingSetFailed()
             observer.finishEnumerating(with: .cannotSynchronize)
@@ -93,24 +97,24 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
         anchor: Int64, readerState: String, observer: ChangeObserving
     ) {
         service.agent.enumerateWorkingSetChanges(anchor: ProviderSyncAnchor(sequence: anchor)) {
-            [service] result in
+            [service, domainIdentifier] result in
             switch result {
             case .failure(let failure):
                 if failure == .syncAnchorExpired {
                     Log.extensionLog.notice(
-                        "workingSet enumerateChanges anchor=\(anchor, privacy: .public) -> syncAnchorExpired, source=agent"
+                        "\(domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchor, privacy: .public) -> syncAnchorExpired, source=agent"
                     )
                     service.reportAnchorExpired(freshAnchor: String(anchor))
                 }
                 Log.extensionLog.notice(
-                    "workingSet enumerateChanges anchor=\(anchor, privacy: .public) reader=\(readerState, privacy: .public) -> \(String(describing: failure), privacy: .public), source=agent"
+                    "\(domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchor, privacy: .public) reader=\(readerState, privacy: .public) -> \(String(describing: failure), privacy: .public), source=agent"
                 )
                 service.noteWorkingSetFailed()
                 observer.finishEnumerating(with: failure)
             case .success(let page):
                 let newAnchor = page.anchor.isEmpty ? String(anchor) : page.anchor
                 Log.extensionLog.notice(
-                    "workingSet enumerateChanges anchor=\(anchor, privacy: .public) reader=\(readerState, privacy: .public) -> \(page.items.count, privacy: .public) changed, \(page.deletedIdentifiers.count, privacy: .public) deleted, newAnchor=\(newAnchor, privacy: .public), moreComing=\(page.moreComing, privacy: .public), source=agent"
+                    "\(domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchor, privacy: .public) reader=\(readerState, privacy: .public) -> \(page.items.count, privacy: .public) changed, \(page.deletedIdentifiers.count, privacy: .public) deleted, newAnchor=\(newAnchor, privacy: .public), moreComing=\(page.moreComing, privacy: .public), source=agent"
                 )
                 service.noteWorkingSetSucceeded()
                 observer.didUpdate(page.items)

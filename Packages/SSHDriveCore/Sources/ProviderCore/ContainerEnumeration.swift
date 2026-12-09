@@ -14,10 +14,13 @@ import Logging
 public final class ContainerEnumeration: ProviderEnumerating {
     private let container: ProviderItemIdentifier
     private unowned let service: ProviderService
+    /// The location's identifier, which every line logged here starts with.
+    private let domainIdentifier: String
 
     public init(container: ProviderItemIdentifier, service: ProviderService) {
         self.container = container
         self.service = service
+        self.domainIdentifier = service.domainIdentifier
     }
 
     public func invalidate() {}
@@ -29,18 +32,19 @@ public final class ContainerEnumeration: ProviderEnumerating {
         // The system hands back the page it was given, and its two well-known first-page
         // constants are not tokens of ours - the adapter has already turned those into nil.
         Log.extensionLog.notice(
-            "enumerateItems container=\(self.container.rawValue, privacy: .public) page=\(page ?? "first", privacy: .public)"
+            "\(self.domainIdentifier, privacy: .public): enumerateItems container=\(self.container.rawValue, privacy: .public) page=\(page ?? "first", privacy: .public)"
         )
-        service.agent.enumerateItems(container: container, pageToken: page) { [container] result in
+        service.agent.enumerateItems(container: container, pageToken: page) {
+            [container, domainIdentifier] result in
             switch result {
             case .failure(let failure):
                 Log.extensionLog.notice(
-                    "enumerateItems container=\(container.rawValue, privacy: .public) failed: \(String(describing: failure), privacy: .public)"
+                    "\(domainIdentifier, privacy: .public): enumerateItems container=\(container.rawValue, privacy: .public) failed: \(String(describing: failure), privacy: .public)"
                 )
                 observer.finishEnumerating(with: failure)
             case .success(let page):
                 Log.extensionLog.notice(
-                    "enumerateItems container=\(container.rawValue, privacy: .public) -> \(page.items.count, privacy: .public) item(s)"
+                    "\(domainIdentifier, privacy: .public): enumerateItems container=\(container.rawValue, privacy: .public) -> \(page.items.count, privacy: .public) item(s)"
                 )
                 observer.didEnumerate(page.items)
                 observer.finishEnumerating(upTo: page.nextPageToken)
@@ -52,18 +56,18 @@ public final class ContainerEnumeration: ProviderEnumerating {
         for observer: ChangeObserving, from anchor: ProviderSyncAnchor
     ) {
         Log.extensionLog.notice(
-            "enumerateChanges container=\(self.container.rawValue, privacy: .public)")
+            "\(self.domainIdentifier, privacy: .public): enumerateChanges container=\(self.container.rawValue, privacy: .public)")
         service.agent.enumerateChanges(container: container, anchor: anchor) {
-            [container] result in
+            [container, domainIdentifier] result in
             switch result {
             case .failure(let failure):
                 Log.extensionLog.notice(
-                    "enumerateChanges container=\(container.rawValue, privacy: .public) failed: \(String(describing: failure), privacy: .public)"
+                    "\(domainIdentifier, privacy: .public): enumerateChanges container=\(container.rawValue, privacy: .public) failed: \(String(describing: failure), privacy: .public)"
                 )
                 observer.finishEnumerating(with: failure)
             case .success(let page):
                 Log.extensionLog.notice(
-                    "enumerateChanges container=\(container.rawValue, privacy: .public) -> \(page.items.count, privacy: .public) changed, \(page.deletedIdentifiers.count, privacy: .public) deleted"
+                    "\(domainIdentifier, privacy: .public): enumerateChanges container=\(container.rawValue, privacy: .public) -> \(page.items.count, privacy: .public) changed, \(page.deletedIdentifiers.count, privacy: .public) deleted"
                 )
                 observer.didUpdate(page.items)
                 observer.didDeleteItems(page.deletedIdentifiers)
