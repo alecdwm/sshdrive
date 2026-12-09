@@ -142,6 +142,26 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
     }
 
+    /// A load asks the container too, before the cache answers. Once the container has
+    /// gone, a load fails as a save does, rather than answer what the store read before.
+    func testAStoreThatOutlivesItsContainerAnswersNothing() throws {
+        let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+            .appendingPathComponent("sshdrive-tests-\(UUID().uuidString)", isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let store = try ConfigStore(container: GroupContainer(directory: directory))
+        try store.mutate { $0.locations.append(Location(host: "nas")) }
+        XCTAssertEqual(try store.load().locations.map(\.host), ["nas"])
+
+        try FileManager.default.removeItem(at: directory)
+        XCTAssertThrowsError(try store.load()) {
+            XCTAssertTrue($0 is GroupContainer.ContainerError, "\($0)")
+        }
+        XCTAssertThrowsError(try store.location(named: "nas")) {
+            XCTAssertTrue($0 is GroupContainer.ContainerError, "\($0)")
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
     func testDisplayNameFallsBackToHost() {
         XCTAssertEqual(Location(host: "nas").displayName, "nas")
         XCTAssertEqual(Location(nickname: "homelab", host: "nas").displayName, "homelab")

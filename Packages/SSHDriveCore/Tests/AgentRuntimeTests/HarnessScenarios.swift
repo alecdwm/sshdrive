@@ -71,5 +71,26 @@ extension AgentScenarios {
                 !FileManager.default.fileExists(atPath: harness.container.path),
                 "the save created the container again")
         }
+
+        /// A `config.json` read a finished test left parked finds nothing. The agent asks
+        /// its container for the file before its cache answers, so once the container has
+        /// gone the read fails as a save does, rather than hand the task the locations of
+        /// a test that is over.
+        @Test func aParkedConfigReadFindsNothing() async throws {
+            let harness = try AgentHarness()
+            _ = try await harness.addLocation(nickname: "nas", backend: .fake)
+            #expect(try await harness.manager.configuration().locations.count == 1)
+            AgentHarness.removeContainers()
+
+            await #expect(throws: GroupContainer.ContainerError.self) {
+                _ = try await harness.manager.configuration()
+            }
+            await #expect(throws: GroupContainer.ContainerError.self) {
+                _ = try await harness.manager.location(named: "nas")
+            }
+            #expect(
+                !FileManager.default.fileExists(atPath: harness.container.path),
+                "the read created the container again")
+        }
     }
 }
