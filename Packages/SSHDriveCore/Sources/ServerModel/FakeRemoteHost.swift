@@ -263,6 +263,7 @@ public final class FakeRemoteHost: @unchecked Sendable {
     private var _extraSessions = 0
     private var _cacheState: CacheDirectoryState = .exec
     private var _helpers: [String: (version: String, os: String, arch: String)] = [:]
+    private var _digests: [Data: String] = [:]
 
     /// `MaxSessions`, enforced on every channel open of every master.
     public var maxSessions: Int {
@@ -289,8 +290,21 @@ public final class FakeRemoteHost: @unchecked Sendable {
     /// `sshdrive-helper <version> <os>/<arch> sha256=<digest of itself>` for `--version`.
     /// Any other file in the cache directory is not a helper and does not run.
     public func registerHelperBinary(_ bytes: Data, version: String, os: String, arch: String) {
-        let digest = SHA256Digest.hex(bytes)
+        let digest = sha256(of: bytes)
         lock.withLock { _helpers[digest] = (version, os, arch) }
+    }
+
+    /// The SHA-256 of a file's bytes as `sha256sum` prints it, computed once for each
+    /// distinct content. The hash is pure Swift and takes milliseconds in a debug build,
+    /// more on a loaded machine, and `ResilienceHarness` cannot see that work: it moves
+    /// the driven clock up to `maxStep` for every quiet settle while a hash runs. A
+    /// helper's restart asks three times: `sha256sum` and `--version` in the deploy
+    /// check, and `--version` again as the helper starts.
+    func sha256(of contents: Data) -> String {
+        if let known = lock.withLock({ _digests[contents] }) { return known }
+        let digest = SHA256Digest.hex(contents)
+        lock.withLock { _digests[contents] = digest }
+        return digest
     }
 
     /// The reboot that empties `~/.cache`, or a user who cleared it.
@@ -303,7 +317,7 @@ public final class FakeRemoteHost: @unchecked Sendable {
         guard let node = sftp.node(path), node.type == .file, node.mode & 0o100 != 0,
             cacheDirectoryState == .exec
         else { return nil }
-        let digest = SHA256Digest.hex(node.contents)
+        let digest = sha256(of: node.contents)
         guard let build = lock.withLock({ _helpers[digest] }) else { return nil }
         return "sshdrive-helper \(build.version) \(build.os)/\(build.arch) sha256=\(digest)"
     }
