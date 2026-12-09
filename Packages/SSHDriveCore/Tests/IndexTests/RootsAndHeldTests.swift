@@ -651,6 +651,63 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertEqual(try writer.anchors().first?.sequence, 12)
     }
 
+    /// A database too damaged to say how far its sequence had got gives no number, and a
+    /// number read off a damaged page that cannot be a sequence number is no number either.
+    /// The restore then starts the sequence `unreadSequenceMargin` past the backup's own,
+    /// so every anchor the replaced database issued after the backup still expires, however
+    /// many anchors the walk and the first sweep write before the system asks.
+    func testARestoreThatCannotReadTheReplacedSequenceStartsPastTheBackupByTheMargin() throws {
+        for (index, replaced) in [nil, Int64.max - 1, -5].enumerated() {
+            let path = directory.appendingPathComponent("unread-\(index).sqlite").path
+            let writer = try IndexWriter(path: path)
+            try writer.ensureRoot()
+            try writer.appendAnchor(identifier: "a", kind: .modified)
+            let backup = directory.appendingPathComponent("unread-\(index).sqlite.bak")
+            try writer.backup(to: backup)
+            let own = try writer.issuedAnchorSequence()
+            for name in ["b", "c", "d", "e"] {
+                try writer.appendAnchor(identifier: name, kind: .modified)
+            }
+            let held = try writer.currentSequence()
+
+            let start = try writer.restore(fromBackupAt: backup, replacedSequence: replaced)
+            XCTAssertEqual(start, .pastMargin(own: own), "replaced \(String(describing: replaced))")
+            try writer.expireAnchors()
+            for name in ["w1", "w2", "w3", "w4", "w5", "w6"] {
+                try writer.appendAnchor(identifier: name, kind: .modified)
+            }
+            let fresh = try XCTUnwrap(try writer.anchors(limit: 7).last?.sequence)
+            XCTAssertGreaterThan(fresh, own + IndexWriter.unreadSequenceMargin)
+            for anchor in [held, held - 2, Int64(0)] {
+                XCTAssertThrowsError(
+                    try writer.changes(since: anchor),
+                    "replaced \(String(describing: replaced)), anchor \(anchor)"
+                ) { error in
+                    XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+                }
+            }
+        }
+    }
+
+    /// An emptied file has a sequence of its own of 0. One that replaced a database
+    /// whose sequence was read starts past that number, and one that replaced a database
+    /// nothing could read starts at the margin, with the expiry's fresh row beyond it.
+    func testAnEmptiedFileStartsItsSequencePastTheOneItReplaced() throws {
+        let read = try IndexWriter(path: indexPath)
+        XCTAssertEqual(try read.startSequence(afterReplacing: 40), .pastReplaced(40))
+        try read.expireAnchors()
+        XCTAssertEqual(try read.currentSequence(), 42)
+
+        let unread = try IndexWriter(
+            path: directory.appendingPathComponent("emptied.sqlite").path)
+        XCTAssertEqual(try unread.startSequence(afterReplacing: nil), .pastMargin(own: 0))
+        try unread.expireAnchors()
+        XCTAssertEqual(try unread.currentSequence(), IndexWriter.unreadSequenceMargin + 2)
+        XCTAssertThrowsError(try unread.changes(since: 1_000_000)) { error in
+            XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+        }
+    }
+
     func testIntegrityCheckPassesOnAHealthyDatabase() throws {
         let writer = try IndexWriter(path: indexPath)
         try writer.ensureRoot()

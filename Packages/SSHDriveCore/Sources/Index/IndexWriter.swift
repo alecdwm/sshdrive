@@ -1209,13 +1209,20 @@ public final class IndexWriter {
     /// anchor with one full sweep.
     ///
     /// The backup's anchor sequence is older than the one it replaces, and the system may
-    /// hold any anchor the replaced database handed out. So the highest sequence number
-    /// that database had issued is read before its pages go, where it still answers, and
-    /// the next number is set past it (`liftAnchorSequence`): the fresh row the caller's
+    /// hold any anchor the replaced database handed out. So the highest sequence number that
+    /// database had issued is read before its pages go, where it still answers, and the next
+    /// number is set past it (`startSequence(afterReplacing:)`): the fresh row the caller's
     /// expiry writes is then beyond every anchor the system can hold, and each of them is
     /// answered `.syncAnchorExpired` rather than the changes of a different sequence.
-    public func restore(fromBackupAt url: URL) throws {
-        let issued = try? issuedAnchorSequence()
+    @discardableResult
+    public func restore(fromBackupAt url: URL) throws -> SequenceStart {
+        try restore(fromBackupAt: url, replacedSequence: try? issuedAnchorSequence())
+    }
+
+    /// `restore(fromBackupAt:)` for a caller that read the replaced database's sequence
+    /// itself, before anything was copied over it or emptied: nil when it could not be read.
+    @discardableResult
+    public func restore(fromBackupAt url: URL, replacedSequence: Int64?) throws -> SequenceStart {
         // Nothing compiled against the contents that are about to be replaced is kept:
         // `sqlite3_prepare_v2` would re-prepare them, but an idle statement is one more
         // thing for `sqlite3_backup_init` to call a use of the destination.
@@ -1238,8 +1245,51 @@ public final class IndexWriter {
         }
         withExtendedLifetime(source) {}
         try applySchema()
-        if let issued { try liftAnchorSequence(past: issued) }
+        let start = try startSequence(afterReplacing: replacedSequence)
         try bumpGeneration()
+        return start
+    }
+
+    /// How far past its own sequence a database starts its anchors when the sequence of
+    /// the database it replaced could not be read. After a restore its own sequence is the
+    /// backup's, and the replaced database issued more than this past the backup only if
+    /// it wrote 2^40 anchors between two backups. Backups are a day apart, an hour more
+    /// while one fails, and 2^40 anchors at a hundred thousand a second take four months.
+    /// An emptied file with no backup to restore starts at the margin itself, which takes
+    /// a thousand anchors a second for 35 years to reach. The guard in
+    /// `liftAnchorSequence` leaves room for four million such starts.
+    public static let unreadSequenceMargin: Int64 = 1 << 40
+
+    /// Where a restore or a rebuild started the anchor sequence.
+    public enum SequenceStart: Equatable, Sendable {
+        /// Past the highest number the replaced database had issued, which was read.
+        case pastReplaced(Int64)
+        /// The replaced database's sequence could not be read, so the next anchor
+        /// follows `unreadSequenceMargin` past `own`: the backup's sequence after a
+        /// restore, 0 in an emptied file.
+        case pastMargin(own: Int64)
+    }
+
+    /// Sets the next anchor past every number the database this one replaced can have
+    /// handed out: past `replaced` when that was read and can be a sequence number, and
+    /// otherwise `unreadSequenceMargin` past this database's own sequence. A restore calls
+    /// it; so does the agent after it has emptied a file it could not restore into.
+    @discardableResult
+    public func startSequence(afterReplacing replaced: Int64?) throws -> SequenceStart {
+        if let replaced, Self.canBeSequenceNumber(replaced) {
+            try liftAnchorSequence(past: replaced)
+            return .pastReplaced(replaced)
+        }
+        let own = try issuedAnchorSequence()
+        let (past, overflow) = own.addingReportingOverflow(Self.unreadSequenceMargin)
+        if !overflow { try liftAnchorSequence(past: past) }
+        return .pastMargin(own: own)
+    }
+
+    /// Whether `value` can be a number this sequence issued. One read off a damaged page
+    /// can be anything, and one near `Int64.max` would leave no room for the next anchor.
+    static func canBeSequenceNumber(_ value: Int64) -> Bool {
+        value >= 0 && value < Int64.max / 2
     }
 
     /// The highest sequence number `anchors` has handed out. `AUTOINCREMENT` keeps it in
@@ -1254,11 +1304,10 @@ public final class IndexWriter {
 
     /// Makes the next anchor at least two past `issued`, so an `expireAnchors` that
     /// follows writes its fresh row beyond `issued + 1` and every anchor up to `issued` is
-    /// older than the oldest row less one. A value that cannot be a sequence number - read
-    /// off a damaged page - is ignored, since a sequence near `Int64.max` would leave no
-    /// room for the next anchor.
+    /// older than the oldest row less one. A value that cannot be a sequence number
+    /// (`canBeSequenceNumber`) is ignored.
     func liftAnchorSequence(past issued: Int64) throws {
-        guard issued >= 0, issued < Int64.max / 2 else { return }
+        guard Self.canBeSequenceNumber(issued) else { return }
         guard try issuedAnchorSequence() < issued + 1 else { return }
         try connection.transaction {
             let update = try connection.prepare(

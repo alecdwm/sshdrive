@@ -400,12 +400,15 @@ it**.
    written by an earlier version brings that version's schema back with it - and bump
    `meta.generation`. The backup's anchor sequence is older than the one it replaces, and the
    system may hold any anchor the replaced database handed out, so the highest sequence number
-   that database issued is read before the copy, where it still answers, and the next number is
-   set past it. The anchors are then expired, and the fresh row lands beyond every anchor the
-   system can hold: each is answered `.syncAnchorExpired`, however many anchors the walk and the
-   first sweep write before the system asks. A database too damaged to answer, and one that could
-   not be opened at all, leave only the rule that an anchor past the newest row expires, which
-   holds until the new sequence reaches the anchor the system holds.
+   that database issued is read before anything is copied over it or emptied, and the next
+   number is set past it. A database too damaged to answer, and one that could not be opened at
+   all, give no number, and the next is set 2^40 past the backup's own instead, which the agent
+   logs: backups are a day apart, an hour more while one fails, and 2^40 anchors at a hundred
+   thousand a second take four months. The anchors are then expired, and the fresh row lands
+   beyond every anchor the system can hold: each is answered `.syncAnchorExpired`, however many
+   anchors the walk and the first sweep write before the system asks. An emptied file with no
+   backup to copy in, or one that would not go in, starts the same way: past the replaced number,
+   or 2^40 past 0, with one fresh row.
 3. **Set `meta.reconciling`** and leave it set; the [reconcile walk](#reconcile-against-the-replica)
    clears it.
 4. If the extension was closed in step 1, ask it to reopen.
