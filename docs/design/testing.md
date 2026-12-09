@@ -788,6 +788,7 @@ is a stub of ours:
 | Q22 | A `set` that cannot save `config.json` leaves the location running as it was and settles what its collect connection stored |
 | Q23 | `set option` with an option the account does not depend on asks for nothing and brings a mounted location's runtime back at once |
 | Q24 | `set option` with an option that moves the account runs the collect connection first: a refusal changes nothing, a success settles the old account's password |
+| Q25 | A `ProxyJump` hop written `ssh://user@host:port` reaches the hop's command line, its prompt and its keychain item as the user, port and host it names |
 
 ## What stays a manual check
 

@@ -2363,6 +2363,69 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q25: `ssh://` hops
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q25** (`SQ-090`, `SQ-063`) - a hop written `ssh://user@host:port` reaches the hop's
+    /// command line as the user, port and host it names.
+    ///
+    /// `ssh -G` prints the last hop of a chain as `[user@]host[:port]` and every earlier hop
+    /// as it was written, so `ssh://alec@bastion-a:2301,ssh://bob@bastion-b:2302` comes back
+    /// with its first hop still a URI. Read as a plain hop, that one would log in as the
+    /// user `ssh://alec`. Each hop asks for its own password, which the askpass keys on the
+    /// `-l`, `-p` and host of the asking hop's own argv, so three items are stored only
+    /// when both hops were read right.
+    @Test func q25AnSSHURIHopIsReadAsSSHReadsIt() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile("destination-password")) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("hop-a-password", forHost: "bastion-a")
+        try bed.stub.setPassword("hop-b-password", forHost: "bastion-b")
+        let jump = "ssh://alec@bastion-a:2301,ssh://bob@bastion-b:2302"
+        let terminal = ScriptedTerminal([
+            .init(match: "alec@bastion-a's password: ", answer: "hop-a-password"),
+            .init(match: "bob@bastion-b's password: ", answer: "hop-b-password"),
+            .init(match: "alec@nas's password: ", answer: "destination-password"),
+        ])
+
+        _ = try await bed.add("alec@nas:2201", terminal, nickname: "uri-hops", jump: jump)
+
+        #expect(terminal.unscripted.isEmpty, "Q25: every prompt was one we expected")
+        #expect(
+            Set(terminal.prompts.map(\.prompt)) == [
+                OpenSSHPrompts.password(user: "alec", host: "bastion-a"),
+                OpenSSHPrompts.password(user: "bob", host: "bastion-b"),
+                OpenSSHPrompts.password(user: "alec", host: "nas"),
+            ],
+            "Q25: each hop asked as the user its URI names")
+        #expect(try await bed.locations.map(\.sshOptions) == [["-o", "ProxyJump=\(jump)"]])
+
+        // The hop's own command line ends `-l <user> -p <port> <host>`
+        // (`ProxyChainBuilder.hopArguments`).
+        let hops = bed.stub.hopInvocations.map { Array($0.suffix(5)) }
+        let expected = [
+            ["-l", "alec", "-p", "2301", "bastion-a"],
+            ["-l", "bob", "-p", "2302", "bastion-b"],
+        ]
+        #expect(!hops.isEmpty, "Q25: the chain ran")
+        #expect(Set(hops) == Set(expected), "Q25: each hop as its URI names it; got \(hops)")
+
+        let stored = [
+            SSHDestination(user: "alec", hostname: "bastion-a", port: 2301),
+            SSHDestination(user: "bob", hostname: "bastion-b", port: 2302),
+            SSHDestination(user: "alec", hostname: "nas", port: 2201),
+        ].map { SecretKey.password($0).account }
+        #expect(Set(try bed.store.accounts()) == Set(stored), "Q25: one item per hop")
+
+        let show = try await bed.harness.control("show", ["name": "uri-hops"])
+        #expect(
+            show["jumpChain"] as? [String] == ["alec@bastion-a:2301", "bob@bastion-b:2302"],
+            "Q25: show prints the chain the agent built")
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

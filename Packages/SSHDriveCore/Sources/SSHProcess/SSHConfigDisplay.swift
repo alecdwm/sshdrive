@@ -155,13 +155,7 @@ public struct SSHConfigDisplay: Sendable, Equatable {
     public var text: String {
         var out = lines.map { "  " + $0.text }
         if !jumpChain.isEmpty {
-            let hops = jumpChain.map { hop -> String in
-                var text = hop.host
-                if let user = hop.user { text = "\(user)@\(text)" }
-                if let port = hop.port { text += ":\(port)" }
-                return text
-            }
-            out.append("  jump chain " + hops.joined(separator: " -> ")
+            out.append("  jump chain " + jumpChain.map(\.spec).joined(separator: " -> ")
                 + " (rebuilt as SSH Drive's own ProxyCommand; never handed to ssh)")
         }
         if let handWrittenProxyCommand {

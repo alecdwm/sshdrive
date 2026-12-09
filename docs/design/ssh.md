@@ -357,6 +357,15 @@ it supplies its own hop, recursively for a multi-hop chain:
   check (SQ-039).
 - **User and port are separate flags.** `user@host:port` is our CLI's sugar, which `ssh` does not
   parse: `ssh -G alec@10.0.0.1:2222` resolves the host to the literal `10.0.0.1:2222`.
+- **Each hop is read as `ssh` reads it.** A hop is `[user@]host[:port]` or
+  `ssh://[user@]host[:port]`, and `ssh -G` prints the last hop of a chain in the first form and
+  every hop before it as it was written (SQ-090), so a URI reaches the chain builder from any
+  position but the last. In a URI the user runs to the first `@`, loses a `;` parameter and is
+  percent-decoded, the host is a hostname or an IPv4 address, and a path is refused; in the plain
+  form the user runs to the last `@`, the host to the first `:`, and an empty port is none. A hop
+  `ssh` accepts and the agent cannot read is refused with `Cannot parse the jump host "<hop>"`
+  rather than guessed at: a port given as a service name, or a user that decodes to bytes that are
+  not UTF-8.
 - **`<overrides>`** are the master's options with `ControlMaster=no` **and `ControlPath=none`** in
   place of the mux settings, plus the `ForwardAgent=no`, `PermitLocalCommand=no`,
   `ClearAllForwardings=yes` and `RequestTTY=no` that `ssh` itself would have added. `no` alone

@@ -9,13 +9,16 @@ import SSHProcess
 /// control-socket wait - so everything from the option ordering to the exit classification
 /// runs on a box with no server at all.
 ///
-/// What it reproduces, each from `docs/quirks/servers.md`:
+/// What it reproduces, each a row of `docs/quirks/servers.md`:
 ///
 /// - `SQ-038` OpenSSH's readconf **first-setting-wins** rule, so writing `ProxyJump=none`
 ///   *before* `ProxyCommand=…` really does discard the ProxyCommand and leave the master
 ///   resolving the inner hostname itself.
 /// - `SQ-039` a `ProxyCommand` is percent-expanded **once** before `/bin/sh -c` sees it,
 ///   which is why a nested hop's `%h`/`%p` must be doubled per level.
+/// - `SQ-090` `ssh -G` prints the last `ProxyJump` hop as `[user@]host[:port]` and every
+///   hop before it as it was written, so an `ssh://` hop reaches the agent's parser only
+///   from an earlier position.
 /// - `SQ-035` every stderr log line ends **CRLF**.
 /// - `SQ-036` `remote software version …` is printed only at `DEBUG1` and above.
 /// - `SQ-047`/`SQ-060` the askpass prompts, with their exact trailing spaces, and the
@@ -777,7 +780,16 @@ public final class FakeSSH: @unchecked Sendable {
           printf '%s\\n' "$identity_files" | tr '\\001' '\\n' | while IFS= read -r __f; do
             [ -n "$__f" ] && printf 'identityfile %s\\n' "$__f"
           done
-          printf 'proxyjump %s\\n' "${proxy_jump:-none}"
+          # SQ-090: the last hop of a chain is printed `[user@]host[:port]`, and every
+          # hop before it as it was written. Only the scheme and an empty path come off
+          # here; the percent-decoding and the `;` parameters are not modelled.
+          __jump=${proxy_jump:-none}
+          __last=${__jump##*,}
+          __head=${__jump%"$__last"}
+          case "$__last" in
+            ssh://*) __last=${__last#ssh://}; __last=${__last%/} ;;
+          esac
+          printf 'proxyjump %s%s\\n' "$__head" "$__last"
           [ -n "$host_key_alias" ] && printf 'hostkeyalias %s\\n' "$host_key_alias"
           [ -n "$identity_agent" ] && printf 'identityagent %s\\n' "$identity_agent"
           exit 0

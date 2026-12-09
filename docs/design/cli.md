@@ -72,7 +72,7 @@ because `sshdrive add nas alec@nas` is what people write.
 | `--user`, `--port` | Used when the destination does not give them |
 | `--identity PATH` | Key file to authenticate with; implies `IdentitiesOnly=yes` |
 | `-o SSHOPTION` (also `--ssh-option`) | Extra `KEYWORD=VALUE` ssh option; repeatable |
-| `--jump HOP[,HOP]...` | `ProxyJump` chain, `[user@]host[:port]` comma separated |
+| `--jump HOP[,HOP]...` | `ProxyJump` chain, `[user@]host[:port]` or `ssh://[user@]host[:port]`, comma separated |
 | `--permissions mode` or `none` | Whether server mode bits become Finder capabilities |
 | `--cache-ttl` | `15m`, `1h`, `12h`, `1d`, `1w`, `1mo` or `never` |
 | `--trust-first` | Accept an unknown host key without asking (`StrictHostKeyChecking=accept-new`) |
