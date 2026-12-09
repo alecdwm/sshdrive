@@ -1,10 +1,11 @@
 import AgentCore
-import AgentRuntime
+@testable import AgentRuntime
 import AgentRuntimeTestSupport
 import Foundation
 import Index
 import Logging
 import ServerModel
+import SFTP
 import Testing
 
 /// The change-detection half of the resilience suite: faults that reach the helper's
@@ -880,6 +881,43 @@ extension AgentScenarios {
                 Issue.record(error)
             }
             await harness.tearDown()
+        }
+
+        // MARK: R39 - a wake-up between the loop's look and its sleep
+
+        /// **R39** - the loop's wake-up. Something that wakes the loop - a hold the ladder
+        /// records when a helper dies, a cycle asked for - either lands before the loop
+        /// looks at its schedule, which then reads it, or ends the sleep that follows the
+        /// look. Nothing may land between the two: there it is in neither, and the loop
+        /// sleeps out an interval it no longer owes, a minute where a helper's hold is 4 s.
+        /// Each round asks a fresh, paused loop for a cycle a different number of scheduler
+        /// turns after starting it, which walks the request across the loop's first look
+        /// and sleep, and the cycle must run with the clock where it is.
+        @Test func r39AWakeUpBetweenTheLoopsLookAndItsSleepIsKept() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let runtime = try harness.makeRuntime(
+                location: location, transport: FakeTransport(root: "/srv/fake"))
+            try await runtime.start()
+
+            for round in 0 ..< 1200 {
+                let detector = ChangeDetector(
+                    locationID: location.id, runtime: runtime, location: location,
+                    capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                    environment: harness.environment)
+                // Paused, the loop's first look finds five seconds to sleep.
+                await detector.setPaused(true)
+                await detector.start()
+                for _ in 0 ..< round % 60 { await Task.yield() }
+                await detector.resumeWithACycleNow()
+                await harness.settle(timeoutSeconds: 5) {
+                    (await detector.status()["cycles"] as? Int ?? 0) > 0
+                }
+                let cycles = await detector.status()["cycles"] as? Int ?? 0
+                await detector.stop()
+                #expect(cycles > 0, "R39: round \(round): the loop slept through the request")
+                guard cycles > 0 else { break }
+            }
         }
 
         // MARK: R4 - one stream per connection
@@ -2030,5 +2068,14 @@ extension AgentScenarios {
         private static func lastRootsLine(_ host: FakeRemoteHost) -> String {
             host.helperRootsLines.last.map { String(decoding: $0, as: UTF8.self) } ?? ""
         }
+    }
+}
+
+extension ChangeDetector {
+    /// Unpauses the loop and asks it for a cycle at once, in one turn on the detector, as
+    /// a helper's death records its hold and wakes the loop in one.
+    fileprivate func resumeWithACycleNow() {
+        setPaused(false)
+        requestCycleNow()
     }
 }
