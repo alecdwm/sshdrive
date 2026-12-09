@@ -183,7 +183,8 @@ public actor LocationRuntime {
         self.indexURL = indexURL
         self.backupURL = backupURL
         self.statusIndex = StatusIndexReader(locationID: location.id, path: indexURL.path)
-        self.index = try IndexWriter(path: indexURL.path)
+        let clock = environment.clock
+        self.index = try IndexWriter(path: indexURL.path, clock: { clock.storedTime() })
         self.identity = .unknown
         self.macID = macID
         self.scheduler = TransferScheduler(locationID: location.id)
@@ -243,7 +244,9 @@ public actor LocationRuntime {
                 Task { await statusIndex.reopen() }
                 environment.readerPeers.reopenReaders()
             },
-            reopen: { try IndexWriter(path: indexPath) })
+            reopen: { [clock = environment.clock] in
+                try IndexWriter(path: indexPath, clock: { clock.storedTime() })
+            })
         if let restored = recovery.writer { index = restored }
         recoveryReport = recovery.report.asJSON
         // `recoverIfNeeded` never clears the flag; the walk is the only thing that does,

@@ -477,7 +477,7 @@ extension AgentScenarios {
             // The first re-check, at five minutes. Still missing, so still held - and the
             // next one is booked for 30 minutes after they first went, not after this one.
             clock.advance(MassDeletionGuard.firstRecheck)
-            application = await runtime.recheckHeldDeletions(now: clock.now())
+            application = await runtime.recheckHeldDeletions()
             #expect(application.deleted == 0, "H11: one re-check is not two")
             held = try await runtime.heldReport()
             #expect(held.count == 20)
@@ -490,14 +490,14 @@ extension AgentScenarios {
 
             // A re-check that is not due yet does nothing at all.
             clock.advance(60)
-            application = await runtime.recheckHeldDeletions(now: clock.now())
+            application = await runtime.recheckHeldDeletions()
             #expect(application.listedDirectories == 0, "H11: nothing is due, nothing is listed")
             #expect(try await runtime.heldReport().count == 20)
 
             // The second, at thirty minutes: still missing, so the deletions are applied.
             clock.advance(MassDeletionGuard.secondRecheck - MassDeletionGuard.firstRecheck - 60)
             #expect(clock.now() == first + MassDeletionGuard.secondRecheck)
-            application = await runtime.recheckHeldDeletions(now: clock.now())
+            application = await runtime.recheckHeldDeletions()
             #expect(application.deleted == 20, "H11: a directory that stays empty was emptied")
             #expect(try await runtime.heldReport().isEmpty)
             await #expect(throws: (any Error).self) {

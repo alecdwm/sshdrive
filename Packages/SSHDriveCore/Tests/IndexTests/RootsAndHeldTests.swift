@@ -68,7 +68,7 @@ final class RootsAndHeldTests: XCTestCase {
         try makeVersion2Database()
 
         let writer = try IndexWriter(path: indexPath)
-        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.schemaVersion), "3")
+        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.schemaVersion), "4")
 
         let roots = try writer.rootRows()
         XCTAssertEqual(roots.count, 1)
@@ -80,9 +80,86 @@ final class RootsAndHeldTests: XCTestCase {
 
         let held = try writer.heldRow(path: bytes("Documents/a.txt"))
         XCTAssertEqual(held?.dir, bytes("Documents"))
-        XCTAssertEqual(held?.firstMissing, 50.0)
+        XCTAssertEqual(held?.firstMissing, StoredTime(wall: 50))
         XCTAssertEqual(held?.checks, 0)
         XCTAssertEqual(held?.reason, "")
+    }
+
+    /// Writes the version 3 schema by hand, with an anchor and a held deletion in it and
+    /// `meta.schema_version` at 3.
+    private func makeVersion3Database() throws {
+        let connection = try SQLiteConnection(path: indexPath, mode: .readWrite)
+        try connection.execute("""
+            CREATE TABLE anchors (
+                seq INTEGER PRIMARY KEY AUTOINCREMENT,
+                changed_identifier TEXT NOT NULL,
+                change_kind TEXT NOT NULL,
+                at REAL NOT NULL
+            );
+            CREATE TABLE held (
+                path BLOB PRIMARY KEY,
+                dir BLOB NOT NULL,
+                first_missing REAL NOT NULL,
+                recheck_at REAL NOT NULL,
+                checks INTEGER NOT NULL DEFAULT 0,
+                reason TEXT NOT NULL DEFAULT ''
+            );
+            CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+            INSERT INTO meta (key, value) VALUES ('schema_version', '3');
+            INSERT INTO anchors (changed_identifier, change_kind, at) VALUES ('a', 'modified', 100);
+            INSERT INTO anchors (changed_identifier, change_kind, at) VALUES ('b', 'deleted', 200);
+            INSERT INTO held (path, dir, first_missing, recheck_at, checks, reason)
+                VALUES (X'446F63756D656E74732F612E747874', X'446F63756D656E7473', 50, 1850, 1, 'held');
+            """)
+    }
+
+    /// Version 4 adds the readings of the clock that counts sleep. The rows already there
+    /// keep their wall-clock times and carry no such reading, so they are measured on the
+    /// wall clock; everything the agent writes from then on carries one. The anchors
+    /// already there belong to no boot the writer knows, so the boot's anchors start
+    /// after them.
+    func testAVersion3DatabaseIsMigratedInPlaceAndKeepsItsRows() throws {
+        try makeVersion3Database()
+        let now = StoredTime(wall: 10_000, continuous: 700, boot: "boot-a")
+        let writer = try IndexWriter(path: indexPath, clock: { now })
+        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.schemaVersion), "4")
+
+        let held = try writer.heldRow(path: bytes("Documents/a.txt"))
+        XCTAssertEqual(held?.firstMissing, StoredTime(wall: 50))
+        XCTAssertEqual(held?.recheckAt, 1_850)
+        XCTAssertEqual(held?.checks, 1)
+        XCTAssertEqual(held?.reason, "held")
+
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["b", "a"])
+        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.anchorsBoot), "boot-a")
+        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.anchorsBootAfterSequence), "2")
+
+        // A deletion held from now on carries all three readings.
+        try writer.hold(
+            path: bytes("Photos/b.jpg"), dir: bytes("Photos"), firstMissing: now,
+            recheckDelay: 300, reason: "")
+        XCTAssertEqual(try writer.heldRow(path: bytes("Photos/b.jpg"))?.firstMissing, now)
+    }
+
+    /// A held row's times, placed on the wall clock as it reads now: inside one boot the
+    /// interval since the first absence is on the clock that counts sleep, whatever the
+    /// wall clock did meanwhile; across a reboot it is on the wall clock.
+    func testAHeldRowIsPlacedOnTheWallClockAsItReadsNow() {
+        let first = StoredTime(wall: 1_000_000, continuous: 50, boot: "a")
+        let row = IndexWriter.HeldRow(
+            path: bytes("Photos/a.jpg"), dir: bytes("Photos"), firstMissing: first,
+            recheckAt: 1_000_300)
+        XCTAssertEqual(row.recheckDelay, 300)
+
+        // Two minutes on, with the wall clock an hour back.
+        let stepped = StoredTime(wall: 1_000_000 - 3600 + 120, continuous: 170, boot: "a")
+        XCTAssertEqual(row.firstMissing(placedAt: stepped), stepped.wall - 120)
+        XCTAssertEqual(row.recheckTime(placedAt: stepped), stepped.wall + 180)
+
+        // After a reboot, ten minutes on by the wall clock.
+        let rebooted = StoredTime(wall: 1_000_600, continuous: 30, boot: "b")
+        XCTAssertEqual(row.firstMissing(placedAt: rebooted), 1_000_000)
+        XCTAssertEqual(row.recheckTime(placedAt: rebooted), 1_000_300)
     }
 
     /// Opening twice must be a no-op the second time: the migration is guarded by
@@ -92,7 +169,7 @@ final class RootsAndHeldTests: XCTestCase {
         try makeVersion2Database()
         _ = try IndexWriter(path: indexPath)
         let second = try IndexWriter(path: indexPath)
-        XCTAssertEqual(try second.meta(IndexSchema.MetaKey.schemaVersion), "3")
+        XCTAssertEqual(try second.meta(IndexSchema.MetaKey.schemaVersion), "4")
         XCTAssertEqual(try second.rootRows().count, 1)
     }
 
@@ -166,8 +243,8 @@ final class RootsAndHeldTests: XCTestCase {
         try writer.markRootListed(path: bytes("Documents"), at: 111)
         try writer.hold(
             path: bytes("Documents/a.txt"), dir: bytes("Documents"),
-            firstMissing: 50, recheckAt: 350, reason: "half of Documents went missing")
-        try writer.noteHoldChecked(path: bytes("Documents/a.txt"), nextRecheckAt: 1_850)
+            firstMissing: StoredTime(wall: 50), recheckDelay: 300, reason: "half of Documents went missing")
+        try writer.noteHoldChecked(path: bytes("Documents/a.txt"), recheckDelay: 1_800)
 
         try writer.rewritePaths(from: bytes("Documents"), to: bytes("Papers"))
 
@@ -176,7 +253,7 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertEqual(root?.lastListed, 111)
 
         let held = try writer.heldRow(path: bytes("Papers/a.txt"))
-        XCTAssertEqual(held?.firstMissing, 50)
+        XCTAssertEqual(held?.firstMissing, StoredTime(wall: 50))
         XCTAssertEqual(held?.checks, 1)
         XCTAssertEqual(held?.reason, "half of Documents went missing")
         XCTAssertNil(try writer.heldRow(path: bytes("Documents/a.txt")))
@@ -228,11 +305,11 @@ final class RootsAndHeldTests: XCTestCase {
         let writer = try IndexWriter(path: indexPath)
         try writer.hold(
             path: bytes("Photos/a.jpg"), dir: bytes("Photos"),
-            firstMissing: 100, recheckAt: 400, reason: "Photos emptied")
+            firstMissing: StoredTime(wall: 100), recheckDelay: 300, reason: "Photos emptied")
 
         let row = try writer.heldRow(path: bytes("Photos/a.jpg"))
         XCTAssertEqual(row?.dir, bytes("Photos"))
-        XCTAssertEqual(row?.firstMissing, 100)
+        XCTAssertEqual(row?.firstMissing, StoredTime(wall: 100))
         XCTAssertEqual(row?.recheckAt, 400)
         XCTAssertEqual(row?.checks, 0)
         XCTAssertEqual(row?.reason, "Photos emptied")
@@ -251,19 +328,22 @@ final class RootsAndHeldTests: XCTestCase {
         let writer = try IndexWriter(path: indexPath)
         try writer.hold(
             path: bytes("Photos/a.jpg"), dir: bytes("Photos"),
-            firstMissing: 100, recheckAt: 400, reason: "Photos emptied")
-        try writer.noteHoldChecked(path: bytes("Photos/a.jpg"), nextRecheckAt: 1_900)
+            firstMissing: StoredTime(wall: 100), recheckDelay: 300, reason: "Photos emptied")
+        try writer.noteHoldChecked(path: bytes("Photos/a.jpg"), recheckDelay: 1_800)
         XCTAssertEqual(try writer.heldRow(path: bytes("Photos/a.jpg"))?.checks, 1)
 
         try writer.hold(
             path: bytes("Photos/a.jpg"), dir: bytes("Photos"),
-            firstMissing: 999, recheckAt: 2_500, reason: "still missing")
+            firstMissing: StoredTime(wall: 999, continuous: 5_000, boot: "b"),
+            recheckDelay: 1_800, reason: "still missing")
 
         let row = try writer.heldRow(path: bytes("Photos/a.jpg"))
-        XCTAssertEqual(row?.firstMissing, 100)
+        XCTAssertEqual(row?.firstMissing, StoredTime(wall: 100))
         XCTAssertEqual(row?.checks, 1)
-        // What the second hold does refresh: when to look again, and what to tell the user.
-        XCTAssertEqual(row?.recheckAt, 2_500)
+        // What the second hold does refresh: when to look again, counted from the first
+        // absence it kept, and what to tell the user.
+        XCTAssertEqual(row?.recheckAt, 1_900)
+        XCTAssertEqual(row?.recheckDelay, 1_800)
         XCTAssertEqual(row?.reason, "still missing")
     }
 
@@ -271,11 +351,11 @@ final class RootsAndHeldTests: XCTestCase {
         let writer = try IndexWriter(path: indexPath)
         try writer.hold(
             path: bytes("Photos/a.jpg"), dir: bytes("Photos"),
-            firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.noteHoldChecked(path: bytes("Photos/a.jpg"), nextRecheckAt: 1_800)
+            firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.noteHoldChecked(path: bytes("Photos/a.jpg"), recheckDelay: 1_800)
         XCTAssertEqual(try writer.heldRow(path: bytes("Photos/a.jpg"))?.checks, 1)
         XCTAssertEqual(try writer.heldRow(path: bytes("Photos/a.jpg"))?.recheckAt, 1_800)
-        try writer.noteHoldChecked(path: bytes("Photos/a.jpg"), nextRecheckAt: 3_600)
+        try writer.noteHoldChecked(path: bytes("Photos/a.jpg"), recheckDelay: 3_600)
         XCTAssertEqual(try writer.heldRow(path: bytes("Photos/a.jpg"))?.checks, 2)
     }
 
@@ -283,9 +363,9 @@ final class RootsAndHeldTests: XCTestCase {
     /// that went missing from it.
     func testHeldRowsByDirectory() throws {
         let writer = try IndexWriter(path: indexPath)
-        try writer.hold(path: bytes("Photos/a.jpg"), dir: bytes("Photos"), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: bytes("Photos/b.jpg"), dir: bytes("Photos"), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: bytes("Docs/c.txt"), dir: bytes("Docs"), firstMissing: 0, recheckAt: 300, reason: "")
+        try writer.hold(path: bytes("Photos/a.jpg"), dir: bytes("Photos"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: bytes("Photos/b.jpg"), dir: bytes("Photos"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: bytes("Docs/c.txt"), dir: bytes("Docs"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
 
         XCTAssertEqual(try writer.heldRows(dir: bytes("Photos")).map(\.path),
                        [bytes("Photos/a.jpg"), bytes("Photos/b.jpg")])
@@ -299,11 +379,11 @@ final class RootsAndHeldTests: XCTestCase {
     func testReleasingASubtreeTakesNonUTF8NamesAndSparesAPrefixSibling() throws {
         let writer = try IndexWriter(path: indexPath)
         let invalid = bytes("photos/") + Data([0xFF, 0xFE, 0x80])
-        try writer.hold(path: bytes("photos"), dir: bytes(""), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: bytes("photos/a.jpg"), dir: bytes("photos"), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: invalid, dir: bytes("photos"), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: bytes("photos2/a.jpg"), dir: bytes("photos2"), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: bytes("photosaurus"), dir: bytes(""), firstMissing: 0, recheckAt: 300, reason: "")
+        try writer.hold(path: bytes("photos"), dir: bytes(""), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: bytes("photos/a.jpg"), dir: bytes("photos"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: invalid, dir: bytes("photos"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: bytes("photos2/a.jpg"), dir: bytes("photos2"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: bytes("photosaurus"), dir: bytes(""), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
 
         try writer.releaseHolds(under: bytes("photos"))
 
@@ -316,8 +396,8 @@ final class RootsAndHeldTests: XCTestCase {
     /// (docs/design/item-index.md).
     func testTheEmptyRootContainsEveryHeldPath() throws {
         let writer = try IndexWriter(path: indexPath)
-        try writer.hold(path: bytes("a"), dir: bytes(""), firstMissing: 0, recheckAt: 300, reason: "")
-        try writer.hold(path: bytes("b/c"), dir: bytes("b"), firstMissing: 0, recheckAt: 300, reason: "")
+        try writer.hold(path: bytes("a"), dir: bytes(""), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
+        try writer.hold(path: bytes("b/c"), dir: bytes("b"), firstMissing: StoredTime(wall: 0), recheckDelay: 300, reason: "")
         try writer.releaseHolds(under: Data())
         XCTAssertEqual(try writer.heldCount(), 0)
     }

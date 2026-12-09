@@ -56,28 +56,33 @@ final class IndexTests: XCTestCase {
         XCTAssertEqual(root.identifier, IndexWriter.rootIdentifier)
         XCTAssertTrue(root.path.isEmpty)
         XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.schemaVersion), String(IndexSchema.version))
-        // Version 3 carries the roots rotation column and the sweep's server clock
-        // (docs/design/change-detection.md, docs/design/root-set.md). A reader that finds
-        // a version it does not understand falls back to the agent, so the number has to
+        // Version 4 carries the clock that counts sleep beside the wall clock for the held
+        // deletions and the anchors (docs/design/item-index.md). A reader that finds a
+        // version it does not understand falls back to the agent, so the number has to
         // move with the columns.
-        XCTAssertEqual(IndexSchema.version, 3)
+        XCTAssertEqual(IndexSchema.version, 4)
         // The root row is permanent, so a second call must not duplicate it.
         _ = try writer.ensureRoot()
         XCTAssertEqual(try writer.allItems().count, 1)
     }
 
-    /// The version 3 columns are on a freshly created database too, not only on a migrated
-    /// one: `CREATE TABLE IF NOT EXISTS` and the migration have to agree on the shape.
-    func testAFreshDatabaseHasTheVersion3Columns() throws {
+    /// The version 3 and 4 columns are on a freshly created database too, not only on a
+    /// migrated one: `CREATE TABLE IF NOT EXISTS` and the migration have to agree on the
+    /// shape.
+    func testAFreshDatabaseHasTheVersion3And4Columns() throws {
         let writer = try IndexWriter(path: indexPath)
         try writer.addRoot(path: Data("Photos".utf8), reason: "materialized")
         XCTAssertEqual(try writer.rootRows().first?.lastListed, 0)
 
+        let first = StoredTime(wall: 1, continuous: 2, boot: "a")
         try writer.hold(
             path: Data("Photos/a.jpg".utf8), dir: Data("Photos".utf8),
-            firstMissing: 1, recheckAt: 301, reason: "Photos emptied")
-        XCTAssertEqual(try writer.heldRow(path: Data("Photos/a.jpg".utf8))?.checks, 0)
-        XCTAssertEqual(try writer.heldRow(path: Data("Photos/a.jpg".utf8))?.reason, "Photos emptied")
+            firstMissing: first, recheckDelay: 300, reason: "Photos emptied")
+        let held = try writer.heldRow(path: Data("Photos/a.jpg".utf8))
+        XCTAssertEqual(held?.checks, 0)
+        XCTAssertEqual(held?.reason, "Photos emptied")
+        XCTAssertEqual(held?.firstMissing, first)
+        XCTAssertEqual(held?.recheckAt, 301)
 
         // The sweep's own stamps live in meta, so a restarted agent can answer for them.
         try writer.setMeta(IndexSchema.MetaKey.sweepServerTime, "1700000000")
@@ -141,6 +146,56 @@ final class IndexTests: XCTestCase {
         XCTAssertThrowsError(try reader.changes(since: start)) { error in
             XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
         }
+    }
+
+    /// An anchor written in this boot is aged on the clock that counts sleep, so a step of
+    /// the wall clock prunes nothing early and keeps nothing late
+    /// (docs/design/item-index.md).
+    func testAnAnchorOfThisBootIsAgedOnTheClockThatCountsSleep() throws {
+        let clock = DrivenStoredClock(StoredTime(wall: 1_000_000_000, continuous: 1000, boot: "a"))
+        let writer = try IndexWriter(path: indexPath, clock: { clock.now })
+        try writer.appendAnchor(identifier: "old", kind: .modified)
+
+        // Forty days forward on the wall clock alone: not forty days old.
+        clock.now.wall += 40 * 86400
+        try writer.pruneAnchors()
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["old"])
+
+        // Thirty-one days on the clock that counts sleep: thirty-one days old, wall clock
+        // or not.
+        clock.now.continuous! += 31 * 86400
+        clock.now.wall -= 40 * 86400
+        try writer.appendAnchor(identifier: "new", kind: .modified)
+        try writer.pruneAnchors()
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["new"])
+    }
+
+    /// The clock that counts sleep starts again at boot, so the anchors of an earlier boot
+    /// are aged on the wall clock, however their readings of it compare with this boot's.
+    func testAfterARebootTheAnchorsBeforeItAreAgedOnTheWallClock() throws {
+        let start = StoredTime(wall: 1_000_000_000, continuous: 5_000_000, boot: "a")
+        do {
+            let writer = try IndexWriter(path: indexPath, clock: { start })
+            try writer.appendAnchor(identifier: "before", kind: .modified)
+        }
+        let clock = DrivenStoredClock(
+            StoredTime(wall: start.wall + 31 * 86400, continuous: 30, boot: "b"))
+        let writer = try IndexWriter(path: indexPath, clock: { clock.now })
+        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.anchorsBoot), "b")
+        try writer.appendAnchor(identifier: "after", kind: .modified)
+        try writer.pruneAnchors()
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["after"])
+    }
+
+    /// A writer with no agent clock stamps the wall clock alone and ages on it.
+    func testAWriterWithNoAgentClockAgesAnchorsOnTheWallClock() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.appendAnchor(identifier: "now", kind: .modified)
+        try writer.pruneAnchors(maximumAge: 3600)
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["now"])
+        try writer.pruneAnchors(maximumAge: -1)
+        XCTAssertTrue(try writer.anchors().isEmpty)
+        XCTAssertNil(try writer.meta(IndexSchema.MetaKey.anchorsBoot))
     }
 
     func testMovingADirectoryRewritesEveryDescendantPath() throws {
@@ -236,4 +291,10 @@ final class NestedTransactionTests: XCTestCase {
         try index.batch { try index.appendAnchor(identifier: "c", kind: .modified) }
         XCTAssertEqual(try index.anchors(limit: 10).count, 1)
     }
+}
+
+/// A `StoredTime` a test moves by hand, for an `IndexWriter`'s clock.
+private final class DrivenStoredClock: @unchecked Sendable {
+    var now: StoredTime
+    init(_ now: StoredTime) { self.now = now }
 }

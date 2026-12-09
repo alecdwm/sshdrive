@@ -73,19 +73,20 @@ extension LocationRuntime {
 
         guard !missing.isEmpty else { return }
 
+        // The `held` row's `first_missing` is what the 5- and 30-minute re-checks are
+        // measured from, and it outlives the agent, so it is a `StoredTime`: the
+        // interval since is on the clock that counts sleep within a boot and on the wall
+        // clock across a reboot. The guard is given every time placed on the wall clock
+        // as it reads now, which keeps those intervals and moves none of its arithmetic
+        // (`H11`, `R36`).
+        let now = environment.clock.storedTime()
         var alreadyHeld: [Data: Double] = [:]
         var checksDone: [Data: Int64] = [:]
         for row in try index.heldRows(dir: directory.bytes) {
-            alreadyHeld[row.path] = row.firstMissing
+            alreadyHeld[row.path] = row.firstMissing(placedAt: now)
             checksDone[row.path] = row.checks
         }
 
-        // `environment.clock`, not `Date()`: the `held` row's `first_missing` is what the
-        // 5- and 30-minute re-checks are measured from, so a scenario that asserts the
-        // schedule has to be able to move both together (`H11`).
-        // `SystemAgentClock.now()` is `Date().timeIntervalSince1970`, so the shipping
-        // agent reads the same wall clock.
-        let now = environment.clock.now()
         let decision = MassDeletionGuard.evaluate(
             MassDeletionGuard.Input(
                 directory: directory.bytes,
@@ -94,7 +95,7 @@ extension LocationRuntime {
                 missing: missing.map(\.path),
                 pending: pendingPaths,
                 alreadyHeld: alreadyHeld,
-                now: now))
+                now: now.wall))
 
         let identifiers = Dictionary(missing.map { ($0.path, $0.identifier) }) { first, _ in first }
 
@@ -116,15 +117,15 @@ extension LocationRuntime {
         }
 
         for path in decision.hold {
-            let first = alreadyHeld[path] ?? now
             let done = Int(checksDone[path] ?? 0)
-            // Both re-checks done and the items still missing: `recheckTime` answers nil,
+            // Both re-checks done and the items still missing: `recheckDelay` answers nil,
             // and the row is left due so the next cycle applies it rather than holding it
-            // for another half hour.
-            let next = MassDeletionGuard.recheckTime(firstMissing: first, checksDone: done)
-                ?? (first + MassDeletionGuard.secondRecheck)
+            // for another half hour. A row already held keeps its own `first_missing`;
+            // `now` is the first absence of a new one.
+            let delay = MassDeletionGuard.recheckDelay(checksDone: done)
+                ?? MassDeletionGuard.secondRecheck
             try index.hold(
-                path: path, dir: directory.bytes, firstMissing: first, recheckAt: next,
+                path: path, dir: directory.bytes, firstMissing: now, recheckDelay: delay,
                 reason: decision.reason ?? "held by the mass-deletion guard")
             result.held.append(path)
         }
@@ -137,25 +138,26 @@ extension LocationRuntime {
     }
 
     /// The re-check schedule: 5 minutes, then 30, then the deletions are
-    /// applied. One re-`readdir` per directory that holds anything.
-    public func recheckHeldDeletions(now: Double? = nil) async -> ChangeApplication {
-        let now = now ?? environment.clock.now()
+    /// applied. One re-`readdir` per directory that holds anything. Each is due when the
+    /// time since the first absence, on the clock `StoredTime` picks, has reached its
+    /// delay, so a step of the wall clock neither brings one forward nor holds it back.
+    public func recheckHeldDeletions() async -> ChangeApplication {
+        let now = environment.clock.storedTime()
         var application = ChangeApplication()
         let rows: [IndexWriter.HeldRow]
         do { rows = try index.heldRows() } catch {
             application.errors.append("\(error)")
             return application
         }
-        let due = rows.filter { $0.recheckAt <= now }
+        let due = rows.filter { $0.recheckTime(placedAt: now) <= now.wall }
         guard !due.isEmpty else { return application }
         var directories = Set(due.map(\.dir))
         // A re-check bumps the counter first, so a directory the server refuses to list
         // cannot hold its items for ever.
         for row in due {
-            let next = MassDeletionGuard.recheckTime(
-                firstMissing: row.firstMissing, checksDone: Int(row.checks) + 1)
-                ?? (row.firstMissing + MassDeletionGuard.secondRecheck)
-            try? index.noteHoldChecked(path: row.path, nextRecheckAt: next)
+            let delay = MassDeletionGuard.recheckDelay(checksDone: Int(row.checks) + 1)
+                ?? MassDeletionGuard.secondRecheck
+            try? index.noteHoldChecked(path: row.path, recheckDelay: delay)
         }
         if directories.isEmpty { directories.insert(Data()) }
         var read: Set<Data> = []
@@ -208,8 +210,10 @@ extension LocationRuntime {
     /// (`StatusIndexReader.heldEntry`).
     public func heldReport() throws -> [[String: Any]] {
         let awaiting = MassDeletionGuard.withAncestors(pendingPaths)
+        let now = environment.clock.storedTime()
         return try index.heldRows().map { row in
-            StatusIndexReader.heldEntry(row: row, awaitingUpload: awaiting.contains(row.path))
+            StatusIndexReader.heldEntry(
+                row: row, awaitingUpload: awaiting.contains(row.path), now: now)
         }
     }
 

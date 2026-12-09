@@ -1110,7 +1110,7 @@ public enum LocationCommands {
         // Everything the index can answer, from the read-only reader.
         let index = await runtime.statusIndex.report(
             hiddenReasons: facts.hiddenReasons, materialized: materialized,
-            pending: facts.pendingPaths, now: manager.environment.clock.now())
+            pending: facts.pendingPaths, now: manager.environment.clock.storedTime())
         row.fields["notShown"] = index.notShown
         row.fields["heldDeletions"] = index.held
         row.fields["heldLines"] = index.heldLines

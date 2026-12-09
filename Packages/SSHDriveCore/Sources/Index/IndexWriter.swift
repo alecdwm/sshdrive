@@ -19,11 +19,21 @@ public final class IndexWriter {
     /// The paths whose pin marker a `delete` has taken with its row, collected until
     /// `takeDeletedMarkers` hands them over.
     private var deletedMarkers: [Data] = []
+    /// What an anchor is stamped with and `pruneAnchors` measures against: the agent's
+    /// three readings (`AgentClock.storedTime()`), or the wall clock alone for a writer
+    /// that has no agent clock to read.
+    private let clock: () -> StoredTime
 
-    public init(path: String) throws {
+    public init(path: String, clock: @escaping () -> StoredTime = IndexWriter.wallClock) throws {
         self.path = path
+        self.clock = clock
         self.connection = try SQLiteConnection(path: path, mode: .readWrite)
         try applySchema()
+    }
+
+    /// The wall clock alone. Anchors stamped with it are aged on the wall clock.
+    public static func wallClock() -> StoredTime {
+        StoredTime(wall: Date().timeIntervalSince1970)
     }
 
     // MARK: migration
@@ -37,6 +47,21 @@ public final class IndexWriter {
         try setMetaIfAbsent(IndexSchema.MetaKey.generation, "0")
         try setMetaIfAbsent(IndexSchema.MetaKey.reconciling, "0")
         try migrate()
+        try noteAnchorsBoot()
+    }
+
+    /// Records where this boot's anchors start, the first time a writer opens the index
+    /// in a boot (`IndexSchema.MetaKey.anchorsBoot`). A later open in the same boot, by
+    /// this run of the agent or another, changes nothing. A restore brings back the
+    /// backup's pair, and this runs again after it: a backup taken in another boot then
+    /// has all of its anchors aged on the wall clock.
+    private func noteAnchorsBoot() throws {
+        guard let boot = clock().boot else { return }
+        guard try meta(IndexSchema.MetaKey.anchorsBoot) != boot else { return }
+        try connection.transaction {
+            try setMeta(IndexSchema.MetaKey.anchorsBootAfterSequence, String(try currentSequence()))
+            try setMeta(IndexSchema.MetaKey.anchorsBoot, boot)
+        }
     }
 
     /// Brings an existing database up to `IndexSchema.version` without losing it.
@@ -62,6 +87,12 @@ public final class IndexWriter {
             // and `status` prints why a deletion is being held.
             try addColumnIfAbsent(table: "held", column: "checks", definition: "INTEGER NOT NULL DEFAULT 0")
             try addColumnIfAbsent(table: "held", column: "reason", definition: "TEXT NOT NULL DEFAULT ''")
+            // Version 4: the clock that counts sleep beside the wall clock, for the guard's
+            // re-checks and the anchors' age (docs/design/item-index.md). Null on a row
+            // written before, which is then measured on the wall clock.
+            try addColumnIfAbsent(table: "held", column: "first_missing_continuous", definition: "REAL")
+            try addColumnIfAbsent(table: "held", column: "first_missing_boot", definition: "TEXT")
+            try addColumnIfAbsent(table: "anchors", column: "at_continuous", definition: "REAL")
 
             let stored = Int(try meta(IndexSchema.MetaKey.schemaVersion) ?? "") ?? 0
             if stored < IndexSchema.version {
@@ -73,7 +104,7 @@ public final class IndexWriter {
     private func addColumnIfAbsent(table: String, column: String, definition: String) throws {
         if try columnExists(table: table, column: column) { return }
         // The default has to be a constant for SQLite to add a NOT NULL column in place,
-        // which is why both new columns carry one.
+        // which is why every NOT NULL column added here carries one.
         try connection.execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition)")
     }
 
@@ -191,6 +222,8 @@ public final class IndexWriter {
     public struct ListingWriter {
         fileprivate let rowStatement: SQLiteStatement
         fileprivate let anchorStatement: SQLiteStatement
+        /// One reading for the whole pass, which is one transaction.
+        fileprivate let now: StoredTime
         fileprivate final class Counter { var rows = 0; var anchors = 0 }
         fileprivate let counter = Counter()
 
@@ -208,7 +241,8 @@ public final class IndexWriter {
             counter.anchors += 1
             anchorStatement.bind(1, identifier)
             anchorStatement.bind(2, kind.rawValue)
-            anchorStatement.bind(3, Date().timeIntervalSince1970)
+            anchorStatement.bind(3, now.wall)
+            anchorStatement.bind(4, now.continuous)
             try anchorStatement.run()
         }
     }
@@ -218,8 +252,8 @@ public final class IndexWriter {
     public func writingListing<T>(_ body: (ListingWriter) throws -> T) throws -> T {
         let writer = ListingWriter(
             rowStatement: try connection.prepare(Self.upsertStatement),
-            anchorStatement: try connection.prepare(
-                "INSERT INTO anchors (changed_identifier, change_kind, at) VALUES (?1, ?2, ?3)"))
+            anchorStatement: try connection.prepare(Self.anchorInsert),
+            now: clock())
         defer {
             writer.rowStatement.reset()
             writer.anchorStatement.reset()
@@ -552,14 +586,18 @@ public final class IndexWriter {
 
     @discardableResult
     private func appendAnchorLocked(identifier: String, kind: IndexAnchorEntry.Kind) throws -> Int64 {
-        let statement = try connection.prepare(
-            "INSERT INTO anchors (changed_identifier, change_kind, at) VALUES (?1, ?2, ?3)")
+        let now = clock()
+        let statement = try connection.prepare(Self.anchorInsert)
         statement.bind(1, identifier)
         statement.bind(2, kind.rawValue)
-        statement.bind(3, Date().timeIntervalSince1970)
+        statement.bind(3, now.wall)
+        statement.bind(4, now.continuous)
         try statement.run()
         return connection.lastInsertRowID
     }
+
+    private static let anchorInsert =
+        "INSERT INTO anchors (changed_identifier, change_kind, at, at_continuous) VALUES (?1, ?2, ?3, ?4)"
 
     /// The same working-set change stream the extension's reader serves, answered from the
     /// writer's connection. This is the XPC fallback: an extension whose own reader is not
@@ -580,11 +618,39 @@ public final class IndexWriter {
     /// Pruned to the newest 30 days and to the newest 1,000,000 rows, both limits applying.
     /// The row cap is deliberately generous: a pin change writes an anchor per known
     /// descendant.
+    ///
+    /// An anchor written in this boot is aged on the clock that counts sleep, which no
+    /// step of the wall clock moves; one written in an earlier boot, or with no reading of
+    /// that clock, on the wall clock (docs/design/item-index.md).
     public func pruneAnchors(maximumRows: Int64 = 1_000_000, maximumAge: TimeInterval = 30 * 86400) throws {
+        let now = clock()
         try connection.transaction {
-            let byAge = try connection.prepare("DELETE FROM anchors WHERE at < ?1")
-            byAge.bind(1, Date().timeIntervalSince1970 - maximumAge)
-            try byAge.run()
+            var after: Int64?
+            if let boot = now.boot, now.continuous != nil,
+                try meta(IndexSchema.MetaKey.anchorsBoot) == boot
+            {
+                after = try meta(IndexSchema.MetaKey.anchorsBootAfterSequence).flatMap { Int64($0) }
+            }
+            if let after, let continuous = now.continuous {
+                let thisBoot = try connection.prepare("""
+                    DELETE FROM anchors
+                    WHERE seq > ?1 AND at_continuous IS NOT NULL AND at_continuous < ?2
+                    """)
+                thisBoot.bind(1, after)
+                thisBoot.bind(2, continuous - maximumAge)
+                try thisBoot.run()
+                let earlier = try connection.prepare("""
+                    DELETE FROM anchors
+                    WHERE (seq <= ?1 OR at_continuous IS NULL) AND at < ?2
+                    """)
+                earlier.bind(1, after)
+                earlier.bind(2, now.wall - maximumAge)
+                try earlier.run()
+            } else {
+                let byAge = try connection.prepare("DELETE FROM anchors WHERE at < ?1")
+                byAge.bind(1, now.wall - maximumAge)
+                try byAge.run()
+            }
 
             let byCount = try connection.prepare("""
                 DELETE FROM anchors WHERE seq <= (
@@ -758,7 +824,11 @@ public final class IndexWriter {
         /// The directory whose listing the item went missing from. The re-check re-lists
         /// this, once, for every item held under it.
         public var dir: Data
-        public var firstMissing: Double
+        /// When the item was first seen missing, which both re-checks count from.
+        public var firstMissing: StoredTime
+        /// The next re-check as booked: `firstMissing.wall` plus the delay to it, so
+        /// `recheckDelay` is the delay whatever the wall clock has done since. What is
+        /// due, and what `status` prints, is `recheckTime(placedAt:)`.
         public var recheckAt: Double
         /// How many re-checks have run. The deletions are applied after the second, at 5
         /// and then 30 minutes (docs/design/change-detection.md).
@@ -767,7 +837,7 @@ public final class IndexWriter {
         public var reason: String
 
         public init(
-            path: Data, dir: Data, firstMissing: Double, recheckAt: Double,
+            path: Data, dir: Data, firstMissing: StoredTime, recheckAt: Double,
             checks: Int64 = 0, reason: String = ""
         ) {
             self.path = path
@@ -777,25 +847,47 @@ public final class IndexWriter {
             self.checks = checks
             self.reason = reason
         }
+
+        /// Seconds from the first absence to the next re-check.
+        public var recheckDelay: Double { recheckAt - firstMissing.wall }
+
+        /// `firstMissing` as a time of day on the wall clock as `now` reads it.
+        public func firstMissing(placedAt now: StoredTime) -> Double {
+            now.wallClockTime(of: firstMissing)
+        }
+
+        /// The next re-check as a time of day on the wall clock as `now` reads it: due
+        /// once `now.wall` has reached it.
+        public func recheckTime(placedAt now: StoredTime) -> Double {
+            firstMissing(placedAt: now) + recheckDelay
+        }
     }
 
-    /// Holds one inferred deletion. An existing row keeps its `firstMissing` and its
-    /// `checks`: the guard applies the deletions after the second re-check counted from
-    /// when the item was *first* seen missing, so a re-list that finds it missing again
-    /// must not restart that clock - it would hold the deletion for ever, one 5-minute
-    /// re-check at a time.
-    public func hold(path: Data, dir: Data, firstMissing: Double, recheckAt: Double, reason: String) throws {
+    /// Holds one inferred deletion, with its next re-check `recheckDelay` seconds after it
+    /// was first seen missing. An existing row keeps its `firstMissing` and its `checks`:
+    /// the guard applies the deletions after the second re-check counted from when the
+    /// item was *first* seen missing, so a re-list that finds it missing again must not
+    /// restart that clock - it would hold the deletion for ever, one 5-minute re-check at
+    /// a time.
+    public func hold(
+        path: Data, dir: Data, firstMissing: StoredTime, recheckDelay: Double, reason: String
+    ) throws {
         let statement = try connection.prepare("""
-            INSERT INTO held (path, dir, first_missing, recheck_at, checks, reason)
-            VALUES (?1, ?2, ?3, ?4, 0, ?5)
+            INSERT INTO held (
+                path, dir, first_missing, first_missing_continuous, first_missing_boot,
+                recheck_at, checks, reason)
+            VALUES (?1, ?2, ?3, ?4, ?5, ?3 + ?6, 0, ?7)
             ON CONFLICT(path) DO UPDATE SET
-                dir = excluded.dir, recheck_at = excluded.recheck_at, reason = excluded.reason
+                dir = excluded.dir, recheck_at = held.first_missing + ?6,
+                reason = excluded.reason
             """)
         statement.bind(1, path)
         statement.bind(2, dir)
-        statement.bind(3, firstMissing)
-        statement.bind(4, recheckAt)
-        statement.bind(5, reason)
+        statement.bind(3, firstMissing.wall)
+        statement.bind(4, firstMissing.continuous)
+        statement.bind(5, firstMissing.boot)
+        statement.bind(6, recheckDelay)
+        statement.bind(7, reason)
         try statement.run()
     }
 
@@ -836,7 +928,10 @@ public final class IndexWriter {
         HeldRow(
             path: statement.data(0) ?? Data(),
             dir: statement.data(1) ?? Data(),
-            firstMissing: statement.double(2),
+            firstMissing: StoredTime(
+                wall: statement.double(2),
+                continuous: statement.doubleOrNil(6),
+                boot: statement.string(7)),
             recheckAt: statement.double(3),
             checks: statement.int(4),
             reason: statement.string(5) ?? "")
@@ -882,14 +977,14 @@ public final class IndexWriter {
         return candidate.starts(with: root + Data([0x2F]))
     }
 
-    /// One re-check has run and the item is still missing: count it and schedule the next
-    /// (docs/design/change-detection.md). After the second the caller applies the
-    /// deletions.
-    public func noteHoldChecked(path: Data, nextRecheckAt: Double) throws {
+    /// One re-check has run and the item is still missing: count it and book the next,
+    /// `recheckDelay` seconds after the first absence (docs/design/change-detection.md).
+    /// After the second the caller applies the deletions.
+    public func noteHoldChecked(path: Data, recheckDelay: Double) throws {
         let statement = try connection.prepare(
-            "UPDATE held SET checks = checks + 1, recheck_at = ?2 WHERE path = ?1")
+            "UPDATE held SET checks = checks + 1, recheck_at = first_missing + ?2 WHERE path = ?1")
         statement.bind(1, path)
-        statement.bind(2, nextRecheckAt)
+        statement.bind(2, recheckDelay)
         try statement.run()
     }
 
@@ -900,7 +995,8 @@ public final class IndexWriter {
         return Int(statement.int(0))
     }
 
-    static let heldColumns = "path, dir, first_missing, recheck_at, checks, reason"
+    static let heldColumns =
+        "path, dir, first_missing, recheck_at, checks, reason, first_missing_continuous, first_missing_boot"
 
     // MARK: backup
 

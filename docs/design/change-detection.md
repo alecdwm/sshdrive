@@ -663,20 +663,26 @@ A diff's deletions are held when they would remove:
 - everything in the root, when the root held anything at all.
 
 Held items are recorded in `held` with the time first seen missing and stay visible in Finder.
-The directory is re-listed after **5 minutes** and again after **30**:
+The directory is re-listed **5 minutes** and again **30 minutes** after that first absence:
 
 - still missing after the second re-check: the deletions are applied;
 - back: the hold is cleared and nothing was ever reported.
+
+Both intervals are measured on the clock that counts sleep while the Mac has not rebooted since
+the first absence, by this run of the agent or an earlier one, and on the wall clock across a
+reboot ([item index](item-index.md#stored-times)). A step of the wall clock therefore applies no
+deletion early and holds none late (`R36`).
 
 A directory rename rewrites `held.dir` as well as `held.path` ([item index](item-index.md)), or
 the re-checks re-list a name that no longer exists and the holds never resolve.
 
 `sshdrive status` shows "14 deletion(s) held in Photos, re-check at 14:32";
 `sshdrive accept-deletions <name> [path]` applies them now. The time is the earliest re-check
-booked for that directory's rows. A booked re-check runs in the first cycle at or after its time,
-so once the time has passed the line says `re-check at the next cycle`: no cycle has run since,
-or the re-list could not read the directory. Deletions held for a pending upload (below) are a
-line of their own, `waiting for an upload to finish`, with no time.
+booked for that directory's rows, placed on the wall clock as it reads now. A booked re-check
+runs in the first cycle at or after its time, so once the time has passed the line says
+`re-check at the next cycle`: no cycle has run since, or the re-list could not read the
+directory. Deletions held for a pending upload (below) are a line of their own, `waiting for an
+upload to finish`, with no time.
 
 ### Opening a held item
 
