@@ -479,6 +479,22 @@ public final class FakeRemoteHost: @unchecked Sendable {
         for process in helperProcesses { process.freeze() }
     }
 
+    /// A line a running helper writes of its own accord, with no path in it.
+    public enum HelperReport: Sendable {
+        /// `{"op":"error","message":…}`: something the helper could not do, such as act on
+        /// a control line that was not JSON.
+        case error(String)
+        /// `{"op":"overflow","reason":…}`: the kernel's event queue overflowed, or a watch
+        /// could not be established, and events were lost.
+        case overflow(String)
+    }
+
+    /// Every helper that has said `ready` writes `report` now. Its connection, its watches
+    /// and its heartbeat are untouched.
+    public func helpersReport(_ report: HelperReport) {
+        for process in helperProcesses where process.isReady { process.report(report) }
+    }
+
     private var _stalledScripts: [OneShotProcess] = []
 
     func noteStalled(_ process: OneShotProcess) {

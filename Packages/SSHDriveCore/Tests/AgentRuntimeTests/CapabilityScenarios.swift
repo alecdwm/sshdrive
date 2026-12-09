@@ -919,6 +919,63 @@ extension AgentScenarios {
             #expect(stored["channels"] == nil, "N15: the last thing done to the budget was forget")
         }
 
+        /// **N17** - `status` reports a batch of helper events that changed nothing when it
+        /// met an error. The helper writes an `error` line, and then an `overflow`: neither
+        /// names a path, so each batch applies nothing, and left off `status` it would read
+        /// as a server with nothing new on it. Each is the last cycle there, with its error,
+        /// which the CLI prints under the last cycle line (docs/design/cli.md). The overflow
+        /// also asks for a full sweep, which the next cycle runs and names.
+        @Test func n17StatusReportsAHelperBatchThatMetAnError() async {
+            await ResilienceScenarios.scenario { harness in
+                /// The last cycle as `status` reports it.
+                @Sendable func lastCycle() async throws -> [String: Any] {
+                    let report = try await harness.base.control("status", ["name": "nas"])
+                    let row = (report["locations"] as? [[String: Any]])?.first
+                    return (row?["watch"] as? [String: Any])?["lastCycle"] as? [String: Any]
+                        ?? [:]
+                }
+                @Sendable func lastErrors() async -> [String]? {
+                    (try? await lastCycle())?["errors"] as? [String]
+                }
+                // The scenario runs the cycles, so the last one `status` reports is a
+                // batch's until the scenario runs one; a cycle already under way when it
+                // takes over finishes first.
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                try await harness.run(for: 10)
+                #expect(await harness.helperIsRunning(), "N17: the helper is running")
+
+                let complaint = "a control line was not JSON and was ignored"
+                harness.host.helpersReport(.error(complaint))
+                let reported = try await harness.run(
+                    until: { await lastErrors() == [complaint] }, within: 30)
+                #expect(reported, "N17: the helper's error reached status")
+                var last = try await lastCycle()
+                #expect(last["reason"] as? String == "helper events", "N17: \(last)")
+                #expect(last["tier"] as? String == "helper", "N17: \(last)")
+                #expect(last["errorCount"] as? Int == 1, "N17: \(last)")
+                #expect(
+                    last["changed"] as? Int == 0 && last["directoriesListed"] as? Int == 0,
+                    "N17: the batch applied nothing: \(last)")
+
+                let overflow = "the kernel event queue overflowed"
+                harness.host.helpersReport(.overflow(overflow))
+                let overflowed = try await harness.run(
+                    until: { await lastErrors() == ["helper overflow: \(overflow)"] }, within: 30)
+                #expect(overflowed, "N17: the overflow reached status")
+
+                // The full sweep the overflow asked for, with nothing to report.
+                try await harness.perform("the next cycle") { _ = await detector.runCycle() }
+                last = try await lastCycle()
+                #expect(last["full"] as? Bool == true, "N17: \(last)")
+                let reason = last["reason"] as? String ?? ""
+                #expect(reason.contains("the helper reported an overflow"), "N17: \(last)")
+                #expect(last["errors"] == nil, "N17: \(last)")
+                await detector.setPaused(false)
+            }
+        }
+
         /// A counter a `@Sendable` hook can bump from wherever it runs.
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()

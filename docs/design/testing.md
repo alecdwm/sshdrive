@@ -408,16 +408,16 @@ prints and the real `SSHExitClassifier` deciding what it means: a link that is u
 black-holed, sshd refusing or never sending its banner, refused keys, refused passwords and
 changed host keys for N attempts, a severed or half-open connection (with `ServerAliveInterval`'s
 45 s death), exec channels refused, `MaxSessions` changed at runtime, a stalled probe or `find`, a
-helper that is slow to say `ready`, never says it, goes silent, walks a new root set in silence
-or is killed, a wiped cache directory, a missing root, a full disk. A refused password goes
-through the agent's own askpass broker as a prompt, so the classification reads the same record
-of it that it reads on a Mac. `ResilienceHarness` adds the Mac's side: the network path, sleep with and
-without the will-sleep message, time asleep, a sleep with no power message at all, a jump of the
-wall clock, an agent restart over the same group container, and a reboot: the restart with the
-Mac off in between, uptime and the clock that counts sleep started again from 30 s under a new
-boot identifier. Time asleep is a sleep as macOS has one: uptime stands still while the wall
-clock and the clock that counts sleep run on, so no timer on uptime goes off during it and the
-agent's look at its clocks finds it at the wake.
+helper that is slow to say `ready`, never says it, goes silent, walks a new root set in silence,
+writes an `error` or `overflow` line or is killed, a wiped cache directory, a missing root, a full
+disk. A refused password goes through the agent's own askpass broker as a prompt, so the
+classification reads the same record of it that it reads on a Mac. `ResilienceHarness` adds the
+Mac's side: the network path, sleep with and without the will-sleep message, time asleep, a sleep
+with no power message at all, a jump of the wall clock, an agent restart over the same group
+container, and a reboot: the restart with the Mac off in between, uptime and the clock that counts
+sleep started again from 30 s under a new boot identifier. Time asleep is a sleep as macOS has one:
+uptime stands still while the wall clock and the clock that counts sleep run on, so no timer on
+uptime goes off during it and the agent's look at its clocks finds it at the wake.
 
 `ResilienceHarness.converged()` returns the violations, not a Bool:
 
@@ -781,6 +781,7 @@ fault they apply.
 | N13 | `status` names a directory a batch of helper events could not list, until it lists |
 | N14 | Every line about a location names it |
 | N15 | The writers of one `capabilities.json` keep each other's keys |
+| N17 | `status` reports a batch of helper events that changed nothing and met an error, an `error` line or an `overflow`, as the last cycle |
 
 ### P - packaging and lifecycle
 
