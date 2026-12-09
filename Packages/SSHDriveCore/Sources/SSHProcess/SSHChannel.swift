@@ -4,44 +4,83 @@ import Logging
 /// Accumulates a child's stderr on a thread of its own. `ssh` writes little of it and the
 /// agent keeps all of it: stderr is what `sshdrive status` shows in every case
 /// (docs/design/ssh.md).
+///
+/// `text` reads what the pipe holds before it answers, so once the child has exited it is
+/// everything the child wrote, however far the thread has got. An exit is classified on
+/// the stderr read as soon as the exit is seen, and the thread need not have run by then:
+/// the line that makes an exit a refused key rather than a transient failure, or a
+/// channel that did not open a refused session or a dead master, can be in the pipe and
+/// nowhere else. Waiting for end of file instead would wait on every other holder of the
+/// write end, and a child spawned at the same moment can inherit one.
+///
+/// The thread and `text` both read under the lock and never wait inside it, so the bytes
+/// land in the order the child wrote them. Only the thread closes the descriptor.
 final class StderrCollector: @unchecked Sendable {
     private let lock = NSLock()
     private var bytes: [UInt8] = []
-    private var finished = false
+    private var chunk = [UInt8](repeating: 0, count: 8 * 1024)
+    private let fd: Int32
+    /// A read found end of file, or failed. Set before the thread closes the descriptor.
+    private var atEnd = false
     private let limit: Int
 
-    init(fd: Int32, limit: Int = 64 * 1024) {
+    /// - Parameter beforeEachPoll: a test seam, run on the thread before each wait for
+    ///   the pipe; `StderrCollectorTests` holds the thread back with it. Nothing in the
+    ///   product passes it.
+    init(fd: Int32, limit: Int = 64 * 1024, beforeEachPoll: (@Sendable () -> Void)? = nil) {
         self.limit = limit
-        guard fd >= 0 else { finished = true; return }
-        let thread = Thread { [weak self] in
-            var chunk = [UInt8](repeating: 0, count: 8 * 1024)
-            while true {
-                let n = chunk.withUnsafeMutableBytes { sshRead(fd, $0.baseAddress, $0.count) }
-                if n > 0 {
-                    self?.append(Array(chunk[0 ..< n]))
-                    continue
-                }
-                if n < 0, errno == EINTR { continue }
-                break
-            }
-            close(fd)
-            self?.finish()
+        self.fd = fd
+        guard fd >= 0 else { atEnd = true; return }
+        _ = fcntl(fd, F_SETFL, fcntl(fd, F_GETFL, 0) | O_NONBLOCK)
+        let thread = Thread { [self] in
+            var descriptor = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+            repeat {
+                beforeEachPoll?()
+                descriptor.revents = 0
+                guard poll(&descriptor, 1, -1) >= 0 || errno == EINTR else { break }
+            } while readAvailable()
+            finish()
         }
         thread.name = "org.shirls.sshdrive.ssh.stderr"
         thread.start()
     }
 
-    private func append(_ new: [UInt8]) {
-        lock.lock()
-        if bytes.count < limit { bytes.append(contentsOf: new.prefix(limit - bytes.count)) }
-        lock.unlock()
-    }
-
-    private func finish() { lock.lock(); finished = true; lock.unlock() }
-
+    /// Everything the child has written so far, up to `limit` bytes.
     var text: String {
         lock.lock(); defer { lock.unlock() }
+        readAvailableLocked()
         return String(decoding: bytes, as: UTF8.self)
+    }
+
+    private func readAvailable() -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return readAvailableLocked()
+    }
+
+    /// Reads what the pipe holds now, without waiting for more, and keeps reading past
+    /// `limit` so that the child never blocks on a full pipe. False once the pipe is at
+    /// end of file or a read has failed.
+    @discardableResult
+    private func readAvailableLocked() -> Bool {
+        while !atEnd {
+            let n = chunk.withUnsafeMutableBytes { sshRead(fd, $0.baseAddress, $0.count) }
+            if n > 0 {
+                if bytes.count < limit {
+                    bytes.append(contentsOf: chunk[0 ..< min(n, limit - bytes.count)])
+                }
+                continue
+            }
+            if n < 0, errno == EINTR { continue }
+            if n < 0, errno == EAGAIN || errno == EWOULDBLOCK { return true }
+            atEnd = true
+        }
+        return false
+    }
+
+    private func finish() {
+        lock.lock(); defer { lock.unlock() }
+        atEnd = true
+        sshClose(fd)
     }
 }
 
