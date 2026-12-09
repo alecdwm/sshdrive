@@ -283,10 +283,13 @@ directory's metadata version - a `chmod`, a new owner, an entry created or delet
 directory's row is rewritten from it in the same transaction, with its anchor, and the children
 are built against the new row, since a child's capabilities come from its directory's mode and
 owner. Otherwise a directory is rewritten only when its parent is listed, and a sweep that finds a
-change on the directory itself lists the directory and not its parent. The row is read again just
-before it is rebuilt, because a listing of the parent may have rewritten it while this one waited
-on the wire. The location root is not `lstat`ed here; its row is rewritten from the `lstat` each
-connection makes of it.
+change on the directory itself lists the directory and not its parent. An entry the agent
+creates, renames or deletes itself moves its directory's mtime too. The agent records the entry
+and leaves the directory's row as it was; the next listing of the directory, or of its parent,
+rewrites that row with an anchor, as it does after a change made on the server. The row is read
+again just before it is rebuilt, because a listing of the parent may have rewritten it while
+this one waited on the wire. The location root is not `lstat`ed here; its row is rewritten from
+the `lstat` each connection makes of it.
 
 ### Once per listing, not once per entry
 

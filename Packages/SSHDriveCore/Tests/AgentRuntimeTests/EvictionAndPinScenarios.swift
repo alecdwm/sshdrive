@@ -858,9 +858,27 @@ extension AgentScenarios {
                 Self.markerPairs(sidecar as? [String: Any] ?? [:]).isEmpty,
                 "\(what): pins.json was rewritten without it")
 
-            // Nothing lists what is gone.
+            // Nothing lists what is gone. The Finder route deletes over SFTP, which moves
+            // the mtime of the directory the item was in. A row holds whole seconds, so when
+            // the deletion falls in another second than the directory's last change, the
+            // next listing of the directory, or of its parent, rewrites the directory's row,
+            // as it would after a change made on the server. The fake's own mutations move
+            // no directory's mtime, so on every other route the cycle changes nothing.
+            let directory = try #require(row.parent)
+            let before = try await Self.rowsByIdentifier(runtime)
             let idle = await runtime.runPollCycle(fullSweep: false)
-            #expect(idle.isEmpty && idle.errors.isEmpty, "\(what): \(idle.errors)")
+            let after = try await Self.rowsByIdentifier(runtime)
+            #expect(
+                idle.deleted == 0 && idle.held == 0 && idle.released == 0 && idle.errors.isEmpty,
+                "\(what): \(idle.errors)")
+            #expect(Set(after.keys) == Set(before.keys), "\(what): no row comes or goes")
+            let rewritten = Set(after.keys.filter { after[$0] != before[$0] })
+            let rewrittenPaths = rewritten.compactMap { after[$0] }
+                .map { String(decoding: $0.path, as: UTF8.self) }
+            #expect(
+                rewritten.isSubset(of: route == .finder ? [directory] : []),
+                "\(what): rewrote \(rewrittenPaths)")
+            #expect(idle.changed == rewritten.count, "\(what): and reports what it rewrote")
 
             // Created again on the server: a new item, kept by nothing.
             await runtime.setCatchUpSweep(enabled: false)
@@ -1277,6 +1295,11 @@ extension AgentScenarios {
                 if case let .userVisibleURL(_, identifier) = call { return identifier }
                 return nil
             }
+        }
+
+        /// Every row of the index, by identifier.
+        static func rowsByIdentifier(_ runtime: LocationRuntime) async throws -> [String: IndexItem] {
+            Dictionary(uniqueKeysWithValues: try await runtime.dumpIndex().map { ($0.identifier, $0) })
         }
 
         /// `[[path, state], …]`, sorted, from anything that carries a `pins` array - the
