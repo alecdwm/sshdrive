@@ -622,14 +622,25 @@ public final class IndexWriter {
 
     /// Pruned to the newest 30 days and to the newest 1,000,000 rows, both limits applying.
     /// The row cap is deliberately generous: a pin change writes an anchor per known
-    /// descendant.
+    /// descendant. Returns how many rows went.
     ///
     /// An anchor written in this boot is aged on the clock that counts sleep, which no
     /// step of the wall clock moves; one written in an earlier boot, or with no reading of
     /// that clock, on the wall clock (docs/design/item-index.md).
-    public func pruneAnchors(maximumRows: Int64 = 1_000_000, maximumAge: TimeInterval = 30 * 86400) throws {
+    ///
+    /// The newest anchor stays whatever its age. It is what keeps the oldest sequence
+    /// number above every anchor pruned before it: in a table that age had emptied, any
+    /// anchor the system holds would be answered with an empty change set rather than
+    /// `.syncAnchorExpired` (`IndexChangeStream`), and the system would take itself to be
+    /// up to date with every change it had not read (`MQ-004`).
+    @discardableResult
+    public func pruneAnchors(
+        maximumRows: Int64 = 1_000_000, maximumAge: TimeInterval = 30 * 86400
+    ) throws -> Int {
         let now = clock()
-        try connection.transaction {
+        return try connection.transaction {
+            let newest = try currentSequence()
+            var pruned = 0
             var after: Int64?
             if let boot = now.boot, now.continuous != nil,
                 try meta(IndexSchema.MetaKey.anchorsBoot) == boot
@@ -639,22 +650,30 @@ public final class IndexWriter {
             if let after, let continuous = now.continuous {
                 let thisBoot = try connection.prepare("""
                     DELETE FROM anchors
-                    WHERE seq > ?1 AND at_continuous IS NOT NULL AND at_continuous < ?2
+                    WHERE seq > ?1 AND seq < ?3 AND at_continuous IS NOT NULL
+                        AND at_continuous < ?2
                     """)
                 thisBoot.bind(1, after)
                 thisBoot.bind(2, continuous - maximumAge)
+                thisBoot.bind(3, newest)
                 try thisBoot.run()
+                pruned += connection.lastChangeCount
                 let earlier = try connection.prepare("""
                     DELETE FROM anchors
-                    WHERE (seq <= ?1 OR at_continuous IS NULL) AND at < ?2
+                    WHERE (seq <= ?1 OR at_continuous IS NULL) AND seq < ?3 AND at < ?2
                     """)
                 earlier.bind(1, after)
                 earlier.bind(2, now.wall - maximumAge)
+                earlier.bind(3, newest)
                 try earlier.run()
+                pruned += connection.lastChangeCount
             } else {
-                let byAge = try connection.prepare("DELETE FROM anchors WHERE at < ?1")
+                let byAge = try connection.prepare(
+                    "DELETE FROM anchors WHERE seq < ?2 AND at < ?1")
                 byAge.bind(1, now.wall - maximumAge)
+                byAge.bind(2, newest)
                 try byAge.run()
+                pruned += connection.lastChangeCount
             }
 
             let byCount = try connection.prepare("""
@@ -663,6 +682,8 @@ public final class IndexWriter {
                 """)
             byCount.bind(1, maximumRows)
             try byCount.run()
+            pruned += connection.lastChangeCount
+            return pruned
         }
     }
 

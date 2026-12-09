@@ -590,6 +590,7 @@ fault they apply.
 | E5 | The reconcile always clears its flag |
 | E6 | `held.dir` follows a rename |
 | E7 | A ten-thousand-entry first listing |
+| E9 | A pruned anchor expires and the agent sweeps once |
 
 ### F - offline, the breaker, reconnection
 

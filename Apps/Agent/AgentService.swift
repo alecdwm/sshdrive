@@ -462,21 +462,11 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
             let call = manager.noteFileProviderRequest(
                 domainIdentifier: domainIdentifier, method: "workingSetAnchorExpired", subject: freshAnchor)
             do {
-                let runtime = try await manager.runtime(domainIdentifier: domainIdentifier)
                 // Handing out a fresh working-set anchor is treated exactly like a
-                // reconnect: one full sweep of the root set at once, and every difference
-                // from the index becomes an anchor after the fresh one. The detector's
-                // next cycle is that sweep; the catch-up walk below is the immediate half,
-                // so a fresh anchor is never left waiting for the cadence.
-                await manager.requestFullSweep(
-                    locationID: domainIdentifier, reason: "working-set anchor expired")
-                let changes = try await runtime.runCatchUpSweep()
+                // reconnect: one full sweep of the root set (`workingSetAnchorExpired`).
+                let changes = try await manager.workingSetAnchorExpired(
+                    locationID: domainIdentifier, freshAnchor: freshAnchor)
                 call.finish("\(changes) change(s)")
-                Log.agent.notice(
-                    "\(domainIdentifier, privacy: .public): catch-up sweep after an anchor expiry found \(changes, privacy: .public) change(s)")
-                if changes > 0 {
-                    await manager.signalWorkingSet(locationID: domainIdentifier)
-                }
             } catch {
                 call.finish(error: error)
                 Log.agent.error(

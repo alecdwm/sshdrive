@@ -410,6 +410,8 @@ in brackets is a page of `docs/design/`.
 
 150. **A watch is not a listing.** `inotify_add_watch` asks for read permission on the directory it watches and for search permission only on the directories above it, so a directory the account can read and not search (mode 600) is watched, and `sftp-server` lists it as empty with no error (SQ-091). A `rescan` reported then finds the directory empty, or fails where the index has rows under it, and is not reported again, so what the directory holds waits for a full sweep. The inotify build reports a directory that gains its watch on a retry, and each directory the walk of a new directory inside a recursive root could not read, once `walk::can_list` says the account can list it, and owes it the report until then (J25) (`change-detection.md`).
 
+151. **Age never prunes the newest anchor.** A table that age has emptied answers an anchor the system holds with an empty change set, which the system reads as "up to date" (MQ-004), so a change it has not read never reaches it. With the newest row kept, an anchor below the oldest kept row is answered `.syncAnchorExpired` and the agent runs one full sweep. The prune runs at the location's start and a day after the last one, on the clock that counts sleep (E9) (`item-index.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

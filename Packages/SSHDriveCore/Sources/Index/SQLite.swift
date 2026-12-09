@@ -127,6 +127,9 @@ public final class SQLiteConnection {
     /// step per anchor - 2,000 of each in a 2,000-entry listing.
     public var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(handle) }
 
+    /// The rows the last INSERT, UPDATE or DELETE on this connection changed.
+    public var lastChangeCount: Int { Int(sqlite3_changes(handle)) }
+
     public func execute(_ sql: String) throws {
         statementObserver?(sql, transactionDepth)
         var errorMessage: UnsafeMutablePointer<CChar>?

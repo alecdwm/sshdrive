@@ -293,6 +293,14 @@ current sequence number as the anchor (`MQ-002`).
   anchor per known descendant ([pinning](pinning.md)), and a cap in the tens of thousands would
   let one pin of a large tree push out the anchor the system last saw. Anchor rows are a few dozen
   bytes each.
+- The agent prunes when a location starts and once a day after that. The day is on the clock that
+  counts sleep, so a day the Mac spent asleep counts and a prune that fell due during a sleep runs
+  at the wake. It is not stored: every start of the location prunes at once.
+- **The newest anchor stays whatever its age.** It keeps the oldest sequence number above every
+  anchor pruned before it. In a table that age had emptied, an anchor the system held from before
+  the prune would be answered with an empty change set, which tells the system it is up to date
+  (`MQ-004`), and nothing it had not read would ever reach it. A system that holds the newest
+  anchor has read everything and is never expired by a prune.
 - An anchor the index no longer knows (older than the oldest kept row, or the index was rebuilt)
   is answered `.syncAnchorExpired`. Pruning and rebuilds are its only two sources; the system
   re-asks from a fresh anchor (`MQ-006`).

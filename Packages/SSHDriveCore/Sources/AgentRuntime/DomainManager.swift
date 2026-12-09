@@ -386,6 +386,10 @@ public actor DomainManager {
         evictors[location.id] = evictor
         await evictor.start()
 
+        // The index's own upkeep: the anchors pruned now and once a day after that
+        // (docs/design/item-index.md).
+        await runtime.startIndexUpkeep()
+
         // The system may hold the domain disconnected: by the agent before this one, by
         // this one before a `set` replaced the runtime, or by the extension while no agent
         // answered. The new gate has no stop until its first attempt fails, so the domain
@@ -487,6 +491,7 @@ public actor DomainManager {
         if let evictor = evictors.removeValue(forKey: locationID) { await evictor.stop() }
         if let gate = gates.removeValue(forKey: locationID) { await gate.shutdown() }
         guard let runtime = runtimes.removeValue(forKey: locationID) else { return }
+        await runtime.stopIndexUpkeep()
         // `-O exit` on the master and the channel with it, so removing a location does
         // not leave an `ssh` behind.
         await runtime.shutdownTransport()
@@ -537,6 +542,7 @@ public actor DomainManager {
         await withTaskGroup(of: Void.self) { group in
             for detector in detectors { group.addTask { await detector.stop() } }
             for evictor in evictors { group.addTask { await evictor.stop() } }
+            for runtime in runtimes { group.addTask { await runtime.stopIndexUpkeep() } }
         }
         await withTaskGroup(of: Void.self) { group in
             for gate in gates { group.addTask { await gate.shutdown() } }
@@ -781,6 +787,31 @@ public actor DomainManager {
 
     public func requestFullSweep(locationID: String, reason: String) async {
         await detectors[locationID]?.requestFullSweep(reason: reason)
+    }
+
+    /// The extension answered `.syncAnchorExpired` and handed the system a fresh anchor
+    /// (docs/design/item-index.md, "Pruning and expiry"). Expiry alone is lossy: what
+    /// changed between the expired anchor and the fresh one is in no listing the system
+    /// will ask for. So it is treated like a reconnect: the detector's next cycle is a full
+    /// sweep, and the catch-up walk of the root set runs at once, so the fresh anchor is
+    /// never left waiting for the cadence. Every difference becomes an anchor after the
+    /// fresh one, and the working set is signalled for them. Answers how many changes the
+    /// walk made.
+    ///
+    /// Not isolated to this actor, like the XPC call it answers: the walk lists every root,
+    /// and nothing on this actor waits for it.
+    @discardableResult
+    public nonisolated func workingSetAnchorExpired(
+        locationID: String, freshAnchor: String
+    ) async throws -> Int {
+        let runtime = try await runtime(domainIdentifier: locationID)
+        await requestFullSweep(locationID: locationID, reason: "working-set anchor expired")
+        let changes = try await runtime.runCatchUpSweep()
+        Log.agent.notice(
+            "\(locationID, privacy: .public): the catch-up sweep after an anchor expiry (fresh anchor \(freshAnchor, privacy: .public)) found \(changes, privacy: .public) change(s)"
+        )
+        if changes > 0 { await signalWorkingSet(locationID: locationID) }
+        return changes
     }
 
     /// What happens when the network returns, and the only place it lives.

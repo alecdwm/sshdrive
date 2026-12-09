@@ -165,6 +165,11 @@ public actor LocationRuntime {
     public private(set) var recoveryReport: [String: Any] = [:]
     private var reconcileOwed = false
 
+    /// The index's upkeep loop, and when it last pruned the anchors, on the clock that
+    /// counts sleep (`LocationRuntime+IndexUpkeep.swift`).
+    var upkeepLoop: Task<Void, Never>?
+    var lastAnchorPrune: Double?
+
     private var concurrentFetches = 0
     private var peakConcurrentFetches = 0
     private var totalFetches = 0

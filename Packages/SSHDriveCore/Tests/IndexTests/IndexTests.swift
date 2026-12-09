@@ -190,12 +190,43 @@ final class IndexTests: XCTestCase {
     /// A writer with no agent clock stamps the wall clock alone and ages on it.
     func testAWriterWithNoAgentClockAgesAnchorsOnTheWallClock() throws {
         let writer = try IndexWriter(path: indexPath)
+        try writer.appendAnchor(identifier: "earlier", kind: .modified)
         try writer.appendAnchor(identifier: "now", kind: .modified)
-        try writer.pruneAnchors(maximumAge: 3600)
+        XCTAssertEqual(try writer.pruneAnchors(maximumAge: 3600), 0)
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["now", "earlier"])
+        XCTAssertEqual(try writer.pruneAnchors(maximumAge: -1), 1)
         XCTAssertEqual(try writer.anchors().map(\.identifier), ["now"])
-        try writer.pruneAnchors(maximumAge: -1)
-        XCTAssertTrue(try writer.anchors().isEmpty)
         XCTAssertNil(try writer.meta(IndexSchema.MetaKey.anchorsBoot))
+    }
+
+    /// Age never takes the newest anchor. A table that age had emptied would answer an
+    /// anchor the system held from before the prune with an empty change set, which the
+    /// system reads as being up to date (MQ-004); with the newest row kept it is answered
+    /// `.syncAnchorExpired`, and the agent sweeps (docs/design/item-index.md).
+    func testAgeKeepsTheNewestAnchorSoAnAnchorHeldBelowItExpires() throws {
+        let clock = DrivenStoredClock(StoredTime(wall: 1_000_000_000, continuous: 1000, boot: "a"))
+        let writer = try IndexWriter(path: indexPath, clock: { clock.now })
+        try writer.ensureRoot()
+        let reader = try IndexReader(path: indexPath)
+        let held = try reader.currentSequence()
+        try writer.appendAnchor(identifier: "first", kind: .modified)
+        try writer.appendAnchor(identifier: "second", kind: .modified)
+        let newest = try reader.currentSequence()
+
+        clock.now.continuous! += 31 * 86400
+        clock.now.wall += 31 * 86400
+        XCTAssertEqual(try writer.pruneAnchors(), 1)
+        XCTAssertEqual(try writer.anchors().map(\.identifier), ["second"])
+
+        XCTAssertThrowsError(try reader.changes(since: held)) { error in
+            XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+        }
+        XCTAssertThrowsError(try writer.changes(since: held)) { error in
+            XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+        }
+        let atNewest = try reader.changes(since: newest)
+        XCTAssertTrue(atNewest.entries.isEmpty)
+        XCTAssertEqual(atNewest.newAnchor, newest)
     }
 
     func testMovingADirectoryRewritesEveryDescendantPath() throws {
