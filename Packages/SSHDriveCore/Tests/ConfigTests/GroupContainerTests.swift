@@ -41,6 +41,21 @@ final class GroupContainerTests: XCTestCase {
         XCTAssertTrue(isDirectory.boolValue)
     }
 
+    /// A container that has been removed stays removed: the locator answers no container
+    /// rather than create it again, so a task a finished test left behind cannot write
+    /// into it.
+    func testARemovedContainerStaysRemoved() throws {
+        GroupContainer.locator = FixedGroupContainerLocator(directory)
+        XCTAssertEqual(try GroupContainer.requireURL().path, directory.path)
+
+        try FileManager.default.removeItem(at: directory)
+        XCTAssertNil(GroupContainer.url)
+        XCTAssertThrowsError(try GroupContainer.createDomainDirectory(locationID: "abc")) {
+            XCTAssertTrue($0 is GroupContainer.ContainerError)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+    }
+
     /// No container is the honest answer for a process without the entitlement, and it is
     /// an error rather than a path nobody owns.
     func testNoContainerIsAnError() {

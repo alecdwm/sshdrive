@@ -44,15 +44,27 @@ public struct EnvironmentGroupContainerLocator: GroupContainerLocating {
 }
 
 /// An explicit directory, for a test that would rather hand one over than set a variable.
+///
+/// The directory is created when the locator is made, and never again. A test removes its
+/// container when it ends, and the locator is process-wide, so a task the test left behind
+/// can look the container up afterwards: it then gets nil, the answer for a process with
+/// no container, and fails, rather than create the container again and write into it.
 public struct FixedGroupContainerLocator: GroupContainerLocating {
     private let url: URL?
 
-    public init(_ url: URL?) { self.url = url }
-
-    public func containerURL(forGroupIdentifier identifier: String) -> URL? {
+    public init(_ url: URL?) {
+        self.url = url
         if let url {
             try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         }
+    }
+
+    public func containerURL(forGroupIdentifier identifier: String) -> URL? {
+        guard let url else { return nil }
+        var isDirectory: ObjCBool = false
+        guard FileManager.default.fileExists(atPath: url.path, isDirectory: &isDirectory),
+            isDirectory.boolValue
+        else { return nil }
         return url
     }
 }

@@ -108,8 +108,10 @@ public final class AgentHarness: @unchecked Sendable {
     ///
     /// Deliberately **not** `GroupContainer.resetLocator()`: a task the test left parked
     /// would then find the default locator, which on a Mac is the real app-group
-    /// container an installed agent uses. The locator is overwritten by the next
-    /// `AgentHarness`.
+    /// container an installed agent uses. The locator stays the last harness's until the
+    /// next `AgentHarness` replaces it, and answers no container once its directory has
+    /// gone (`FixedGroupContainerLocator`), so such a task fails its lookup rather than
+    /// create the container again.
     public static func removeContainers() {
         for container in unremoved.takeAll() {
             try? FileManager.default.removeItem(at: container)

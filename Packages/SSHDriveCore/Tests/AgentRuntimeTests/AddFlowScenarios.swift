@@ -50,15 +50,47 @@ extension AgentScenarios {
             let store: InMemorySecretsStore
             let secrets: AgentSecrets
             let harness: AgentHarness
-            /// One wire per location, from the same server.
+            /// The wires the launcher hands out, a fresh one per connect attempt
+            /// (`Wires.take`), all from the same server.
             ///
             /// Not one shared wire: a location has its own master and its own SFTP
             /// channels on it (docs/design/ssh.md), so two locations on one host are two clients
             /// against one server, and a harness that pooled them would be modelling a
             /// connection nothing ever makes.
-            let transports: [RealSFTPTransport]
-            private let wireLock = NSLock()
-            private var nextWire = 0
+            let wires: Wires
+
+            /// The bed's pre-connected wires, and which one the next connect attempt takes.
+            ///
+            /// A class of its own so that the launcher's factory holds the wires and not
+            /// the bed: the bed holds the harness and the harness the launcher, so a
+            /// factory holding the bed would keep the bed, its harness and its agent alive
+            /// for the rest of the run.
+            final class Wires: @unchecked Sendable {
+                let all: [RealSFTPTransport]
+                private let lock = NSLock()
+                private var next = 0
+
+                init(_ all: [RealSFTPTransport]) { self.all = all }
+
+                /// A **fresh** wire for every connect attempt, which is what a connect
+                /// attempt is (docs/design/ssh.md): a location that reconnects opens a new
+                /// master and new channels on it, and never re-uses the channels of the
+                /// connection that went. Handing the same wire back per *location* would
+                /// model the opposite: a wire that had died once would go straight back to
+                /// the reconnect, and the location would come up and go offline again at
+                /// once with `badMessage`, a harness artefact that looks exactly like a
+                /// server fault.
+                ///
+                /// The pool is pre-connected because `TransportLauncher.connect` hands the
+                /// factory back synchronously; the last one is re-used if a scenario ever
+                /// out-runs it, which none does.
+                func take() -> RealSFTPTransport {
+                    lock.withLock {
+                        defer { next += 1 }
+                        return all[min(next, all.count - 1)]
+                    }
+                }
+            }
 
             init(
                 profile: ServerProfile,
@@ -87,7 +119,7 @@ extension AgentScenarios {
                         try await RealSFTPTransport.connect(
                             stream: server.makeStream(), root: remoteRoot ?? server.root))
                 }
-                self.transports = transports
+                wires = Wires(transports)
 
                 bridge = try AskpassBridge(sshBinaryPath: stub.executablePath)
                 let store = InMemorySecretsStore()
@@ -101,26 +133,8 @@ extension AgentScenarios {
                 bridge.start(broker: secrets.broker)
 
                 harness = try AgentHarness(secrets: secrets) { $0.secrets = store }
-                let bed = self
-                harness.launcher.transportFactory = { bed.wire(for: $0.id) }
-            }
-
-            /// A **fresh** wire for every connect attempt, which is what a connect
-            /// attempt is (docs/design/ssh.md): a location that reconnects opens a new master and
-            /// new channels on it, and never re-uses the channels of the connection that
-            /// went. Handing the same wire back per *location* modelled the opposite, so a
-            /// wire that had died once was handed straight back to the reconnect and the
-            /// location came up and immediately went offline again with `badMessage` -
-            /// a harness artefact that looked exactly like a server fault.
-            ///
-            /// The pool is pre-connected because `TransportLauncher.connect` hands the
-            /// factory back synchronously; the last one is re-used if a scenario ever
-            /// out-runs it, which none does.
-            func wire(for locationID: String) -> RealSFTPTransport {
-                wireLock.lock(); defer { wireLock.unlock() }
-                let chosen = transports[min(nextWire, transports.count - 1)]
-                nextWire += 1
-                return chosen
+                let wires = self.wires
+                harness.launcher.transportFactory = { _ in wires.take() }
             }
 
             /// Synchronous, and run under `defer`.
@@ -147,7 +161,7 @@ extension AgentScenarios {
             /// a suite.
             func tearDown() {
                 let manager = harness.manager
-                let wires = transports
+                let wires = self.wires.all
                 let finished = DispatchSemaphore(value: 0)
                 Task.detached(priority: .userInitiated) {
                     await manager.shutdownAll()
@@ -218,7 +232,23 @@ extension AgentScenarios {
             ServerProfile.debian.with(auth: .password(password))
         }
 
+        // MARK: - The bed itself
 
+        /// A bed that has been torn down is released, and its harness with it. The
+        /// launcher's factory holds the bed's wires and not the bed, which holds the
+        /// launcher through its harness.
+        @Test func aTornDownBedIsReleased() async throws {
+            weak var released: Bed?
+            weak var releasedHarness: AgentHarness?
+            do {
+                let bed = try await Bed(profile: .debian)
+                released = bed
+                releasedHarness = bed.harness
+                bed.tearDown()
+            }
+            #expect(released == nil, "the bed outlived its scenario")
+            #expect(releasedHarness == nil, "the harness outlived its bed")
+        }
 
         // MARK: - Q1
 
