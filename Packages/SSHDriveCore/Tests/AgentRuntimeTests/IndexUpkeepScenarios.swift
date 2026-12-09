@@ -377,16 +377,44 @@ extension AgentScenarios {
 
         // MARK: E12 - A corrupt index is restored from its backup
 
-        /// Damages the index the way a bad page does while leaving it openable: the
-        /// definition of `items_parent` is rewritten under the entries it holds, so
-        /// `PRAGMA integrity_check` finds every row missing from it.
+        /// Damages the index the way a bad page does while leaving it openable: the root
+        /// page of `items_parent` is overwritten, so `PRAGMA integrity_check` fails on it
+        /// and the anchor sequence still reads. No connection may be open on the index
+        /// (`zeroRootPage`).
         private static func damage(_ url: URL) throws {
+            try zeroRootPage(of: "items_parent", in: url)
+        }
+
+        /// Overwrites the root page of the table or index `name` with zeros, the way a bad
+        /// sector or a torn write leaves a page: the file still opens, and a read of that
+        /// tree, or `PRAGMA integrity_check`, fails `SQLITE_CORRUPT`. It writes the file
+        /// and not `sqlite_master`, because Apple's SQLite runs in defensive mode and
+        /// ignores `PRAGMA writable_schema`. So no connection may be open on the index: the
+        /// write-ahead log is folded into the file first, and a connection that still held
+        /// the page would write it back.
+        static func zeroRootPage(of name: String, in url: URL) throws {
+            struct NotFolded: Error {}
             let connection = try SQLiteConnection(path: url.path, mode: .readWrite)
-            try connection.execute("PRAGMA writable_schema = ON")
-            try connection.execute(
-                "UPDATE sqlite_master SET sql = 'CREATE INDEX items_parent ON items(path)' WHERE name = 'items_parent'"
-            )
-            try connection.execute("PRAGMA writable_schema = OFF")
+            let pageSize: Int64
+            let root: Int64
+            do {
+                defer { connection.close() }
+                let fold = try connection.prepare("PRAGMA wal_checkpoint(TRUNCATE)")
+                guard try fold.step(), fold.int(0) == 0 else { throw NotFolded() }
+                let size = try connection.prepare("PRAGMA page_size")
+                _ = try size.step()
+                pageSize = size.int(0)
+                let page = try connection.prepare(
+                    "SELECT rootpage FROM sqlite_master WHERE name = ?1")
+                _ = page.bind(1, name)
+                guard try page.step() else { throw NotFolded() }
+                root = page.int(0)
+            }
+            let handle = try FileHandle(forWritingTo: url)
+            defer { try? handle.close() }
+            try handle.seek(toOffset: UInt64((root - 1) * pageSize))
+            try handle.write(contentsOf: Data(count: Int(pageSize)))
+            try handle.synchronize()
         }
 
         private static func inode(_ url: URL) -> UInt64? {
@@ -418,8 +446,7 @@ extension AgentScenarios {
                 let held = try await harness.currentRuntime().currentSequence()
                 let inodeBefore = Self.inode(indexURL)
 
-                try Self.damage(indexURL)
-                try await harness.restartAgent()
+                try await harness.restartAgent(whileStopped: { try Self.damage(indexURL) })
                 let runtime = try await harness.currentRuntime()
 
                 #expect(Self.inode(indexURL) == inodeBefore, "E12: restored into the live file")
@@ -1130,19 +1157,11 @@ extension AgentScenarios {
         // MARK: E15 - A replaced sequence that cannot be read still expires every anchor
 
         /// Damages the index so that it still opens but its anchor sequence cannot be read:
-        /// `sqlite_sequence` is pointed at the root page of an index, so a read of it meets
-        /// a page of the wrong kind and fails `SQLITE_CORRUPT`, and `PRAGMA
-        /// integrity_check` fails the same way.
+        /// the root page of `sqlite_sequence` is overwritten, so a read of it fails
+        /// `SQLITE_CORRUPT`, and `PRAGMA integrity_check` fails the same way. No connection
+        /// may be open on the index (`zeroRootPage`).
         static func damageTheSequence(_ url: URL) throws {
-            let connection = try SQLiteConnection(path: url.path, mode: .readWrite)
-            try connection.execute("PRAGMA writable_schema = ON")
-            try connection.execute(
-                """
-                UPDATE sqlite_master SET rootpage =
-                    (SELECT rootpage FROM sqlite_master WHERE name = 'items_parent')
-                WHERE name = 'sqlite_sequence'
-                """)
-            try connection.execute("PRAGMA writable_schema = OFF")
+            try zeroRootPage(of: "sqlite_sequence", in: url)
         }
 
         /// Writes files on the server until the location's anchor sequence is past `held`:
@@ -1195,8 +1214,9 @@ extension AgentScenarios {
                 let held = try await harness.currentRuntime().currentSequence()
                 #expect(held > backupSequence, "E15: the index issued anchors past its backup")
 
-                try Self.damageTheSequence(indexURL)
-                try await harness.restartAgent()
+                try await harness.restartAgent(whileStopped: {
+                    try Self.damageTheSequence(indexURL)
+                })
 
                 #expect(
                     try await Self.writeAnchorsPast(held, harness, prefix: "e15"),
