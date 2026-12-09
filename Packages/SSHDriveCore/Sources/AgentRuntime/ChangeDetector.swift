@@ -353,6 +353,11 @@ public actor ChangeDetector {
     /// The reason a full cycle run by `sshdrive debug watch --full` gives.
     public static let forcedSweepReason = "debug watch --full"
 
+    /// The reason a full sweep gives when a batch of helper events or a full sweep at
+    /// tier 2 asked for it because the connection failed one of its listings
+    /// (`askAgainForLostListings`).
+    public static let lostListingReason = "a listing the connection failed"
+
     public func setClockSkew(seconds: Int64) { clockSkewSeconds = seconds }
     public func setPaused(_ value: Bool) { paused = value }
 
@@ -474,6 +479,7 @@ public actor ChangeDetector {
                             "\(self.locationID, privacy: .public): \(sweepNote!, privacy: .public)")
                         application = await runtime.runPollCycle(fullSweep: true, now: now)
                     }
+                    await askAgainForLostListings(application)
                 }
                 tierUsed = .helper
                 handledByHelper = true
@@ -914,6 +920,7 @@ public actor ChangeDetector {
         // for ever, and drown the lines that matter.
         let worthLogging = events.contains { $0.kind != .heartbeat }
         let application = await runtime.applyHelperEvents(events)
+        await askAgainForLostListings(application)
         if worthLogging {
             Log.agent.notice(
                 "\(self.locationID, privacy: .public): applied \(events.count, privacy: .public) helper event(s) [\(kinds, privacy: .public)] -> \(application.changed, privacy: .public) changed, \(application.deleted, privacy: .public) deleted, \(application.held, privacy: .public) held, \(application.listedDirectories, privacy: .public) listed"
@@ -948,6 +955,20 @@ public actor ChangeDetector {
         Self.report(errors: application.errors, into: &outcome)
         lastOutcome = outcome
         await runtime.recordWatchCycle(outcome)
+    }
+
+    /// A full sweep, when the connection failed a listing that a batch of helper events
+    /// or a full sweep at tier 2 made. What the listing was for is in no row, and at tier
+    /// 2 nothing else goes to the server before the 30-minute insurance sweep, so it runs
+    /// at once: a request that missed its deadline takes its SFTP channel and leaves the
+    /// master up, so nothing reconnects until an SFTP call finds the channel dead, and the
+    /// full sweep's own calls are the first to. Not where the gate holds no connection:
+    /// it dropped the connection itself, has decided when to reconnect, and the reconnect
+    /// asks for its own.
+    private func askAgainForLostListings(_ application: LocationRuntime.ChangeApplication) async {
+        guard application.listingsLostToTheConnection > 0 else { return }
+        requestFullSweep(reason: Self.lostListingReason)
+        if await runtime.liveConnection() != nil { requestCycleNow() }
     }
 
     /// How many of a cycle's errors its outcome keeps, which is how many `status` prints.
