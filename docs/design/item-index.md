@@ -519,7 +519,11 @@ the next listing, re-download the whole cache, and turn every pending edit into 
 | Every row | The metadata version moves (mode, owner and the xattr hash are not in the replica): a metadata re-read, not a transfer. |
 
 The walk cannot recover what only the index held: pin markers come back from `pins.json`, local
-xattrs only from the backup.
+xattrs only from the backup. The `viewed` roots come back from the replica, since a folder is
+enumerated once ever and the set would otherwise never refill: a directory the replica holds a
+listing for has been enumerated, as has the root, and the walk puts each one back in the set,
+shallowest first, into the room the 256-entry cap has left and none a recursive pin covers
+(`R40`). It evicts nothing, so a set the backup brought back keeps its order.
 
 ### Service stalls during the walk
 

@@ -90,6 +90,8 @@ enum IndexReconcile {
         var identifiersAdopted: Int = 0
         var pendingLeftUnversioned: Int = 0
         var pinsRestored: Int = 0
+        /// Directories the walk put back in the `viewed` set (`refillViewedRoots`).
+        var viewedRestored: Int = 0
         var seconds: Double = 0
         /// "deadline" | "item cap" | nil.
         var hitLimit: String?
@@ -104,6 +106,7 @@ enum IndexReconcile {
                 "identifiersAdopted": identifiersAdopted,
                 "pendingLeftUnversioned": pendingLeftUnversioned,
                 "pinsRestored": pinsRestored,
+                "viewedRestored": viewedRestored,
                 "seconds": seconds,
             ]
             if let hitLimit { out["hitLimit"] = hitLimit }
@@ -515,6 +518,10 @@ enum IndexReconcile {
         var stack: [(url: URL, path: RelativePath, parent: IndexItem)] = [
             (mount, .root, rootRow)
         ]
+        // The directories the replica holds a listing for, in the order the walk read them:
+        // the root, which the system lists as soon as the domain is added, and every other
+        // one with an entry in it.
+        var listed: [RelativePath] = []
 
         while let directory = stack.popLast() {
             if BootClocks.uptime() >= expiry {
@@ -537,6 +544,7 @@ enum IndexReconcile {
                     "listing \(directory.path.description) failed: \(error.localizedDescription)")
                 continue
             }
+            if directory.path.isRoot || !entries.isEmpty { listed.append(directory.path) }
 
             // Pass one, off the database: one `lstat` and one question to the system per
             // entry. Both are slow enough that holding a write transaction across them
@@ -684,6 +692,7 @@ enum IndexReconcile {
 
         restorePins(
             locationID: locationID, container: container, writer: writer, report: &report)
+        refillViewedRoots(listed, writer: writer, report: &report)
 
         if let limit = report.hitLimit {
             // A walk that stopped early has left paths without rows, and those will be
@@ -709,9 +718,50 @@ enum IndexReconcile {
 
         report.seconds = BootClocks.uptime() - began
         Log.agent.notice(
-            "\(locationID, privacy: .public): reconcile walked \(report.walked, privacy: .public) replica entries, created \(report.rowsCreated, privacy: .public) rows, adopted \(report.identifiersAdopted, privacy: .public) identifiers, left \(report.pendingLeftUnversioned, privacy: .public) pending items unversioned, restored \(report.pinsRestored, privacy: .public) pin markers in \(Int(report.seconds), privacy: .public) s"
+            "\(locationID, privacy: .public): reconcile walked \(report.walked, privacy: .public) replica entries, created \(report.rowsCreated, privacy: .public) rows, adopted \(report.identifiersAdopted, privacy: .public) identifiers, left \(report.pendingLeftUnversioned, privacy: .public) pending items unversioned, restored \(report.pinsRestored, privacy: .public) pin markers and \(report.viewedRestored, privacy: .public) viewed directories in \(Int(report.seconds), privacy: .public) s"
         )
         return report
+    }
+
+    /// Puts the directories the walk found listed in the replica back in the `viewed` set.
+    ///
+    /// The viewed set is kept in the index and nowhere else, and a folder is enumerated once
+    /// ever, so an index rebuilt without it would never again watch a folder the user had
+    /// opened. A directory the replica holds a listing for has been enumerated, which is
+    /// what `viewed` means. They join shallowest first, into the room the 256-entry cap has
+    /// left, and none a recursive pin watch already covers: the walk evicts nothing, so a
+    /// viewed set restored from the backup keeps its order. The deepest joins first, which
+    /// makes the shallowest the most recently seen and the last the cap evicts.
+    private static func refillViewedRoots(
+        _ listed: [RelativePath], writer: IndexWriter, report: inout Report
+    ) {
+        do {
+            let viewed = Set(
+                try writer.roots().filter { $0.reason == RootReason.viewed.rawValue }.map(\.path))
+            let room = RootSet.viewedCap - viewed.count
+            guard room > 0 else { return }
+            let pins = try LocationRuntime.rootSet(
+                from: [], markers: PinMarkerSet(rows: try writer.pinMarkerRows()),
+                isDirectory: { path in
+                    try path.isEmpty || writer.item(path: path)?.type == "directory"
+                })
+            let joining = listed.enumerated()
+                .filter { !viewed.contains($0.element.bytes) && !pins.isUnderPinRoot($0.element.bytes) }
+                .sorted {
+                    ($0.element.components.count, $0.offset) < ($1.element.components.count, $1.offset)
+                }
+                .prefix(room)
+                .map(\.element.bytes)
+            try writer.batch {
+                for path in joining.reversed() {
+                    try writer.addRoot(path: path, reason: RootReason.viewed.rawValue)
+                }
+            }
+            report.viewedRestored = joining.count
+        } catch {
+            report.errors.append(
+                "the viewed directories could not be put back: \(error.localizedDescription)")
+        }
     }
 
     /// One replica entry, resolved off the database.

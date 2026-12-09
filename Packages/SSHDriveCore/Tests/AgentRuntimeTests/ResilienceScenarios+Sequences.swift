@@ -45,7 +45,9 @@ extension AgentScenarios.ResilienceScenarios {
     /// **R40** - the agent restarts on an index that opens but fails its integrity check,
     /// with no backup to restore. The file is emptied under its own inode, the agent's own
     /// connection closed before it is, and the walk builds the index again from the
-    /// replica.
+    /// replica: the rows under the identifiers the system holds, and the folders it had
+    /// listed back in the `viewed` set, since it will never list them again. A change on
+    /// the server inside one then reaches the index.
     @Test func r40AnIndexEmptiedWithNoBackupToRestore() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
@@ -53,15 +55,10 @@ extension AgentScenarios.ResilienceScenarios {
             let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
             let backupURL = try harness.base.environment.container.indexBackupURL(
                 locationID: locationID)
-            // What the system holds: the files it was given, under their identifiers.
-            var held: [String: String] = [:]
-            for name in ["README.txt", "notes.txt", "old.txt"] {
-                let identifier = try await harness.currentRuntime().identifier(forPath: name)
-                    .identifier
-                try harness.replica.placeInMount(
-                    name, identifier: identifier, locationID: locationID)
-                held[name] = identifier
-            }
+            // What the system holds: the items it was given, under their identifiers. The
+            // runtime is not kept past this: a runtime the test held would keep its
+            // connection to the index open through the restart.
+            let held = try await Self.openDocsAndPlaceTheReplica(harness)
             try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
             // The backup goes once the agent has stopped, which waits out one being written.
             try await harness.restartAgent(whileStopped: {
@@ -80,7 +77,46 @@ extension AgentScenarios.ResilienceScenarios {
                     await harness.indexRow(name)?.identifier == identifier,
                     "R40: the walk wrote \(name) back under the identifier the system holds")
             }
+            let viewed = try await runtime.currentRootSet().entries
+                .filter { $0.reasons.contains(.viewed) }.map(\.path)
+            #expect(
+                viewed.contains(Data("docs".utf8)),
+                "R40: the folder the system listed is watched again: \(viewed)")
+
+            // The detector's first cycles after the walk, and the helper's stream, come first.
+            try await harness.run(for: 60)
+            let edit = "alpha, edited on the server\n"
+            harness.host.writeFile("docs/a.txt", text: edit)
+            Self.changeTheServer(harness)
+            try await harness.run(for: Self.quiet)
+            #expect(
+                await harness.indexRow("docs/a.txt")?.size == Int64(edit.utf8.count),
+                "R40: the edit inside the folder reached the index")
+            await Self.expectConverged(harness)
         }
+    }
+
+    /// Opens `docs` as Finder does, so it is `viewed`, and puts in the mount everything the
+    /// system then holds: `docs`, its two files and the three at the top. Answers each
+    /// path's identifier.
+    private static func openDocsAndPlaceTheReplica(_ harness: ResilienceHarness) async throws
+        -> [String: String]
+    {
+        let locationID = harness.location.id
+        let runtime = try await harness.currentRuntime()
+        let docs = try await runtime.identifier(forPath: "docs").identifier
+        try await harness.perform("opening docs in Finder") {
+            _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+        }
+        var held: [String: String] = ["docs": docs]
+        try harness.replica.placeInMount(
+            "docs", identifier: docs, locationID: locationID, isDirectory: true)
+        for name in ["README.txt", "notes.txt", "old.txt", "docs/a.txt", "docs/b.txt"] {
+            let identifier = try await runtime.identifier(forPath: name).identifier
+            try harness.replica.placeInMount(name, identifier: identifier, locationID: locationID)
+            held[name] = identifier
+        }
+        return held
     }
 
     /// **R40**, a start that cannot empty the index: the file will not open for writing at

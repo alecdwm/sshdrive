@@ -607,6 +607,11 @@ Over the existing connection:
       and only one attempt runs at a time. A stream that comes up on a connection that has since
       been replaced is stopped rather than installed, and a reconnect ends any attempt still
       waiting for `ready` on the old one.
+    - **A stream that comes up is sent the root set as it is then.** It was started with the set
+      as it was, and a cycle sends a new set only to a stream that is running, so a set that
+      changed before `ready` - a rebuild's walk putting the viewed set back while the
+      reconnect's stream starts, a folder opened - would reach the helper only at the next
+      cycle, ten minutes away on an idle location (`R42`).
     - **The silence watchdog.** The helper writes a heartbeat every 15 s whether or not anything
       changed, so a running stream that has delivered nothing at all for **60 s** on the agent's
       monotonic clock is dead: a helper that hung, or a channel that stalled under a connection
