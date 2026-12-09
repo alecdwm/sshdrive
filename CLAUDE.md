@@ -464,6 +464,8 @@ in brackets is a page of `docs/design/`.
 
 177. **`unmount` drops what is not uploaded.** The domain goes in the system's remove-all mode, which takes the replica, the cache and every change in the pending set, so `unmount` counts `unsentChanges` as `set` does and refuses while there are any, unless `--force`, whose warning is printed with no `-v` (`cli.md`).
 
+178. **A `pins.json` write that fails has to be seen and made again.** The reconcile walk after a restore takes the pin markers from that file, so a copy older than the index brings back markers the user cleared and loses ones they set. A failed write is logged at error level once (`pinsSidecarFailure`), shown by `status` (`pinsCopy`), and made again by every eviction pass, `cacheTTL never` included, and by the next marker change. The failure is held in memory only (`pinning.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

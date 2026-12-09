@@ -3,6 +3,7 @@ import AgentRuntime
 import AgentRuntimeTestSupport
 import Config
 import Foundation
+import Logging
 import SFTP
 import SSHProcess
 import Secrets
@@ -3293,6 +3294,87 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             (quiet["warnings"] as? [String])?.isEmpty == true,
             "Q37: with nothing pending there is nothing to warn of")
+    }
+}
+
+// MARK: - Q38: a `pins.json` that cannot be written
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q38** - a `pins.json` that cannot be written is logged once and shown by
+    /// `status`, and the next eviction pass or marker change writes it again.
+    ///
+    /// The file is the copy the reconcile walk takes the pin markers from after a restore
+    /// (docs/design/pinning.md), so a write that fails must not go unnoticed. With a
+    /// directory where `pins.json` goes, `pin nas Documents` still succeeds, since the
+    /// index is the authority; the failure is logged at error level, and `status` carries
+    /// the error and the time it started, which an eviction pass that fails again five
+    /// minutes later keeps, without a second error line. With the path free, the next
+    /// pass writes the file and `status` is clear. Blocked again, `unpin nas Documents`
+    /// cannot write it, and the `pin` of `Documents/Reports` once it is free writes the
+    /// whole list, which no longer has `Documents`.
+    @Test func q38APinsCopyThatCannotBeWrittenIsShownAndWrittenAgain() async throws {
+        let capture = LogCapture()
+        capture.install()
+        defer { capture.uninstall() }
+        let harness = try AgentHarness()
+        let added = try await harness.control("debug.fake.add", ["name": "nas", "files": "3"])
+        let id = try #require(added["id"] as? String)
+        let pinsURL = try harness.environment.container.pinsURL(locationID: id)
+        // The passes are the scenario's own, not the five-minute timer's.
+        let evictor = try #require(await harness.manager.evictor(locationID: id))
+        await evictor.stop()
+        // A directory where `pins.json` goes, which no write can replace.
+        func block() throws {
+            try? FileManager.default.removeItem(at: pinsURL)
+            try FileManager.default.createDirectory(
+                at: pinsURL.appendingPathComponent("in-the-way"),
+                withIntermediateDirectories: true)
+        }
+        func unblock() throws { try FileManager.default.removeItem(at: pinsURL) }
+        func pinsCopy() async throws -> [String: Any]? {
+            let report = try await harness.control("status", ["name": "nas"])
+            let row = try #require((report["locations"] as? [[String: Any]])?.first)
+            return row["pinsCopy"] as? [String: Any]
+        }
+        func written() throws -> [[String]] {
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: pinsURL))
+            return AgentScenarios.EvictionAndPinScenarios.markerPairs(
+                object as? [String: Any] ?? [:])
+        }
+
+        try block()
+        _ = try await harness.control("pin", ["name": "nas", "path": "Documents"])
+        let failed = try #require(try await pinsCopy(), "Q38: status shows the failed write")
+        let since = try #require(failed["since"] as? Double)
+        #expect((failed["error"] as? String)?.isEmpty == false)
+
+        harness.clock.advance(300)
+        _ = await evictor.runPass(reason: "q38")
+        #expect(
+            try await pinsCopy()?["since"] as? Double == since,
+            "Q38: a pass that fails again keeps the time the failure started")
+        // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture.
+        #if !canImport(os)
+            let errors = capture.messages(category: Log.Category.agent, level: .error)
+                .filter { $0.hasPrefix(id) && $0.contains("pins.json cannot be written") }
+            #expect(errors.count == 1, "Q38: one error line, not one per pass")
+        #endif
+
+        try unblock()
+        _ = await evictor.runPass(reason: "q38")
+        #expect(try await pinsCopy() == nil, "Q38: the pass wrote it, and status is clear")
+        #expect(try written() == [["Documents", "pinned"]])
+
+        try block()
+        _ = try await harness.control("unpin", ["name": "nas", "path": "Documents"])
+        #expect(try await pinsCopy() != nil, "Q38: the unpin could not write it")
+        try unblock()
+        _ = try await harness.control("pin", ["name": "nas", "path": "Documents/Reports"])
+        #expect(try await pinsCopy() == nil, "Q38: the next marker change wrote it")
+        #expect(
+            try written() == [["Documents/Reports", "pinned"]],
+            "Q38: the whole list, without the marker the failed write had to drop")
     }
 }
 

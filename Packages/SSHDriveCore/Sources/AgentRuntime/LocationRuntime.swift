@@ -104,6 +104,10 @@ public actor LocationRuntime {
     /// How many times that has happened, for `status` ("3 kept files were evicted outside
     /// SSH Drive and re-downloaded").
     public var keptEvictedOutside = 0
+    /// A `pins.json` write that failed, while every write since has failed too: the error,
+    /// and the wall-clock time of the first failure. `status` shows it, and every eviction
+    /// pass writes the file again until a write succeeds (`retryPinsSidecar`).
+    public var pinsSidecarFailure: (error: String, since: Double)?
 
     /// The change-detection tier ladder for this location, owned by `ChangeDetector` and
     /// kept here so `status` can answer for a location whose detector is not running.
@@ -1802,6 +1806,8 @@ public actor LocationRuntime {
         public var channelBudget: ChannelBudget = .unrestricted
         /// The paths the last cycle found awaiting an upload (`pendingPaths`).
         public var pendingPaths: Set<Data> = []
+        /// The `pins.json` write that is failing (`pinsSidecarFailure`).
+        public var pinsSidecarFailure: (error: String, since: Double)?
         /// What this start did to the index and the walk after it, as a sentence and as
         /// `recoveryReport`; nil after a start that found the index sound and owed no walk.
         public var recoveryLine: String?
@@ -1828,6 +1834,7 @@ public actor LocationRuntime {
         facts.lastWatchCycle = lastWatchCycle
         facts.keptEvictedOutside = keptEvictedOutside
         facts.pendingPaths = pendingPaths
+        facts.pinsSidecarFailure = pinsSidecarFailure
         facts.recoveryLine = IndexReconcile.statusLine(start: startRecovery, walk: walkRecovery)
         if facts.recoveryLine != nil { facts.recovery = recoveryReport }
         return facts

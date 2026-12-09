@@ -852,6 +852,7 @@ is a stub of ours:
 | Q35 | `set helper off` on a location with no connection saves the removal in `config.json`, and the next connection makes it, once |
 | Q36 | A location with `helper off` or a `watchMode` below tier 2 on the same account keeps neither `set helper off` nor `remove` from taking the helper off the server |
 | Q37 | `unmount` is refused while uploads are pending, and with `--force` removes the domain and says how many changes it lost |
+| Q38 | A `pins.json` that cannot be written is logged once and shown by `status`, and the next eviction pass or marker change writes it again |
 
 ## What stays a manual check
 

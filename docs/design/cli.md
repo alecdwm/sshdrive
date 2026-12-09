@@ -499,7 +499,9 @@ form. The first line is name, destination, mounted, state word and cache TTL. Be
 6. change-detection tier with cadence, cycle and root counts, its last cycle, the directories it
    cannot list, and those a sweep cannot read
 7. cache and the next eviction pass
-8. pins
+8. pins, with a `note:` under them while `pins.json` cannot be written
+   ([pinning](pinning.md#where-markers-live)), which `status --json` carries as `pinsCopy`: the
+   error and the time of the first failure
 9. held deletions
 10. last connection error, or why the location did not start
 11. host-key advice: `sshdrive auth <name>`, after `ssh-keygen -R` for a changed key
