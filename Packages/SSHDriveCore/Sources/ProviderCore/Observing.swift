@@ -56,6 +56,6 @@ public protocol ProviderDomainSignalling: AnyObject {
     /// `disconnect(reason:options: .temporary)`: the one case where the extension, not the
     /// agent, changes domain state (docs/design/components.md).
     func disconnect(reason: String)
-    /// Lifts a disconnect a previous instance may have left behind (`MQ-074`).
+    /// Lifts the disconnect this instance made, once the agent answers again (`MQ-074`).
     func reconnect()
 }

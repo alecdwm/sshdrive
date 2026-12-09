@@ -50,8 +50,8 @@ public final class ProviderService {
         reader.askAgent = { [weak self] done in
             guard let self else { return done(nil) }
             self.agent.indexReady { ready in
-                // A reply of any kind is proof the agent is there, so lift a disconnect a
-                // previous instance may have left on the domain. `nil` is not a reply: it
+                // A reply of any kind is proof the agent is there, so lift the disconnect
+                // this instance made when an earlier call failed. `nil` is not a reply: it
                 // is the agent being out of reach.
                 if ready != nil { self.noteAgentReachable() }
                 done(ready)
@@ -89,14 +89,22 @@ public final class ProviderService {
         signalling?.disconnect(reason: Self.agentMissingMessage)
     }
 
-    /// The agent answered, so lift any disconnect on this domain (`MQ-074`).
+    /// The agent answered, so lift the disconnect this instance made, and only that one
+    /// (`MQ-074`).
     ///
-    /// Unconditional, not guarded on this instance having set it: the disconnect survives
-    /// the instance that set it, so a fresh instance has to clear one it never made.
+    /// The agent disconnects a domain too, while its location is stopped on something
+    /// only the user can end, and an instance that was already running when it did hears
+    /// from the agent again: lifting that disconnect would hand the domain back for the
+    /// agent to disconnect again at the next request, and Finder's sentence would flicker.
+    /// A disconnect an instance that has gone left behind is the agent's to lift: when it
+    /// starts a runtime, and at its look at the domains every minute
+    /// (docs/design/offline.md).
     public func noteAgentReachable() {
         reachabilityLock.lock()
+        let madeOne = disconnected
         disconnected = false
         reachabilityLock.unlock()
+        guard madeOne else { return }
         signalling?.reconnect()
     }
 

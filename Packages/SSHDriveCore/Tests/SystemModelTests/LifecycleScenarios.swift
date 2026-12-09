@@ -20,9 +20,9 @@ final class LifecycleScenarios: XCTestCase {
     ///
     /// `MQ-073`: the system kills an idle instance and the extension's XPC connection
     /// invalidates **as part of that teardown**, so an invalidation handler cannot be read
-    /// as "the agent has gone". The domain must not be disconnected, and the next
-    /// instance's `indexReady` calls `reconnect()` unconditionally - because the
-    /// disconnect outlives the instance that made it (`MQ-074`).
+    /// as "the agent has gone". The domain must not be disconnected, and the next instance
+    /// leaves its connection alone: an instance lifts only a disconnect it made itself
+    /// (F22), and one that an instance that has gone left behind is the agent's to lift.
     func testC1_KillingAnIdleInstanceDoesNotDisconnectTheDomain() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("a.txt")
@@ -32,20 +32,21 @@ final class LifecycleScenarios: XCTestCase {
         domain.killIdleInstance()
         XCTAssertFalse(domain.isDisconnected, "MQ-073: an invalidation is not a missing agent")
 
-        // The next call brings up a fresh instance, which lifts anything left behind.
+        // The next call brings up a fresh instance, which made no disconnect to lift.
         domain.signalWorkingSet()
         XCTAssertFalse(domain.isDisconnected)
-        XCTAssertTrue(domain.calls.contains(.reconnect), "MQ-074: unconditionally")
+        XCTAssertFalse(domain.calls.contains(.reconnect), "F22: only its own")
         XCTAssertEqual(harness.finderListing(), ["a.txt"])
     }
 
     /// **The bite-proof.** The one line version 0.1.0 had: the invalidation handler called
     /// `noteAgentUnreachable()`, which is the extension's own `disconnect(reason:)`.
     ///
-    /// `MQ-040`: the domain goes permanently disconnected. `MQ-041`: the replica listing
-    /// and a queued write survive it, so nothing looks broken - and every fetch fails for
-    /// good, which is exactly how it shipped. `MQ-074`: only a fresh instance's
-    /// `indexReady` lifts it, which is why the reconnect call may not be conditional.
+    /// `MQ-040`: the domain goes disconnected. `MQ-041`: the replica listing and a queued
+    /// write survive it, so nothing looks broken - and every fetch fails for good, which is
+    /// exactly how it shipped. The system starts no instance for a disconnected domain
+    /// (`MQ-091`), so no instance hears from the agent again to lift it: the agent's look
+    /// at its domains does (F21).
     func testC1_TheOldInvalidationHandlerDisconnectedTheDomainForGood() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("a.txt")

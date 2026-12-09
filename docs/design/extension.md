@@ -86,9 +86,11 @@ and prints the same instruction.
 
 The agent disconnects a domain too, while its location is stopped on something only the user can
 end ([offline](offline.md#when-disconnectreason-is-used)). The system starts no extension for a
-disconnected domain (MQ-091), so a new instance never meets the agent's disconnect. An instance
-that was already running and gets a reply reconnects the domain, and the agent disconnects it
-again at the next request that reaches it.
+disconnected domain (MQ-091), so a new instance never meets the agent's disconnect, and an
+instance that was already running leaves it alone when it hears from the agent: an instance
+reconnects only a disconnect it made itself, when a later call of its own reaches the agent.
+Lifting the agent's would hand the domain back for the agent to disconnect again at the next
+request that reaches it, and Finder's sentence would flicker.
 
 A connection that *invalidates* is not the same thing: the system kills idle extension instances
 and the connection invalidates as part of that teardown, so disconnecting from the invalidation
