@@ -92,11 +92,30 @@ public final class AgentHarness: @unchecked Sendable {
             controlSocketDirectory: container.appendingPathComponent("sockets").path)
         configure(&environment)
         self.environment = environment
+        // `config.json` in this container, through a writer `configWritable` can stop.
+        let configWrites = ConfigWrites()
+        self.configWrites = configWrites
+        let config = ConfigAccess(
+            store: ConfigStore(url: try GroupContainer.configURL()) { data, url in
+                try configWrites.check()
+                try ConfigStore.atomicWrite(data, to: url)
+            })
         // The askpass broker and keychain (docs/design/secrets.md). The default one is
         // built from the environment's own store with no askpass program and no `ssh` to
         // resolve with, which is right for every scenario that never spawns one; a
         // scenario that drives `add` end to end hands in its own (see `AddFlowScenarios`).
-        self.manager = DomainManager(environment: environment, secrets: secrets)
+        self.manager = DomainManager(environment: environment, secrets: secrets, config: config)
+    }
+
+    private let configWrites: ConfigWrites
+
+    /// Whether a save of `config.json` succeeds. A scenario turns it off to see what a
+    /// command does when the file cannot be written, as on a full disk: every save fails
+    /// and reads go on answering what was last saved. A read-only container would not do,
+    /// because the release workflow runs the suite as root.
+    public var configWritable: Bool {
+        get { configWrites.writable }
+        set { configWrites.writable = newValue }
     }
 
     /// The containers of the harnesses made since `removeContainers()` last ran.
@@ -263,6 +282,21 @@ public final class AgentHarness: @unchecked Sendable {
         // One more pass either way, so a caller that passed no condition still gets the
         // few turns the default promises.
         if !settled { for _ in 0 ..< 20 { await Task.yield() } }
+    }
+}
+
+/// `AgentHarness.configWritable`, behind a lock: the config queue reads it.
+private final class ConfigWrites: @unchecked Sendable {
+    private let lock = NSLock()
+    private var _writable = true
+
+    var writable: Bool {
+        get { lock.withLock { _writable } }
+        set { lock.withLock { _writable = newValue } }
+    }
+
+    func check() throws {
+        guard writable else { throw CocoaError(.fileWriteOutOfSpace) }
     }
 }
 

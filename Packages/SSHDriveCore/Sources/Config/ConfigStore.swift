@@ -49,10 +49,21 @@ public enum ConfigStoreError: Error, LocalizedError {
 /// instance and serialises access on its own queue.
 public final class ConfigStore {
     private let url: URL
+    /// Puts the encoded file at the URL. `atomicWrite` everywhere but in a scenario,
+    /// which hands in one that can fail the way a full disk does.
+    private let write: (Data, URL) throws -> Void
     private var cached: ConfigFile?
 
-    public init(url: URL) {
+    public init(
+        url: URL, write: @escaping (Data, URL) throws -> Void = ConfigStore.atomicWrite(_:to:)
+    ) {
         self.url = url
+        self.write = write
+    }
+
+    /// Writes atomically, so a crash mid-write never leaves a half-parsed config.
+    public static func atomicWrite(_ data: Data, to url: URL) throws {
+        try data.write(to: url, options: .atomic)
     }
 
     public convenience init() throws {
@@ -81,14 +92,15 @@ public final class ConfigStore {
         return file
     }
 
-    /// Writes atomically, so a crash mid-write never leaves a half-parsed config.
+    /// Writes the file and, only once that has worked, caches it: a save that fails
+    /// leaves `load()` answering what is on disk.
     public func save(_ file: ConfigFile) throws {
         try FileManager.default.createDirectory(
             at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.prettyPrinted, .sortedKeys]
         let data = try encoder.encode(file)
-        try data.write(to: url, options: .atomic)
+        try write(data, url)
         cached = file
     }
 

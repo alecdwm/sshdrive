@@ -255,16 +255,11 @@ public enum LocationCommands {
             // With the config entry gone, the items the collect connection used are settled
             // as `remove` settles a removed location's (`KeychainCleanup`): an item another
             // location names or can use stays.
-            let keychain = await KeychainCleanup.run(
-                named: Set(created.secrets), command: "add",
-                manager: AgentCommandContext.manager)
-            if !keychain.removed.isEmpty {
-                terminal.narrate(
-                    "Keychain items removed: \(keychain.removed.joined(separator: ", "))")
-            }
-            for kept in keychain.kept {
-                terminal.narrate("Keychain item kept: \(kept.item) (\(kept.reason))")
-            }
+            narrate(
+                await KeychainCleanup.run(
+                    named: Set(created.secrets), command: "add",
+                    manager: AgentCommandContext.manager),
+                to: terminal)
             // The wire carries status classes, not errno, so the one thing
             // `add` can usefully say about a `NO_SUCH_FILE` here is which path it was: at
             // this point authentication has already succeeded, so a missing root is a
@@ -275,6 +270,19 @@ public enum LocationCommands {
                         + "\(LocationCommands.destinationText(created)). Nothing was added.")
             }
             throw error
+        }
+    }
+
+    /// What the keychain step did, as `-v` prints it, for a command that fails after it
+    /// and so has no reply to carry it.
+    private static func narrate(
+        _ keychain: (removed: [String], kept: [KeychainCleanup.Plan.Kept]), to terminal: CommandRelay
+    ) {
+        if !keychain.removed.isEmpty {
+            terminal.narrate("Keychain items removed: \(keychain.removed.joined(separator: ", "))")
+        }
+        for kept in keychain.kept {
+            terminal.narrate("Keychain item kept: \(kept.item) (\(kept.reason))")
         }
     }
 
@@ -651,8 +659,10 @@ public enum LocationCommands {
         }
 
         // The items the location named under its old settings that the new collect
-        // connection did not use. They are settled once the change has gone through.
+        // connection did not use, settled once the change has gone through, and the ones
+        // it stored that the old settings did not name, settled if the change is not saved.
         var released: Set<String> = []
+        var collected: Set<String> = []
         if key.requiresCollectConnection {
             // host, user, port and identity change what the stored secrets are keyed on
             // or which key is offered, so they re-run the collect connection `add` makes,
@@ -667,10 +677,34 @@ public enum LocationCommands {
                         ?? "Could not authenticate with the new setting; nothing was changed.")
             }
             updated.agentDependent = outcome.agentDependent
-            // It names what both connections used until the change has gone through, so
-            // a failed `set` deletes nothing and, once saved, leaves every item named.
+            // Saved naming what both connections used, so a `set` that fails after the
+            // save leaves every item named until the change has gone through.
             updated.secrets = Array(Set(updated.secrets + outcome.storedKeys)).sorted()
             released = Set(location.secrets).subtracting(outcome.storedKeys)
+            collected = Set(outcome.storedKeys).subtracting(location.secrets)
+        }
+
+        // Saved before anything is torn down, because the teardown cannot be undone:
+        // removing the domain drops the replica, every cached file and any pending upload,
+        // and a new remote path deletes the index. A save that fails leaves the location
+        // running and mounted with its old settings and its old `secrets`, and the items
+        // the collect connection stored are settled as a failed `add` settles its own.
+        let saved = updated
+        do {
+            try await AgentCommandContext.manager.mutateConfiguration { file in
+                if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
+                    file.locations[index] = saved
+                }
+            }
+        } catch {
+            if !collected.isEmpty {
+                narrate(
+                    await KeychainCleanup.run(
+                        named: collected, command: "set", manager: AgentCommandContext.manager),
+                    to: CommandRelay(relay, arguments: arguments))
+            }
+            throw SSHDriveAgentError.notImplemented.asNSError(
+                "Could not save config.json: \(error.localizedDescription) Nothing was changed.")
         }
 
         // `helper off` stops the stream and removes the binary on the next connection.
@@ -695,12 +729,6 @@ public enum LocationCommands {
         if key.dropsIndex, let url = try? GroupContainer.domainURL(locationID: location.id) {
             // A new root invalidates every path in the index.
             try? FileManager.default.removeItem(at: url)
-        }
-        let saved = updated
-        try await AgentCommandContext.manager.mutateConfiguration { file in
-            if let index = file.locations.firstIndex(where: { $0.id == saved.id }) {
-                file.locations[index] = saved
-            }
         }
         // The eviction loop reads the TTL on every pass, and a mounted location
         // gets a fresh evictor from `runtime(for:)` below; this covers the unmounted case
