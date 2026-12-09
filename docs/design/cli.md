@@ -94,6 +94,12 @@ In order, `add`:
    capability report is printed. It says so if the helper will be deployed
    ([change detection](change-detection.md), tier 2).
 
+An `add` that fails at step 5, on a `--remote-path` the server does not have for one, removes the
+domain, the config entry and the domain directory again, and the keychain items its collect
+connection used are decided as [`remove`](#remove) decides a removed location's: an item no
+location names or can use is deleted, and one a location can use stays and is recorded on that
+location. `-v` prints the items deleted, and each item kept with the reason.
+
 ### `list`, `show`
 
 `list [--json]` prints one row per location: name, host, secrets, mounted, TTL, state.

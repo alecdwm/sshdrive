@@ -3,8 +3,9 @@ import Config
 import Secrets
 import SSHProcess
 
-/// Which keychain items `sshdrive remove` deletes, and which of the items a location used
-/// before a `set` of its host, user, port or identity (docs/design/cli.md).
+/// Which keychain items are deleted when a location stops naming them: on `remove`, on a
+/// `set` of the host, user, port or identity, and on an `add` that fails after its collect
+/// connection (docs/design/cli.md).
 ///
 /// Items are keyed on what `ssh -G` resolves, never on a location (docs/design/secrets.md),
 /// so one item answers every location that resolves to the same account or offers the same
@@ -15,9 +16,10 @@ import SSHProcess
 /// `auth` stored the item. So an item a removed location named is deleted only when no
 /// remaining location names it **and** none can be answered from it, read off `ssh -G` of
 /// the location and of each hop it reaches its server through. When that cannot be read
-/// for a remaining location, every item still in question is kept. An item a location
-/// named before a `set` is decided the same way, with that location, under its new
-/// settings, among the remaining ones.
+/// for a remaining location, every item still in question is kept. The items a location
+/// named before a `set` are decided the same way, with that location, under its new
+/// settings, among the remaining ones, and so are the items the collect connection of an
+/// `add` that failed used, against the locations there were before it.
 public enum KeychainCleanup {
 
     /// What one remaining location can be answered from.
