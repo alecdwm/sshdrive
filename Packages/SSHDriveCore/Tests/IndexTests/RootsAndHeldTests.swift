@@ -743,6 +743,39 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertNoThrow(try IndexWriter.truncateDatabaseFiles(at: lonely))
     }
 
+    /// A file whose header is not SQLite's fails the open as no database at all, which is
+    /// what the agent empties and builds again; a file it may not read fails it as
+    /// something else, which says nothing about what the file holds. A writer that never
+    /// opened throws on every call, as a closed one does.
+    func testOnlyAFileThatIsNoDatabaseIsReadAsOne() throws {
+        let junk = directory.appendingPathComponent("junk.sqlite")
+        try Data(repeating: 0x5a, count: 4096).write(to: junk)
+        XCTAssertThrowsError(try IndexWriter(path: junk.path)) { error in
+            XCTAssertEqual(
+                (error as? SQLiteConnection.SQLiteError)?.meansTheFileIsNotADatabase, true,
+                "\(error)")
+        }
+        if getuid() != 0 {
+            let locked = directory.appendingPathComponent("locked.sqlite")
+            _ = try IndexWriter(path: locked.path)
+            try FileManager.default.setAttributes(
+                [.posixPermissions: 0o000], ofItemAtPath: locked.path)
+            defer {
+                try? FileManager.default.setAttributes(
+                    [.posixPermissions: 0o644], ofItemAtPath: locked.path)
+            }
+            XCTAssertThrowsError(try IndexWriter(path: locked.path)) { error in
+                XCTAssertEqual(
+                    (error as? SQLiteConnection.SQLiteError)?.meansTheFileIsNotADatabase, false,
+                    "\(error)")
+            }
+        }
+        let unopened = IndexWriter(unopenedAt: junk.path)
+        XCTAssertFalse(unopened.isOpen)
+        XCTAssertThrowsError(try unopened.integrityCheck())
+        XCTAssertFalse(unopened.isReconciling)
+    }
+
     /// A file that is there and cannot be written is not skipped: the truncate throws
     /// before it has emptied any of the three, so the database is neither opened again as it
     /// was nor emptied beside a WAL the next open would replay into it.

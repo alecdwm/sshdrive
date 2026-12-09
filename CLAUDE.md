@@ -440,6 +440,8 @@ in brackets is a page of `docs/design/`.
 
 165. **A dropped runtime closes its index.** `dropRuntime` and `shutdownAll` close the writer and the status reader once the transport is down. Otherwise a runtime that a call still holds keeps the lock record and `-shm` mapping that the next runtime's truncate needs. A call that reaches a dropped runtime fails `SQLITE_MISUSE` instead (R40) (`item-index.md`).
 
+166. **An index SQLite cannot read is rebuilt by the start, and one it cannot open for any other reason is not.** Only `SQLITE_NOTADB` and `SQLITE_CORRUPT` from the open give the runtime a writer that never opened (`IndexWriter(unopenedAt:)`). The recovery reads that as unopenable: the file is emptied under its own inode, the backup goes in, and the walk is owed. A lock, a permission or an I/O error throws and the location does not start, because emptying an index another process holds locked loses a healthy one (R41) (`item-index.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

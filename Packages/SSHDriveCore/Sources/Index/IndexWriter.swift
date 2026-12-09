@@ -35,7 +35,18 @@ public final class IndexWriter {
         try applySchema()
     }
 
-    /// Whether the connection is open: false once `close()` has run.
+    /// A writer with no connection, for an index SQLite will not read as a database
+    /// (`SQLiteError.meansTheFileIsNotADatabase`): every call throws as after `close()`.
+    /// The agent's recovery reads it as an index that cannot be opened at all, empties
+    /// the file and opens it again (`IndexReconcile.health(of:)`).
+    public init(unopenedAt path: String, clock: @escaping () -> StoredTime = IndexWriter.wallClock) {
+        self.path = path
+        self.clock = clock
+        self.connection = SQLiteConnection(closedAt: path)
+    }
+
+    /// Whether the connection is open: false once `close()` has run, and for a
+    /// writer that never opened.
     public var isOpen: Bool { !connection.isClosed }
 
     /// Closes the connection now (`SQLiteConnection.close()`), for a caller about to

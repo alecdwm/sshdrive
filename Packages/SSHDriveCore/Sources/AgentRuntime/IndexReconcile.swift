@@ -39,17 +39,19 @@ enum IndexReconcile {
         /// usable, so the backup goes in through the online backup API and the file keeps
         /// its inode.
         case corrupt
-        /// `IndexWriter(path:)` itself threw: a truncated header, a not-a-database file,
-        /// a disk that will not give us the page. There is no connection to restore into,
-        /// so the file and its sidecars are truncated first.
+        /// `IndexWriter(path:)` itself threw. There is no connection to restore into, so
+        /// the file and its sidecars are truncated first. A runtime gets here only for a
+        /// file SQLite reads as no database at all - a header that is not SQLite's, a
+        /// malformed page - which leaves it a writer that never opened
+        /// (`IndexWriter(unopenedAt:)`); `probe` reports every open that fails as this.
         case unopenable
     }
 
-    /// The health of an index the caller has already opened. A nil writer is the
-    /// "cannot open at all" case, which only the caller can observe, since it is
-    /// `IndexWriter(path:)` that throws.
+    /// The health of an index the caller has already opened. A nil writer, or one that
+    /// never opened, is the "cannot open at all" case, which only the caller can observe,
+    /// since it is `IndexWriter(path:)` that throws.
     static func health(of writer: IndexWriter?) -> IndexHealth {
-        guard let writer else { return .unopenable }
+        guard let writer, writer.isOpen else { return .unopenable }
         do {
             return try writer.integrityCheck() ? .healthy : .corrupt
         } catch {

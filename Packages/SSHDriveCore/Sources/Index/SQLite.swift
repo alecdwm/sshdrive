@@ -23,6 +23,15 @@ public final class SQLiteConnection {
         public let code: Int32
         public let message: String
         public var errorDescription: String? { "SQLite error \(code): \(message)" }
+
+        /// Whether SQLite answered that the file holds no database it can read: a header
+        /// that is not SQLite's (`SQLITE_NOTADB`), or a malformed page
+        /// (`SQLITE_CORRUPT`). A lock, a permission or an I/O error says nothing about what
+        /// the file holds, and is never this.
+        public var meansTheFileIsNotADatabase: Bool {
+            let primary = code & 0xff
+            return primary == SQLITE_NOTADB || primary == SQLITE_CORRUPT
+        }
     }
 
     /// The open database, nil once `close()` has run: every call that would hand SQLite a
@@ -43,6 +52,12 @@ public final class SQLiteConnection {
             throw SQLiteError(code: SQLITE_MISUSE, message: "the database connection is closed")
         }
         return handle
+    }
+
+    /// A connection that never opened, for a file SQLite would not read: every call
+    /// throws as on a closed one (`IndexWriter(unopenedAt:)`).
+    public init(closedAt path: String) {
+        self.path = path
     }
 
     public init(path: String, mode: OpenMode) throws {
