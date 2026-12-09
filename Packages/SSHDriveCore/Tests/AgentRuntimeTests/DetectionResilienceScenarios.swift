@@ -1805,6 +1805,200 @@ extension AgentScenarios {
             (try? await harness.currentRuntime().unreadableDirectories()) ?? []
         }
 
+        // MARK: H24 - a directory's listing error stays until it lists
+
+        /// **H24** - a directory whose listing fails for a reason of its own stays on
+        /// `status` until a listing of it succeeds, it is deleted, or the root set no
+        /// longer watches it, and an agent restart keeps it.
+        ///
+        /// At tier 1 a directory is listed only when a sweep finds a change in it, so the
+        /// cycles after a failed listing list nothing there, and an error that lasted only
+        /// as long as its cycle would be gone from `status` within a minute while the
+        /// directory still could not be listed. The SFTP server refuses `docs/A` while the
+        /// sweep's `find` reads it, as an ACL or a chroot can arrange.
+        @Test func h24ADirectorysListingErrorStaysUntilItLists() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/A")
+                host.writeFile("docs/A/a.txt", text: "alpha\n")
+                // A sibling, so that losing docs/A does not empty docs, which the guard
+                // would hold.
+                host.writeFile("docs/keep.txt", text: "kept\n")
+                try await Self.control(harness, "pin", ["name": "nas", "path": "docs"])
+                try await harness.run(for: 130)
+                #expect(await harness.indexRow("docs/A/a.txt") != nil, "H24: the pin was listed")
+
+                // A file written into docs/A is a hit there, and the listing is refused.
+                let refused = "\(host.root)/docs/A"
+                host.sftp.denied.insert(refused)
+                host.writeFile("docs/A/b.txt", text: "bravo\n")
+                let named = try await harness.run(
+                    until: { await Self.listingErrors(harness).map(\.path) == ["docs/A"] },
+                    within: 300)
+                #expect(named, "H24: status names docs/A")
+                let first = await Self.listingErrors(harness)
+                #expect(first.first?.error == "Permission denied.", "H24: \(first)")
+
+                // Cycles that list nothing there, and an agent restart, leave it named,
+                // with the time its listing first failed.
+                try await harness.run(for: 700)
+                var now = await Self.listingErrors(harness)
+                #expect(Self.same(now, first), "H24: ten minutes of cycles later: \(now)")
+                try await harness.restartAgent()
+                try await harness.run(for: 130)
+                now = await Self.listingErrors(harness)
+                #expect(Self.same(now, first), "H24: after an agent restart: \(now)")
+                #expect(await harness.indexRow("docs/A/b.txt") == nil, "H24: b.txt not seen yet")
+
+                // Readable again: the next change found in docs/A lists it, the file it
+                // could not take in arrives, and the error goes.
+                host.sftp.denied.remove(refused)
+                host.writeFile("docs/A/c.txt", text: "charlie\n")
+                let listed = try await harness.run(
+                    until: { await harness.indexRow("docs/A/c.txt") != nil }, within: 300)
+                #expect(listed, "H24: docs/A is listed once it can be")
+                #expect(await harness.indexRow("docs/A/b.txt") != nil, "H24: with b.txt")
+                #expect(await Self.listingErrors(harness).isEmpty, "H24: and its error has gone")
+
+                // Refused again, then unpinned with a.txt still cached: docs/A holds a
+                // materialized file, so it is a root of its own and keeps its error. Once
+                // the file is evicted nothing watches docs/A, and the error goes.
+                let location = harness.location.id
+                let readme = try await harness.currentRuntime()
+                    .identifier(forPath: "README.txt").identifier
+                let cached = try await harness.currentRuntime()
+                    .identifier(forPath: "docs/A/a.txt").identifier
+                harness.replica.setMaterialized([readme, cached], locationID: location)
+                await harness.manager.materializedItemsChanged(locationID: location)
+                host.sftp.denied.insert(refused)
+                host.writeFile("docs/A/d.txt", text: "delta\n")
+                let again = try await harness.run(
+                    until: { await Self.listingErrors(harness).map(\.path) == ["docs/A"] },
+                    within: 300)
+                #expect(again, "H24: refused again")
+                try await Self.control(harness, "unpin", ["name": "nas", "path": "docs"])
+                try await harness.run(for: 130)
+                now = await Self.listingErrors(harness)
+                #expect(now.map(\.path) == ["docs/A"], "H24: unpinned with a file cached: \(now)")
+                harness.replica.setMaterialized([readme], locationID: location)
+                await harness.manager.materializedItemsChanged(locationID: location)
+                now = await Self.listingErrors(harness)
+                #expect(now.isEmpty, "H24: evicted, docs/A is no longer watched: \(now)")
+
+                // Pinned and refused once more, then deleted on the server: the listing of
+                // docs takes its row, and its error with it.
+                try await Self.control(harness, "pin", ["name": "nas", "path": "docs"])
+                host.writeFile("docs/A/e.txt", text: "echo\n")
+                let third = try await harness.run(
+                    until: { await Self.listingErrors(harness).map(\.path) == ["docs/A"] },
+                    within: 300)
+                #expect(third, "H24: refused once more")
+                host.delete("docs/A")
+                let deleted = try await harness.run(
+                    until: { await harness.indexRow("docs/A") == nil }, within: 300)
+                #expect(deleted, "H24: docs/A is deleted")
+                now = await Self.listingErrors(harness)
+                #expect(now.isEmpty, "H24: deleted: \(now)")
+                host.sftp.denied.remove(refused)
+                await Self.expectConverged(harness, "H24")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **H24**, a folder directly in a shallow root. The location root is a root of its
+        /// own, since README.txt is cached there, and is watched one level deep: a file
+        /// written into `private` changes that folder's own entry, the sweep finds it, and
+        /// the agent lists `private`, which the server refuses. The folder is no root, but
+        /// the next change to it gets it listed all the same, so its error stays through
+        /// the cycles that rebuild the root set, and goes when it lists.
+        @Test func h24AFolderInAShallowRootKeepsItsErrorUntilItLists() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("private")
+                try await harness.run(for: 130)
+                #expect(await harness.indexRow("private") != nil, "H24: the folder has a row")
+
+                let refused = "\(host.root)/private"
+                host.sftp.denied.insert(refused)
+                host.writeFile("private/a.txt", text: "alpha\n")
+                let named = try await harness.run(
+                    until: { await Self.listingErrors(harness).map(\.path) == ["private"] },
+                    within: 300)
+                #expect(named, "H24: status names private")
+                try await harness.run(for: 300)
+                var now = await Self.listingErrors(harness)
+                #expect(now.map(\.path) == ["private"], "H24: five minutes of cycles later: \(now)")
+
+                host.sftp.denied.remove(refused)
+                host.writeFile("private/b.txt", text: "bravo\n")
+                let listed = try await harness.run(
+                    until: { await harness.indexRow("private/b.txt") != nil }, within: 300)
+                #expect(listed, "H24: private is listed once it can be")
+                #expect(await harness.indexRow("private/a.txt") != nil, "H24: with a.txt")
+                now = await Self.listingErrors(harness)
+                #expect(now.isEmpty, "H24: and its error has gone: \(now)")
+                await Self.expectConverged(harness, "H24")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// One `cannot list` entry of `status`.
+        struct ListingError: Equatable {
+            var path: String
+            var error: String
+            var firstFailed: Double
+        }
+
+        /// The listing errors `status` reports, from the agent running now.
+        private static func listingErrors(_ harness: ResilienceHarness) async -> [ListingError] {
+            let watch = (try? await status(harness))?["watch"] as? [String: Any] ?? [:]
+            return (watch["listingErrors"] as? [[String: Any]] ?? []).map {
+                ListingError(
+                    path: $0["path"] as? String ?? "?", error: $0["error"] as? String ?? "?",
+                    firstFailed: $0["firstFailed"] as? Double ?? 0)
+            }
+        }
+
+        /// The same directories, errors and first failures, a time of day being placed
+        /// on the wall clock afresh by every `status`.
+        private static func same(_ left: [ListingError], _ right: [ListingError]) -> Bool {
+            left.count == right.count
+                && zip(left, right).allSatisfy {
+                    $0.path == $1.path && $0.error == $1.error
+                        && abs($0.firstFailed - $1.firstFailed) < 1
+                }
+        }
+
+        /// The `status` row of the harness's location, from the agent running now:
+        /// `harness.base` keeps the one it was made with, which a restart has shut down.
+        private static func status(_ harness: ResilienceHarness) async throws -> [String: Any] {
+            let data = try await AgentCommandContext.with(harness.manager) {
+                try await ControlCommands.run(command: "status", arguments: ["name": "nas"])
+            }
+            let report = try JSONSerialization.jsonObject(with: data) as? [String: Any]
+            return (report?["locations"] as? [[String: Any]])?.first ?? [:]
+        }
+
+        /// A command against the agent running now, with the clock driven while it waits.
+        private static func control(
+            _ harness: ResilienceHarness, _ command: String, _ arguments: [String: String]
+        ) async throws {
+            let manager = harness.manager
+            _ = try await harness.perform("sshdrive \(command) \(arguments)") {
+                try await AgentCommandContext.with(manager) {
+                    _ = try await ControlCommands.run(command: command, arguments: arguments)
+                }
+            }
+        }
+
         /// Runs until a sweep has stored a server stamp more than two minutes after `path`
         /// last changed. A sweep's window reaches back at most two minutes before the last
         /// stored stamp, so from then on no sweep prints `path` by its change time.

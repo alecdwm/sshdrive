@@ -120,9 +120,26 @@ re-`readdir` also rewrites the directory's own row from the `lstat` it starts wi
 reaches that directory's row without a listing of its parent.
 
 A directory that cannot be listed (permission denied, a failure status, a connection that has
-gone) costs that directory and nothing else: the cycle lists the rest, and the failure is one of
-the cycle's errors, which `status` prints under the last cycle line
-([cli](cli.md#layout)). So is a listing the guard's re-check could not make.
+gone) costs that directory and nothing else: the cycle lists the rest. A listing the connection
+failed is one of the cycle's errors, which `status` prints under the last cycle line
+([cli](cli.md#layout)); it says nothing about the directory. Any other failure is the
+directory's own. The index keeps it in `listing_errors`, with the time the directory's listing
+first failed and what the last failed listing met, and `status` names the directory until:
+
+- a listing of it succeeds, whatever made it: a cycle, a hit, the guard's re-check, or Finder
+  enumerating it;
+- its row goes, with the deletion that took it
+  ([item index](item-index.md#deleted-rows-are-deleted)); or
+- the root set no longer watches it: it is not a root, it does not sit directly in a shallow root,
+  whose one-level watch sees a change to it, and no recursive pin watch covers it. That is checked
+  whenever the set is rebuilt from the system's list of cached items, at the start of each cycle
+  and whenever that list changes, so a directory unpinned with its files still cached keeps its
+  error until they are evicted. A path whose row is no longer a directory goes then too.
+
+The same goes for a listing the guard's re-check could not make. The errors survive an agent
+restart. A restart changes nothing about the directory, and at tiers 1 and 2 a directory is listed
+only when a change is found in it, so an error the restart dropped would stay off `status` while
+the directory still could not be listed.
 
 Applying events and signalling are both logged at the default level. A mount that takes no change
 is diagnosed by whether events arrived, whether applying them changed anything, and whether the

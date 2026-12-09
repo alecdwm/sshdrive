@@ -116,6 +116,32 @@ final class RootSetTests: XCTestCase {
         XCTAssertFalse(set.isUnderPinRoot(path("Docs")))
     }
 
+    /// What a listing error is kept for: a directory a change can still get listed. That
+    /// is an entry of any reason, a directory a pin's recursive watch covers, and one
+    /// directly in a shallow root, whose watch sees its entry; not one the pin's walk
+    /// prunes, nor one deeper in a shallow root.
+    func testTheSetWatchesItsRootsWhatAPinCoversAndWhatSitsInAShallowRoot() {
+        let set = RootSet(
+            entries: [
+                entry("Photos", [.pinned]), entry("Docs", [.viewed]),
+                entry("Photos/raw/kept", [.viewed]),
+            ],
+            exclusions: [path("Photos/raw")])
+        XCTAssertTrue(set.watches(path("Photos")))
+        XCTAssertTrue(set.watches(path("Photos/2024/June")))
+        XCTAssertTrue(set.watches(path("Docs")))
+        XCTAssertTrue(set.watches(path("Docs/drafts")), "directly in a shallow root")
+        XCTAssertFalse(set.watches(path("Docs/drafts/old")), "two levels below one")
+        XCTAssertTrue(set.watches(path("Photos/raw/kept")))
+        XCTAssertTrue(
+            set.watches(path("Photos/raw/kept/2019")),
+            "directly in a shallow root inside an excluded subtree")
+        XCTAssertFalse(set.watches(path("Photos/raw")), "pruned by the pin's walk")
+        XCTAssertFalse(set.watches(path("Photos/raw/other")))
+        XCTAssertFalse(set.watches(path("Music")), "the location root is no entry here")
+        XCTAssertFalse(set.watches(Data()))
+    }
+
     func testTheLocationRootAsAPinRootContainsEverythingButItself() {
         let set = RootSet(entries: [entry("", [.pinned])])
         XCTAssertTrue(set.isUnderPinRoot(path("anything")))

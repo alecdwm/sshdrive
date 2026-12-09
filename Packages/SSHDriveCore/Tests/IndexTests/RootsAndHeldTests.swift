@@ -442,6 +442,65 @@ final class RootsAndHeldTests: XCTestCase {
             "docs/C moved over the entry already at papers/C, and docs2 is not under docs")
     }
 
+    // MARK: listing_errors
+
+    /// A directory whose listing failed keeps the time of its first failure, which another
+    /// failure does not move, and what the last failure met, until it is forgotten.
+    func testAListingErrorKeepsItsFirstFailureAndItsLastError() throws {
+        let writer = try IndexWriter(path: indexPath)
+        let first = StoredTime(wall: 100, continuous: 40, boot: "boot-1")
+        try writer.noteListingError(path: bytes("docs/B"), error: "Permission denied.", at: first)
+        try writer.noteListingError(path: bytes("docs/A"), error: "Failure", at: StoredTime(wall: 150))
+        try writer.noteListingError(
+            path: bytes("docs/B"), error: "Failure",
+            at: StoredTime(wall: 200, continuous: 140, boot: "boot-1"))
+        XCTAssertEqual(
+            try writer.listingErrorRows(),
+            [
+                IndexWriter.ListingErrorRow(
+                    path: bytes("docs/A"), error: "Failure", firstFailed: StoredTime(wall: 150)),
+                IndexWriter.ListingErrorRow(path: bytes("docs/B"), error: "Failure", firstFailed: first),
+            ])
+        try writer.forgetListingError(path: bytes("docs/B"))
+        XCTAssertEqual(try writer.listingErrorRows().map(\.path), [bytes("docs/A")])
+
+        // A new writer on the same file, as an agent restart opens it, and the read-only
+        // reader `status` takes them from.
+        let reopened = try IndexWriter(path: indexPath)
+        XCTAssertEqual(try reopened.listingErrorRows().map(\.path), [bytes("docs/A")])
+        let reader = try IndexReader(path: indexPath)
+        XCTAssertEqual(try reader.listingErrorRows(), try reopened.listingErrorRows())
+    }
+
+    /// A directory's row and its listing error go together, and a move takes the errors
+    /// under it along: one left at the old path names a directory there is no row for,
+    /// and one already at the new path names the directory the move replaced.
+    func testAListingErrorGoesWithItsRowAndMovesWithItsDirectory() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        for (identifier, path) in [("docs", "docs"), ("b", "docs/B"), ("c", "docs/C")] {
+            try writer.upsert(
+                IndexItem(
+                    identifier: identifier, path: bytes(path),
+                    parent: path.contains("/") ? "docs" : IndexWriter.rootIdentifier,
+                    type: "directory"))
+        }
+        for path in ["docs/B", "docs/C", "papers/C", "docs2"] {
+            try writer.noteListingError(path: bytes(path), error: path, at: StoredTime(wall: 10))
+        }
+
+        try writer.delete(identifier: "b")
+        XCTAssertEqual(
+            try writer.listingErrorRows().map(\.path),
+            [bytes("docs/C"), bytes("docs2"), bytes("papers/C")])
+
+        try writer.rewritePaths(from: bytes("docs"), to: bytes("papers"))
+        XCTAssertEqual(
+            try writer.listingErrorRows().map { [String(decoding: $0.path, as: UTF8.self), $0.error] },
+            [["docs2", "docs2"], ["papers/C", "docs/C"]],
+            "docs/C moved over the error already at papers/C, and docs2 is not under docs")
+    }
+
     // MARK: held
 
     func testHoldingAndReleasingOneDeletion() throws {

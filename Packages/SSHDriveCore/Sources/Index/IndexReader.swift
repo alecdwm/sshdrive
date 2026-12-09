@@ -314,6 +314,17 @@ public final class IndexReader {
         return Int(statement.int(0))
     }
 
+    /// The directories whose last listing failed for a reason of their own, in path order
+    /// (docs/design/change-detection.md), for the watch lines of `status`.
+    public func listingErrorRows() throws -> [IndexWriter.ListingErrorRow] {
+        try checkMeta()
+        let statement = try database().prepare(IndexWriter.listingErrorQuery)
+        defer { statement.reset() }
+        var out: [IndexWriter.ListingErrorRow] = []
+        while try statement.step() { out.append(IndexWriter.decodeListingError(statement)) }
+        return out
+    }
+
     /// The change-detection root set (docs/design/root-set.md), least recently listed
     /// first.
     public func rootRows() throws -> [IndexWriter.RootRow] {

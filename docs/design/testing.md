@@ -682,9 +682,10 @@ fault they apply.
 | H18 | The catch-up sweep goes on past a directory it cannot list, and stops when the connection goes |
 | H19 | `stop()` ends the detector's loop wherever it lands |
 | H20 | The catch-up sweep lists a pinned tree as a full tier 0 cycle does |
-| H21 | A cycle reports the directories it could not list, the first three and a count |
+| H21 | A cycle reports the listings the connection failed, the first three and a count, and keeps a directory's own failure as the directory's |
 | H22 | A directory the sweep cannot read is listed once it can |
 | H23 | The sweep names every directory it cannot read |
+| H24 | A directory's listing error stays on `status` until the directory lists, is deleted or is no longer watched, across an agent restart |
 | H27 | A full sweep asked for while a cycle lists runs as soon as that cycle ends |
 
 ### J - remote execution and the helper
@@ -774,7 +775,7 @@ fault they apply.
 | N10 | A stuck location costs its own row, not the report |
 | N11 | A rebuild in progress, and an index that is not there yet |
 | N12 | `status` says what releases a held deletion |
-| N13 | `status` says what the last cycle could not do, a helper batch's included |
+| N13 | `status` names a directory a batch of helper events could not list, until it lists |
 | N14 | Every line about a location names it |
 | N15 | The writers of one `capabilities.json` keep each other's keys |
 

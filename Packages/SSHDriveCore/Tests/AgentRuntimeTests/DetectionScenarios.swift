@@ -1171,13 +1171,15 @@ extension AgentScenarios {
 
         // MARK: H21 - a cycle reports what it could not list
 
-        /// **H21** - a directory a cycle cannot list is one of the cycle's errors, and the
-        /// outcome `status` prints keeps the first three of them and counts the rest.
+        /// **H21** - a cycle says what it could not list, and the outcome `status` prints
+        /// keeps the first three of its errors and counts the rest.
         ///
         /// A listing that fails costs that directory alone and the cycle lists the rest
-        /// (H18), so a cycle can finish with a directory nobody has looked at. That is what
-        /// `status` prints under the last cycle line (docs/design/cli.md), and so is a
-        /// listing the mass-deletion guard's re-check could not make, since that is what
+        /// (H18), so a cycle can finish with a directory nobody has looked at. A failure
+        /// that is the directory's own is kept for it until it lists (H24); one the
+        /// connection caused is one of the cycle's errors, which `status` prints under the
+        /// last cycle line (docs/design/cli.md), and leaves a kept error as it was. So is
+        /// a listing the mass-deletion guard's re-check could not make, since that is what
         /// keeps deletions held. A connection that goes in the middle of a cycle fails
         /// every listing after it, so the outcome carries a few errors and a count, not
         /// one line per directory, and a directory that failed is not counted as listed.
@@ -1207,24 +1209,40 @@ extension AgentScenarios {
                 await detector.status()["lastCycle"] as? [String: Any] ?? [:]
             }
 
-            // `bb` may not be read. The cycle lists the other six and says what it missed.
+            func kept() async -> [String] {
+                await runtime.listingErrors().map {
+                    "\(String(decoding: $0.path, as: UTF8.self)): \($0.error)"
+                }
+            }
+
+            // `bb` may not be read. The cycle lists the other six, and the failure is
+            // `bb`'s own, kept for it rather than counted among the cycle's errors.
             await server.refuseListing(of: "bb", with: .permissionDenied)
             var application = await detector.runCycle(forceFull: true)
-            #expect(application.errors == ["could not list bb: Permission denied."], "H21")
+            #expect(application.errors.isEmpty, "H21: \(application.errors)")
             #expect(application.listedDirectories == 6, "H21: the root and five directories")
+            #expect(await kept() == ["bb: Permission denied."], "H21")
             var last = await lastCycle()
-            #expect(last["errors"] as? [String] == ["could not list bb: Permission denied."])
-            #expect(last["errorCount"] as? Int == 1)
+            #expect(last["errors"] == nil && last["errorCount"] == nil, "H21: \(last)")
 
-            // Readable again: a cycle that met nothing carries no errors at all.
+            // Readable again: the listing takes the kept error away, and a cycle that met
+            // nothing carries no errors at all.
             await server.refuseListing(of: "bb", with: nil)
             application = await detector.runCycle(forceFull: true)
             #expect(application.errors.isEmpty, "H21: \(application.errors)")
+            let afterwards = await kept()
+            #expect(afterwards.isEmpty, "H21: \(afterwards)")
             last = await lastCycle()
             #expect(last["errors"] == nil && last["errorCount"] == nil, "H21: \(last)")
 
-            // The connection goes at `bb`: it and the four directories after it fail, and
-            // the outcome keeps the first three in the order the cycle met them.
+            // `Photos` may not be read either, and then the connection goes at `bb`: it and
+            // the four directories after it fail, and the outcome keeps the first three in
+            // the order the cycle met them. None of that is about a directory, so the
+            // error kept for `Photos` stays as it was.
+            await server.refuseListing(of: "Photos", with: .permissionDenied)
+            _ = await detector.runCycle(forceFull: true)
+            let photos = await runtime.listingErrors()
+            #expect(await kept() == ["Photos: Permission denied."], "H21")
             await server.refuseListing(of: "bb", with: .connectionLost)
             application = await detector.runCycle(forceFull: true)
             let unreachable = ["bb", "ccc", "dddd", "eeeee", "Photos"].map {
@@ -1232,6 +1250,8 @@ extension AgentScenarios {
             }
             #expect(application.errors == unreachable, "H21: \(application.errors)")
             #expect(application.listedDirectories == 2, "H21: the root and a")
+            let stillKept = await runtime.listingErrors()
+            #expect(stillKept == photos, "H21: \(stillKept)")
             last = await lastCycle()
             #expect(
                 last["errors"] as? [String]
@@ -1240,11 +1260,12 @@ extension AgentScenarios {
             #expect(last["errorCount"] as? Int == unreachable.count)
             #expect(last["directoriesListed"] as? Int == 2)
 
-            // 30 of the 40 photos go, which the guard holds. When the re-check is due,
-            // `Photos` may not be read: the cycle's own listing fails, and so does the
+            // 30 of the 40 photos go, which the guard holds. When the re-check is due, the
+            // connection goes at `Photos`: the cycle's own listing fails, and so does the
             // re-check's, which is the one that leaves the deletions held.
             await server.reconnect()
             await server.refuseListing(of: "bb", with: nil)
+            await server.refuseListing(of: "Photos", with: nil)
             for index in 0 ..< 30 {
                 try await fake.apply(
                     .delete(
@@ -1253,13 +1274,14 @@ extension AgentScenarios {
             }
             application = await detector.runCycle(forceFull: true)
             #expect(application.held == 30, "H21: \(application.held)")
-            await server.refuseListing(of: "Photos", with: .permissionDenied)
+            #expect(await kept().isEmpty, "H21: Photos listed, and its error went")
+            await server.refuseListing(of: "Photos", with: .connectionLost)
             harness.clock.advance(MassDeletionGuard.firstRecheck)
             application = await detector.runCycle()
             #expect(
                 application.errors == [
-                    "could not list Photos: Permission denied.",
-                    "re-checking the held deletions: could not list Photos: Permission denied.",
+                    "could not list Photos: The server is unreachable.",
+                    "re-checking the held deletions: could not list Photos: The server is unreachable.",
                 ], "H21: \(application.errors)")
             #expect(application.deleted == 0, "H21: nothing is applied unread")
             #expect(try await runtime.heldReport().count == 30, "H21: still held")

@@ -636,6 +636,22 @@ struct Status: ParsableCommand {
                         print("           and \(errorCount - errors.count) more error(s)")
                     }
                 }
+                // Each directory whose listing failed for a reason of its own, kept until
+                // it lists, goes or is no longer watched. The agent sends the first few in
+                // path order and counts them all.
+                let failures = watch["listingErrors"] as? [[String: Any]] ?? []
+                for failure in failures {
+                    let path = failure["path"] as? String ?? ""
+                    print("         cannot list \(path.isEmpty ? "the location root" : path) "
+                        + "(first failed "
+                        + "\(CapabilityRendering.age(failure["firstFailed"] as? Double ?? 0))): "
+                        + "\(failure["error"] as? String ?? "")")
+                }
+                let failureCount = watch["listingErrorCount"] as? Int ?? failures.count
+                if failureCount > failures.count {
+                    print("         and \(failureCount - failures.count) more folder(s) "
+                        + "it cannot list")
+                }
             }
             // The Cache line: "1.2 GB materialized (312 files), 480 MB kept
             // TTL 1d   next eviction sweep in 3m", and the Pins line under it.

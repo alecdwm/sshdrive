@@ -833,23 +833,25 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **N13** - `status` says what the last cycle could not do, and at tier 2 that
-        /// includes a batch of helper events that met an error and changed nothing.
+        /// **N13** - `status` names a directory that a batch of helper events could not
+        /// list, until a listing of it succeeds.
         ///
         /// A file written into a directory the account may not read is seen by the
         /// helper's watch, and the agent lists the directory to take it in. The listing
-        /// fails, so the batch changes nothing, and reported as nothing it would read as
-        /// a server with nothing new on it. Its error is the last cycle's, which the CLI
-        /// prints under the last cycle line from `status`'s `watch.lastCycle`
-        /// (docs/design/cli.md).
-        @Test func n13StatusSaysWhatTheLastCycleCouldNotDo() async {
+        /// fails for a reason of the directory's own, so the error is the directory's and
+        /// not the cycle's: `status` carries it in `watch.listingErrors`, which the CLI
+        /// prints as a `cannot list` line (docs/design/cli.md), for as long as nothing
+        /// lists the directory, however many batches and cycles go by.
+        @Test func n13StatusNamesADirectoryAHelperBatchCouldNotList() async {
             await ResilienceScenarios.scenario { harness in
-                /// The last cycle as `status` reports it.
-                @Sendable func lastCycle() async throws -> [String: Any] {
+                /// What `status` reports of the watch.
+                @Sendable func watch() async throws -> [String: Any] {
                     let report = try await harness.base.control("status", ["name": "nas"])
                     let row = (report["locations"] as? [[String: Any]])?.first
-                    return (row?["watch"] as? [String: Any])?["lastCycle"] as? [String: Any]
-                        ?? [:]
+                    return row?["watch"] as? [String: Any] ?? [:]
+                }
+                @Sendable func listingErrors() async throws -> [[String: Any]] {
+                    try await watch()["listingErrors"] as? [[String: Any]] ?? []
                 }
 
                 // The location root may no longer be listed; the helper still sees what
@@ -857,29 +859,32 @@ extension AgentScenarios {
                 harness.host.sftp.denied.insert(harness.host.root)
                 harness.host.writeFile("fresh.txt", text: "new\n")
                 let reported = try await harness.run(
-                    until: { (try? await lastCycle())?["errors"] != nil }, within: 30)
+                    until: { !((try? await listingErrors()) ?? []).isEmpty }, within: 30)
                 #expect(reported, "N13: the batch's error reached status")
-                var last = try await lastCycle()
-                #expect(last["reason"] as? String == "helper events", "N13: \(last)")
-                #expect(
-                    last["errors"] as? [String]
-                        == ["could not list the location root: Permission denied."],
-                    "N13: \(last)")
-                #expect(last["errorCount"] as? Int == 1)
-                #expect(last["changed"] as? Int == 0 && last["directoriesListed"] as? Int == 0)
+                var errors = try await listingErrors()
+                #expect(errors.count == 1, "N13: \(errors)")
+                #expect(errors.first?["path"] as? String == "", "N13: the location root: \(errors)")
+                #expect(errors.first?["error"] as? String == "Permission denied.", "N13: \(errors)")
+                #expect(errors.first?["firstFailed"] is Double, "N13: \(errors)")
+                #expect(try await watch()["listingErrorCount"] as? Int == 1)
+                let lastCycle = try await watch()["lastCycle"] as? [String: Any] ?? [:]
+                #expect(lastCycle["errors"] == nil, "N13: not the cycle's: \(lastCycle)")
+
+                // Two minutes in which nothing lists the root leave it named.
+                try await harness.run(for: 120)
+                errors = try await listingErrors()
+                #expect(errors.map { $0["path"] as? String } == [""], "N13: still named: \(errors)")
 
                 // Readable again: the next file's batch lists the root, takes both files
-                // in, and has no error to report.
+                // in, and the error goes.
                 harness.host.sftp.denied.remove(harness.host.root)
                 harness.host.writeFile("fresher.txt", text: "newer\n")
                 let listed = try await harness.run(
-                    until: { ((try? await lastCycle())?["changed"] as? Int ?? 0) > 0 },
-                    within: 30)
+                    until: { await harness.indexRow("fresher.txt") != nil }, within: 30)
                 #expect(listed, "N13: the root was listed once it could be")
                 #expect(await harness.indexRow("fresh.txt") != nil)
-                #expect(await harness.indexRow("fresher.txt") != nil)
-                last = try await lastCycle()
-                #expect(last["errors"] == nil && last["errorCount"] == nil, "N13: \(last)")
+                #expect(try await listingErrors().isEmpty, "N13: and its error has gone")
+                #expect(try await watch()["listingErrorCount"] == nil)
             }
         }
 

@@ -61,6 +61,12 @@ unreadable(path BLOB PK,             -- a directory a sweep could not read or se
            first_seen_continuous REAL,  -- and on the clock that counts sleep
            first_seen_boot TEXT)     -- the boot those readings belong to; kept until a
                                      -- sweep can read it and it has been listed
+listing_errors(path BLOB PK,         -- a directory whose listing failed for a reason of
+               error TEXT,           -- its own, with what the last failure met,
+               first_failed REAL,    -- when it first failed, on the wall clock
+               first_failed_continuous REAL,  -- and on the clock that counts sleep
+               first_failed_boot TEXT)  -- the boot those readings belong to; kept until
+                                     -- it lists, its row goes or nothing watches it
 meta(key TEXT PK, value TEXT)        -- schema_version (4), reconciling, generation,
                                      -- remote_root, sweep_server_time and the moment it
                                      -- was stored (sweep_server_time_local, _continuous,
@@ -80,6 +86,7 @@ meta(key TEXT PK, value TEXT)        -- schema_version (4), reconciling, generat
 | `roots` | [the root set](root-set.md) |
 | `held`, and the tiers that fill `mtime_ns` and `inode` | [change detection](change-detection.md) |
 | `unreadable` | [change detection](change-detection.md#a-directory-the-sweep-cannot-read) |
+| `listing_errors` | [change detection](change-detection.md#what-every-tier-produces) |
 
 The agent applies the schema on every open and after a restore: a table or index the database
 lacks is created, a column it lacks is added in place, and only then does `meta.schema_version`
@@ -100,7 +107,7 @@ The boot is named by an identifier the kernel makes once per boot: `kern.bootses
 macOS, `/proc/sys/kernel/random/boot_id` on Linux. Not the boot time: the kernel derives that from
 the wall clock, so it moves with every step and would read as a reboot.
 
-Five moments are stored this way:
+Six moments are stored this way:
 
 - the moment the sweep's server stamp was stored, which the next sweep's window counts from
   ([change detection](change-detection.md));
@@ -117,6 +124,8 @@ Five moments are stored this way:
 - the moment a sweep first named a directory it could not read, which the agent's notice counts
   from when it lists the directory again
   ([change detection](change-detection.md#a-directory-the-sweep-cannot-read));
+- the moment a directory's listing first failed, which `status` places on the wall clock beside
+  the directory ([change detection](change-detection.md#what-every-tier-produces));
 - the moment `index.sqlite.bak` was last written, which the daily [backup](#backup) counts from.
 
 A row written before these columns existed carries only the wall clock and is measured on it.
@@ -135,11 +144,12 @@ A row written before these columns existed carries only the wall clock and is me
 
 - **A user rename or move** (`modifyItem`) updates `path` and keeps the identifier.
 - **Moving a directory** rewrites, in one transaction, `path` on every descendant row and on the
-  matching rows of `roots`, `held` and `unreadable`. In `held` that means `held.dir` as well as
-  `held.path`: the guard's 5- and 30-minute re-checks re-list that directory, and a `dir` left at
-  the old name would be re-listed for ever and never resolve. An `unreadable` entry already at a
-  new path names a directory the move replaced, and gives way to the one moved there. Pin markers
-  need nothing extra, since `pin_state` lives on the same rows.
+  matching rows of `roots`, `held`, `unreadable` and `listing_errors`. In `held` that means
+  `held.dir` as well as `held.path`: the guard's 5- and 30-minute re-checks re-list that
+  directory, and a `dir` left at the old name would be re-listed for ever and never resolve. An
+  `unreadable` entry or a listing error already at a new path names a directory the move
+  replaced, and gives way to the one moved there. Pin markers need nothing extra, since
+  `pin_state` lives on the same rows.
 - The rewrite is O(subtree) per directory rename, the price of path-keyed tables. `parent` is kept
   beside `path` so it can walk by identifier rather than by string prefix.
 - **A rename the helper reports** (tier 2, [change detection](change-detection.md)) is applied the
@@ -208,8 +218,8 @@ The system re-reads an item only when its own version moves. The metadata versio
 When an item is reported deleted - by a Finder `deleteItem`, a listing diff, a helper delete
 event, or the mass-deletion guard applying a held deletion ([change detection](change-detection.md))
 - its row is removed in the same transaction that writes the deletion anchor, and its `pin_state`,
-`xattrs`, `roots` rows and `unreadable` entry go with it. When a deletion took a pin marker,
-`pins.json` is rewritten once the deletions are applied.
+`xattrs`, `roots` rows, `unreadable` entry and listing error go with it. When a deletion took a
+pin marker, `pins.json` is rewritten once the deletions are applied.
 
 - **No tombstones.** A path re-created later is a new item with a new identifier; the system drops
   the old cache and Finder tags as it does for any deleted item.
