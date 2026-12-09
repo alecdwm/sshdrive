@@ -83,10 +83,36 @@ The helper's own deployment is the one exception; see
 
 ### The root is canonical and verified
 
-At `add` the root is resolved with SFTP `realpath` and the canonical absolute path is stored. On
-every connection the agent calls `realpath` again and refuses to operate if the result differs
-(the root was deleted, or replaced by a symlink pointing elsewhere). The domain goes into an error
-state that `sshdrive status` explains, rather than quietly serving whatever now sits at that path.
+The root is what SFTP `realpath` makes of the location's `remotePath`, or of `.` for the home
+directory, and every remote path is joined to it. The first connection of a location's index
+records it in the index (`meta.remote_root`): the connection `add` brings up, the first after a
+`set remote-path`, which starts a new index, and the first of a location added before 0.1.19,
+which has no record until then. Every later connection resolves the root again and compares the
+two before anything uses the connection (`RootCheck`).
+
+A root that resolves somewhere else - replaced by a link to a directory elsewhere, or a home
+directory the server's administrator moved - stops the location rather than serving whatever the
+path leads to now. The connection is shut down unused, the breaker stops as it does for a refused
+password (`rootChanged`), and the domain is disconnected ([offline](offline.md)) with the
+sentence `sshdrive status` gives:
+
+```
+the location's root resolves to /etc now, not to /srv/data as it did; restore it and run `sshdrive auth nas`, or run `sshdrive set nas remote-path /srv/data` to use /etc
+```
+
+Nothing retries it on its own, since every attempt would resolve the same root. Once the root is
+back, `sshdrive auth <name>` (or `sshdrive debug breaker <name> --connect`) connects again. To
+use the root as it now resolves, `sshdrive set <name> remote-path <path>` re-creates the domain
+with a new index, as any new root does, and its first connection records the root anew; while
+the location is stopped this way, the path it already has is accepted too. A `set` that points
+the location at another server or account keeps the index and forgets the recorded root, because
+the same path can resolve somewhere else there.
+
+A root that does not exist is not a moved root: `realpath` fails, the attempt fails like any
+other, and the breaker retries on its backoff, because a volume that is not mounted yet comes
+back on its own. A root that has turned into an empty directory - a dataset not yet imported, an
+autofs share that timed out - still resolves to the same path; the mass-deletion guard covers it
+([change detection](change-detection.md#mass-deletion-guard)).
 
 ### Never descend through a link
 

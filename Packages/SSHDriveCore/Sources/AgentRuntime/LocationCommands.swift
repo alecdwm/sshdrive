@@ -639,7 +639,16 @@ public enum LocationCommands {
         let key = try LocationSettingKey.named(keyText)
         var updated = location
         try key.apply(value, to: &updated)
-        guard updated != location else {
+        // The path the location already has, while its root resolves somewhere other than
+        // the path recorded for it, takes the root as it now resolves: the new index the
+        // change starts records it at the first connection (`RootCheck`).
+        var takesMovedRoot = false
+        if key == .remotePath, updated == location,
+            let gate = await AgentCommandContext.manager.gate(locationID: location.id)
+        {
+            takesMovedRoot = await gate.rootHasMoved
+        }
+        guard updated != location || takesMovedRoot else {
             return try ControlCommands.json([
                 "name": location.displayName, "key": key.rawValue, "value": value,
                 "changed": false,
@@ -721,12 +730,14 @@ public enum LocationCommands {
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
         }
         if key.dropsIndex, let url = try? container.domainURL(locationID: location.id) {
-            // A new root invalidates every path in the index.
+            // A new root invalidates every path in the index, and the root recorded in it
+            // goes with it.
             try? FileManager.default.removeItem(at: url)
         } else if change.movesServer {
             // Another server or account: the index keeps the pin markers, waiting for
             // their paths there, and nothing else of the old server's.
             forgetServer(of: location)
+            await AgentCommandContext.manager.forgetRecordedRoot(locationID: location.id)
         }
         // The eviction loop reads the TTL on every pass, and a mounted location
         // gets a fresh evictor from `runtime(for:)` below; this covers the unmounted case
@@ -797,6 +808,7 @@ public enum LocationCommands {
         if change.movesServer {
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
             forgetServer(of: location)
+            await AgentCommandContext.manager.forgetRecordedRoot(locationID: location.id)
         }
         if location.mounted { try await remount(saved) }
         let keychain = await settle(check.released, of: saved)

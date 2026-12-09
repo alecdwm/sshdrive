@@ -114,6 +114,8 @@ public struct CircuitBreaker: Sendable {
                 case .authenticationDeadline:
                     return
                         "authentication did not complete within 60 s; a key agent may be waiting for a touch or approval"
+                case .rootChanged:
+                    return "the location's root resolves somewhere other than the path recorded for it; not retried until `sshdrive auth <name>`, `sshdrive debug breaker <name> --connect`, a `set` or `sshdrive agent restart`"
                 default:
                     return "reconnection has stopped (\(classification.rawValue))"
                 }

@@ -52,6 +52,14 @@ public enum SSHExitClassification: String, Sendable, Equatable {
     /// The server refused another channel: `MaxSessions`. The probe reads the limit off
     /// this; a running location drops a channel rather than reconnecting.
     case channelLimitReached
+    /// Not an `ssh` exit: the connection came up, and the location's root no longer
+    /// resolves to the canonical path recorded for it - replaced by a link to a directory
+    /// elsewhere, say (docs/design/security.md). Nothing on the connection is used.
+    /// Reconnection stops and nothing retries it on its own, as for a refused password,
+    /// because every attempt would resolve the same root again: `sshdrive auth <name>` or
+    /// `sshdrive debug breaker <name> --connect` tries again once the root is back, and
+    /// `sshdrive set <name> remote-path <path>` takes the root as it now resolves.
+    case rootChanged
     /// Everything else: retried with jittered backoff through the breaker
     /// (docs/design/offline.md).
     case transient
@@ -60,7 +68,8 @@ public enum SSHExitClassification: String, Sendable, Equatable {
     /// deadline the presence-gated re-arm and nothing unattended.
     public var stopsReconnection: Bool {
         switch self {
-        case .authenticationFailed, .passwordRefused, .hostKeyFailed, .authenticationDeadline:
+        case .authenticationFailed, .passwordRefused, .hostKeyFailed, .authenticationDeadline,
+            .rootChanged:
             return true
         default: return false
         }

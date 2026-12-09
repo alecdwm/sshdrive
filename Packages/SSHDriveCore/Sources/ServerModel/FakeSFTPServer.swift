@@ -118,6 +118,11 @@ public final class FakeSFTPServer: @unchecked Sendable {
     /// OpenSSH's `realpath` is `realpath(3)`, which fails `NO_SUCH_FILE` for a path that
     /// does not exist. Off by default, where the path is echoed back unresolved.
     public var realpathRequiresExistence = false
+    /// `realpath(3)` also resolves every link along the path, so a location root replaced
+    /// by a link to a directory elsewhere resolves to that directory, which is what the
+    /// agent's canonical-root check compares (docs/design/security.md). A relative path
+    /// is read from the account's home directory. Off by default, with the path echoed.
+    public var realpathResolvesLinks = false
     /// Called after every change to the tree, from the wire or from the mutation methods
     /// below, outside the server's lock.
     public var onChange: (@Sendable ([Change]) -> Void)?
@@ -729,6 +734,45 @@ public final class FakeSFTPServer: @unchecked Sendable {
         return current
     }
 
+    /// `realpath(3)`: each component in turn, a link replaced by its target where it is
+    /// met, `.` and `..` taken after that, and a relative path read from the home
+    /// directory. Nil past 40 links, which `realpath(3)` fails with `ELOOP`.
+    private func resolvingEveryLink(_ path: Data) -> Data? {
+        let slash: UInt8 = 0x2F
+        func components(_ bytes: Data) -> [Data] {
+            bytes.split(separator: slash, omittingEmptySubsequences: true).map { Data($0) }
+        }
+        func joined(_ parts: [Data]) -> Data {
+            var out = Data()
+            for part in parts {
+                out.append(slash)
+                out.append(part)
+            }
+            return out.isEmpty ? Data([slash]) : out
+        }
+        var remaining = components(path)
+        var resolved = path.first == slash ? [] : components(Data(profile.home.utf8))
+        var links = 0
+        while !remaining.isEmpty {
+            let component = remaining.removeFirst()
+            if component == Data(".".utf8) { continue }
+            if component == Data("..".utf8) {
+                if !resolved.isEmpty { resolved.removeLast() }
+                continue
+            }
+            resolved.append(component)
+            guard let node = lookup(joined(resolved)), node.type == .symlink,
+                let target = node.target
+            else { continue }
+            links += 1
+            if links > 40 { return nil }
+            resolved.removeLast()
+            if target.first == slash { resolved = [] }
+            remaining = components(target) + remaining
+        }
+        return joined(resolved)
+    }
+
     private func handle(
         type: SFTPWire.PacketType, id: UInt32, reader: inout SFTPWire.Reader
     ) throws -> Data {
@@ -737,8 +781,17 @@ public final class FakeSFTPServer: @unchecked Sendable {
 
         switch type {
         case .realpath:
-            let path = try reader.readString()
-            log("realpath \(text(path))")
+            let asked = try reader.readString()
+            log("realpath \(text(asked))")
+            var path = asked
+            if realpathResolvesLinks {
+                // `ELOOP` arrives as a bare FAILURE, like every errno SFTP v3 has no
+                // status for.
+                guard let resolved = resolvingEveryLink(asked) else {
+                    throw SFTPWire.Status.failure
+                }
+                path = resolved
+            }
             if realpathRequiresExistence, lookup(path) == nil {
                 throw SFTPWire.Status.noSuchFile
             }

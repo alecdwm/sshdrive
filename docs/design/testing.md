@@ -770,6 +770,8 @@ fault they apply.
 | L6 | `.DS_Store` never arrives |
 | L7 | A case collision is hidden |
 | L8 | Locked by derivation |
+| L9 | A root swapped for a link stops the location |
+| L10 | The first connection records the root, and `set` takes a moved one |
 
 ### M - symlinks
 

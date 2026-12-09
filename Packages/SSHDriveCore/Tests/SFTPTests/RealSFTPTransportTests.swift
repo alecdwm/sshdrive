@@ -173,15 +173,15 @@ final class RealSFTPTransportTests: XCTestCase {
         await transport.shutdown()
     }
 
-    func testVerifyRootRefusesWhenTheRootMoved() async throws {
+    func testTheRootIsWhatRealpathResolved() async throws {
         let server = InMemorySFTPServer()
         let transport = try await connected(server)
-        try await transport.verifyRoot()
-        // The in-memory server echoes realpath, so a genuine move cannot be staged here;
-        // what is asserted is that the check runs and passes on an unmoved root, which is
-        // the per-connection check required by docs/design/security.md.
+        // The in-memory server echoes realpath; the comparison with the root recorded for
+        // the location is the agent's (`RootCheck`, L9).
         let root = await transport.root
         XCTAssertEqual(root, String(decoding: server.root, as: UTF8.self))
+        let resolved = try await transport.realpath(.root)
+        XCTAssertEqual(resolved, root)
         await transport.shutdown()
     }
 

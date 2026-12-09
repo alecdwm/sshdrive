@@ -319,6 +319,11 @@ public actor ConnectionGate {
     /// `disconnectionReason` can change other than by a connection coming up.
     /// `DomainManager` disconnects or reconnects the domain from here.
     public var onStopChanged: (@Sendable (String) async -> Void)?
+    /// The canonical-root check (`RootCheck`): given the root a new connection resolved,
+    /// answers whether it is the one recorded for the location, recording it when none is.
+    /// `DomainManager` sets it to the runtime's `checkRoot` before the first attempt. A
+    /// gate without one, as a unit test builds it, checks nothing.
+    private var rootCheck: (@Sendable (String) async throws -> RootCheck.Verdict)?
     /// How the gate reads presence for the re-arm's request trigger. Injected so a unit
     /// test never touches CoreGraphics.
     var presence: @Sendable () -> PresenceReading
@@ -357,6 +362,10 @@ public actor ConnectionGate {
 
     public func setOnStopChanged(_ hook: @escaping @Sendable (String) async -> Void) {
         onStopChanged = hook
+    }
+
+    public func setRootCheck(_ check: @escaping @Sendable (String) async throws -> RootCheck.Verdict) {
+        rootCheck = check
     }
 
     /// Injected by a unit test, so the re-arm can be driven without CoreGraphics.
@@ -503,6 +512,7 @@ public actor ConnectionGate {
         let launcher = environment.launcher
         let clock = environment.clock
         let capabilityCache = environment.capabilityCache
+        let rootCheck = self.rootCheck
         let task = Task<(any LiveConnection, Int), Error> { [weak self] in
             do {
                 if hang > 0 {
@@ -522,6 +532,16 @@ public actor ConnectionGate {
                     location: location, askpassPath: askpassPath, askpass: askpass,
                     uploadTag: uploadTag, reprobeChannels: false,
                     capabilityCache: capabilityCache)
+                // Before the connection is installed, so no call is ever served from a
+                // root that moved.
+                if let rootCheck {
+                    do {
+                        try await Self.checkRoot(of: connected, location: location, rootCheck)
+                    } catch {
+                        await connected.shutdown()
+                        throw error
+                    }
+                }
                 // A gate released while its attempt ran - the runtime dropped by `set` or
                 // `remove`, the agent shutting down - leaves this master to nobody, and
                 // nothing would ever run `-O exit` on it.
@@ -537,6 +557,29 @@ public actor ConnectionGate {
         }
         attempt = task
         return task
+    }
+
+    /// Resolves the root on the new connection and throws `RootCheck.Moved` when it is
+    /// not the one recorded for the location.
+    private static func checkRoot(
+        of connection: any LiveConnection, location: Location,
+        _ check: @Sendable (String) async throws -> RootCheck.Verdict
+    ) async throws {
+        let resolved = try await connection.realpath(.root)
+        switch try await check(resolved) {
+        case .matches:
+            return
+        case .record:
+            Log.sftp.notice(
+                "\(location.id, privacy: .public): recorded the root as \(resolved, privacy: .public)")
+        case let .moved(recorded):
+            Log.sftp.error(
+                "\(location.id, privacy: .public): the root resolves to \(resolved, privacy: .public), not to \(recorded, privacy: .public) as recorded; nothing is served from it"
+            )
+            throw RootCheck.Moved(
+                recorded: recorded, resolved: resolved, locationName: location.displayName,
+                remotePath: location.remotePath)
+        }
     }
 
     /// Installs the connection and returns the generation it was given, or nil when the
@@ -644,7 +687,9 @@ public actor ConnectionGate {
     private func recordFailure(_ error: Error) async {
         attempt = nil
         connection = nil
-        let classification = (error as? SSHProcessError)?.classification ?? .transient
+        let classification =
+            (error as? SSHProcessError)?.classification
+            ?? (error is RootCheck.Moved ? .rootChanged : .transient)
         lastClassification = classification
         lastFailureText = error.localizedDescription
         lastUnstoredSecrets = (error as? SSHProcessError)?.unstoredSecrets ?? []
@@ -1138,4 +1183,9 @@ public actor ConnectionGate {
     }
 
     public var isConnected: Bool { connection != nil }
+
+    /// Whether the location is stopped because its root resolves somewhere other than the
+    /// path recorded for it, which is when `set <name> remote-path` with the path it
+    /// already has takes the root as it now resolves (`RootCheck`).
+    public var rootHasMoved: Bool { connection == nil && lastClassification == .rootChanged }
 }
