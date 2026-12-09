@@ -140,6 +140,8 @@ public final class FakeRemoteHost: @unchecked Sendable {
         self._maxSessions = profile.maxSessions
         self._serverClockOffset = profile.clockOffset
         sftp.realpathRequiresExistence = true
+        sftp.accountUID = uid
+        sftp.accountGroups = [gid]
         // Every directory above the root, so `mkdir` of the helper's cache directory
         // under `$HOME` has a parent to land in.
         var parent = ""
@@ -219,6 +221,21 @@ public final class FakeRemoteHost: @unchecked Sendable {
         guard sftp.changeMode(path, to: mode, at: Int64(serverNow)) else { return false }
         note(.modify, path)
         return true
+    }
+
+    /// `chown`, which moves the ctime and not the mtime.
+    @discardableResult
+    public func changeOwner(_ path: String, uid: UInt32, gid: UInt32) -> Bool {
+        guard sftp.changeOwner(path, uid: uid, gid: gid, at: Int64(serverNow)) else { return false }
+        note(.modify, path)
+        return true
+    }
+
+    /// The account is added to a group, as `usermod -aG` does it. Nothing in the tree
+    /// changes, so no ctime moves: what the account may read changes and nothing a sweep
+    /// tests by time does (`SQ-093`).
+    public func joinGroup(_ gid: UInt32) {
+        sftp.accountGroups.insert(gid)
     }
 
     /// `rm -rf`.

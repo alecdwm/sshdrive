@@ -54,13 +54,25 @@ pub fn sweep(options: &SweepOptions) -> Vec<Event> {
 /// a chance to write one. `tick` is called far more often than a heartbeat is due and
 /// has to be cheap: deciding whether one is due is the caller's job.
 pub fn sweep_ticking(options: &SweepOptions, tick: &mut dyn FnMut()) -> Vec<Event> {
+    sweep_collecting(options, tick, &mut Vec::new())
+}
+
+/// `sweep_ticking`, adding to `unreadable` every directory the sweep could not read or
+/// search, under which it looked at nothing (`SQ-093`): a root behind a directory the
+/// account cannot search, a directory `readdir` refuses, and one whose entries all
+/// refuse `lstat`.
+pub fn sweep_collecting(
+    options: &SweepOptions,
+    tick: &mut dyn FnMut(),
+    unreadable: &mut Vec<Vec<u8>>,
+) -> Vec<Event> {
     let mut out = Coalescer::new();
     let mut budget = options.limit;
     for root in &options.roots.shallow {
-        walk(options, root, false, &mut out, &mut budget, tick);
+        walk(options, root, false, &mut out, &mut budget, tick, unreadable);
     }
     for root in &options.roots.recursive {
-        walk(options, root, true, &mut out, &mut budget, tick);
+        walk(options, root, true, &mut out, &mut budget, tick, unreadable);
     }
     if budget == 0 {
         out.push_overflow("the sweep hit its entry limit");
@@ -127,7 +139,9 @@ fn walk(
     out: &mut Coalescer,
     budget: &mut usize,
     tick: &mut dyn FnMut(),
+    unreadable: &mut Vec<Vec<u8>>,
 ) {
+    let denied = |error: &std::io::Error| error.kind() == std::io::ErrorKind::PermissionDenied;
     let mut stack = vec![start.to_vec()];
     while let Some(current) = stack.pop() {
         tick();
@@ -135,14 +149,32 @@ fn walk(
             return;
         }
         let absolute = paths::absolute(options.root, &current);
-        let Some(stat) = fsmeta::lstat(&absolute) else { continue };
+        let metadata = match std::fs::symlink_metadata(&absolute) {
+            Ok(metadata) => metadata,
+            Err(error) => {
+                if denied(&error) {
+                    unreadable.push(current);
+                }
+                continue;
+            }
+        };
+        let stat = fsmeta::from_metadata(&metadata);
         if !stat.is_dir || stat.is_symlink {
             continue;
         }
         // The directory itself: its ctime moves on a create, a delete or a rename inside
         // it, which is the only evidence a poll-free tier has that something was removed.
         report(options, &current, &stat, out, budget);
-        let Ok(entries) = std::fs::read_dir(&absolute) else { continue };
+        let entries = match std::fs::read_dir(&absolute) {
+            Ok(entries) => entries,
+            Err(error) => {
+                if denied(&error) {
+                    unreadable.push(current);
+                }
+                continue;
+            }
+        };
+        let mut searchable = true;
         for entry in entries.flatten() {
             tick();
             if *budget == 0 {
@@ -160,9 +192,17 @@ fn walk(
             if recursive && options.roots.prunes(start, &child) {
                 continue;
             }
-            let Ok(metadata) = entry.metadata().or_else(|_| std::fs::symlink_metadata(entry.path()))
-            else {
-                continue;
+            let metadata = entry.metadata().or_else(|_| std::fs::symlink_metadata(entry.path()));
+            let metadata = match metadata {
+                Ok(metadata) => metadata,
+                Err(error) => {
+                    // Without search permission every entry refuses its `lstat`.
+                    if denied(&error) && searchable {
+                        searchable = false;
+                        unreadable.push(current.clone());
+                    }
+                    continue;
+                }
             };
             let metadata = match std::fs::symlink_metadata(entry.path()) {
                 Ok(m) => m,
@@ -449,5 +489,59 @@ mod tests {
             found.into_iter().map(|p| String::from_utf8_lossy(&p).into_owned()).collect::<Vec<_>>();
         found.sort();
         assert_eq!(found, vec!["a", "a/b", "a/b/c"]);
+    }
+
+    /// The content sweep names every directory under which it looked at nothing: one
+    /// `readdir` refuses (`000`, `300`), one whose entries refuse `lstat` (`600`), and a
+    /// root behind a directory it cannot search. What is below each is unknown, never
+    /// unchanged (`SQ-093`).
+    #[test]
+    fn the_sweep_names_every_directory_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = Temp::new("unreadable");
+        let tree = ["docs/ok", "docs/locked/deep", "docs/noread", "docs/nosearch", "flat", "behind/D"];
+        for directory in tree {
+            fs::create_dir_all(temp.path().join(directory)).unwrap();
+        }
+        fs::write(temp.path().join("docs/ok/a.txt"), b"a").unwrap();
+        fs::write(temp.path().join("docs/noread/b.txt"), b"b").unwrap();
+        fs::write(temp.path().join("docs/nosearch/c.txt"), b"c").unwrap();
+        let modes = [
+            ("docs/locked", 0o000),
+            ("docs/noread", 0o300),
+            ("docs/nosearch", 0o600),
+            ("flat", 0o000),
+            ("behind", 0o000),
+        ];
+        let set = |directory: &str, mode: u32| {
+            fs::set_permissions(temp.path().join(directory), fs::Permissions::from_mode(mode)).unwrap()
+        };
+        for (directory, mode) in modes {
+            set(directory, mode);
+        }
+        let roots = RootSet {
+            shallow: vec![b"flat".to_vec()],
+            recursive: vec![b"docs".to_vec(), b"behind/D".to_vec()],
+            ..Default::default()
+        };
+        let options = SweepOptions::new(temp.path(), &roots);
+        let mut unreadable = Vec::new();
+        let events = sweep_collecting(&options, &mut || {}, &mut unreadable);
+        for (directory, _) in modes {
+            set(directory, 0o755);
+        }
+        let mut named =
+            unreadable.into_iter().map(|p| String::from_utf8_lossy(&p).into_owned()).collect::<Vec<_>>();
+        named.sort();
+        assert_eq!(named, vec!["behind/D", "docs/locked", "docs/noread", "docs/nosearch", "flat"]);
+        let found = paths_of(&events);
+        assert!(found.contains(&"docs/ok/a.txt".to_string()), "{found:?}");
+
+        let mut again = Vec::new();
+        sweep_collecting(&options, &mut || {}, &mut again);
+        assert!(again.is_empty(), "{again:?}");
     }
 }

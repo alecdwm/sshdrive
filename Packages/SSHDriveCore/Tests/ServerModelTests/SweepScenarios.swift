@@ -318,6 +318,99 @@ final class SweepScenarios: XCTestCase {
         }
     }
 
+    // MARK: - H23: what a sweep cannot read
+
+    /// **H23**, the sweep's half (`SQ-093`): `find` leaves out a directory it cannot read
+    /// or search and says so only on stderr, so the sweep names each such directory in an
+    /// `unreadable` record, which the agent keeps and lists once a sweep no longer names it
+    /// (H22 is that half). Real shell, real `find`, real tree, real modes:
+    ///
+    /// - a shallow root and a recursive root without read permission, named by the shell's
+    ///   own tests before `find` runs, a root named twice reported once;
+    /// - a recursive root below a directory that cannot be searched, named rather than
+    ///   reported gone, since whether it is still there cannot be told, and a deleted root
+    ///   still reported gone;
+    /// - inside a recursive root, a directory without read permission, one without search
+    ///   permission and one two levels down, named by the second walk, which runs because
+    ///   `find` exited non-zero; one inside an excluded subtree, not named;
+    /// - a shallow root's own unreadable child, which a shallow batch only prints, not
+    ///   named;
+    /// - the same tree with every mode back, nothing named.
+    ///
+    /// BSD `find` skips a directory it may read and not search without a word and exits 0
+    /// (`SQ-093`), so the second walk does not run for a batch where that is all there is
+    /// to find, and such a directory is named only where the host's `find` is not BSD.
+    ///
+    /// Root reads and searches every directory whatever its mode, so a run as root skips.
+    func testH23_aSweepNamesEveryDirectoryItCannotRead() async throws {
+        try XCTSkipIf(geteuid() == 0, "root reads every directory whatever its mode")
+        let host = try XCTUnwrap(HostTools.findFlavour, "this box has a `find`")
+        for profile in [ServerProfile.debian.with(findFlavour: host), busyboxServer] {
+            let server = try sshd(profile)
+            let root = try makeTree([
+                "pins/A/a.txt", "pins/A/D/d.txt", "pins/locked/l.txt", "pins/gone/g.txt",
+                "docs/ok/o.txt", "docs/B/b.txt", "docs/C/c.txt", "docs/E/inner/i.txt",
+                "docs/E/e.txt", "docs/X/locked/x.txt", "shallow/s.txt",
+                "shallow2/child/c.txt", "solo/C/c.txt", "solo/ok.txt",
+            ])
+            func at(_ path: String) -> String { root.appendingPathComponent(path).path }
+            try FileManager.default.removeItem(atPath: at("pins/gone"))
+            let modes: [(String, mode_t)] = [
+                ("pins/A", 0o000), ("pins/locked", 0o300), ("docs/B", 0o300),
+                ("docs/C", 0o600), ("docs/E/inner", 0o000), ("docs/X/locked", 0o000),
+                ("shallow", 0o300), ("shallow2/child", 0o000), ("solo/C", 0o600),
+            ]
+            for (path, mode) in modes { XCTAssertEqual(chmod(at(path), mode), 0, path) }
+            // Every mode back before the tree goes, or nothing below one could be removed.
+            defer { for (path, _) in modes { _ = chmod(at(path), 0o755) } }
+
+            func named(_ shallow: [String], _ recursive: [String], excluded: [String] = [])
+                async throws -> (unreadable: Set<String>, gone: Set<String>, hits: [String])
+            {
+                // A window, so every flavour reads each entry's times and meets whatever
+                // it cannot search (`SQ-093`); everything in the tree is newer than it.
+                var plan = plan(profile, shallow: shallow, recursive: recursive, windowMinutes: 60)
+                plan.excluded = excluded.map(SweepPlan.escapeGlob)
+                let outcome = try await sweep(server, root: root, plan: plan)
+                XCTAssertFalse(outcome.truncated, "\(profile.name): the sweep ended on its sentinel")
+                XCTAssertEqual(
+                    outcome.unreadable.count, Set(outcome.unreadable).count,
+                    "\(profile.name): a directory named twice is reported once")
+                return (
+                    Set(outcome.unreadable.map { String(decoding: $0, as: UTF8.self) }),
+                    Set(outcome.goneRoots.map { String(decoding: $0, as: UTF8.self) }),
+                    paths(outcome))
+            }
+
+            let shallow = ["./pins/A", "./shallow", "./shallow2"]
+            let recursive = ["./pins/A/D", "./pins/locked", "./pins/gone", "./docs"]
+            let first = try await named(shallow, recursive, excluded: ["./docs/X"])
+            XCTAssertEqual(
+                first.unreadable,
+                [
+                    "./pins/A", "./pins/A/D", "./pins/locked", "./shallow", "./docs/B",
+                    "./docs/C", "./docs/E/inner",
+                ],
+                "\(profile.name): every directory the sweep could not read, and nothing else")
+            XCTAssertEqual(first.gone, ["./pins/gone"], "\(profile.name): a deleted root is gone")
+            for path in ["./docs/ok/o.txt", "./docs/E/e.txt", "./shallow2/child"] {
+                XCTAssertTrue(first.hits.contains(path), "\(profile.name): \(path) was swept: \(first.hits)")
+            }
+
+            // A batch whose one unreadable directory can be read and not searched.
+            let solo = try await named([], ["./solo"])
+            if host == .bsd {
+                XCTAssertEqual(solo.unreadable, [], "\(profile.name): SQ-093: BSD `find` says nothing and exits 0")
+            } else {
+                XCTAssertEqual(solo.unreadable, ["./solo/C"], "\(profile.name): `find` met it and exited non-zero")
+            }
+
+            for (path, _) in modes { XCTAssertEqual(chmod(at(path), 0o755), 0, path) }
+            let after = try await named(shallow, recursive + ["./solo"], excluded: ["./docs/X"])
+            XCTAssertEqual(after.unreadable, [], "\(profile.name): nothing is named once every mode is back")
+        }
+    }
+
     // MARK: - H4 / H5 / H7: the harness those three share
 
     /// A real directory with real files in it. Nothing about these sweeps is in memory:

@@ -520,8 +520,15 @@ extension LocationRuntime {
     /// fails, and `reconcileNearest` lists the nearest directory the server still has,
     /// so the deletion goes through the mass-deletion guard and a renamed root is found
     /// there under its new name.
+    ///
+    /// `unreadable` are the directories the sweep could not read or search. Each is kept,
+    /// and listed once a sweep no longer names it (`listOnceReadable`). A hit still lists
+    /// a directory the sweep names: the shell's tests can name one that `find` read,
+    /// since busybox's `test` reads the mode bits and an ACL can grant what they deny
+    /// (`SQ-093`), and the listing of one it could not read fails and keeps every row.
     public func applySweepHits(
-        _ hits: [SweepHit], goneRoots: [Data] = [], now: Double = Date().timeIntervalSince1970
+        _ hits: [SweepHit], goneRoots: [Data] = [], unreadable: [Data] = [],
+        now: Double = Date().timeIntervalSince1970
     ) async -> ChangeApplication {
         var application = ChangeApplication()
         var dirty: Set<Data> = []
@@ -577,11 +584,151 @@ extension LocationRuntime {
             }
         }
 
+        var named: Set<Data> = []
+        for path in unreadable {
+            guard let path = try? RelativePath.fromIndexBytes(LocationRuntime.stripLeadingDot(path))
+            else { continue }
+            named.insert(path.bytes)
+        }
+
         var read: Set<Data> = []
+        await listOnceReadable(named: named, into: &application, read: &read)
         for path in dirty.sorted(by: { $0.count < $1.count }) {
             application.absorb(await listOne(path, read: &read))
         }
         return application
+    }
+
+    /// Keeps the directories a sweep could not read or search, and lists each one a later
+    /// sweep no longer names, then forgets it (`SQ-093`, docs/design/change-detection.md).
+    ///
+    /// Whatever changed in such a directory while the account could not read it was
+    /// never printed, and the sweep's window moves on, so no later sweep prints it either.
+    /// Nothing a sweep prints has to change for the directory to become readable - a
+    /// group the account joins moves no ctime - so what brings it back is its absence
+    /// from the sweep's names, and every sweep tests each directory it named before:
+    /// the roots before `find` runs, and a directory inside a recursive root by the
+    /// second walk, which runs whenever `find` met one it could not read. A directory
+    /// at or under a pinned root is listed with every directory below it the pin's
+    /// watch covers, any other root alone, each directory a sweep still names left to
+    /// its own entry. One the root set no longer covers is forgotten unlisted; one
+    /// whose listing fails is kept for the next sweep, and a directory below it whose
+    /// listing fails becomes an entry of its own. The entries are in the index, so an
+    /// agent restart keeps them.
+    ///
+    /// Every directory it lists or tries goes into `read`, so the hits' listings that
+    /// follow do not read it again.
+    func listOnceReadable(
+        named: Set<Data>, into application: inout ChangeApplication, read: inout Set<Data>
+    ) async {
+        let stored = (try? index.unreadableRows()) ?? []
+        let known = Set(stored.map(\.path))
+        let now = environment.clock.storedTime()
+        for path in named.sorted(by: { $0.lexicographicallyPrecedes($1) })
+        where !known.contains(path) {
+            do {
+                try index.noteUnreadable(path: path, at: now)
+                Log.agent.notice(
+                    "\(self.location.id, privacy: .public): the sweep cannot read \(LocationRuntime.named(path), privacy: .public); it is listed once a sweep can"
+                )
+            } catch {
+                Log.agent.error(
+                    "\(self.location.id, privacy: .public): could not record that the sweep cannot read \(LocationRuntime.named(path), privacy: .public): \(error, privacy: .public)"
+                )
+            }
+        }
+
+        let due = stored.filter { !named.contains($0.path) }
+        guard !due.isEmpty, let set = try? currentRootSet() else { return }
+        let roots = set.sweepRoots()
+        let recursiveRoots = Set(roots.recursive)
+        let shallowRoots = Set(roots.shallow)
+        var outcomes: [Data: Bool] = [:]
+        for entry in due {
+            let recursive = recursiveRoots.contains(entry.path) || set.isUnderPinRoot(entry.path)
+            guard recursive || shallowRoots.contains(entry.path) else {
+                try? index.forgetUnreadable(path: entry.path)
+                continue
+            }
+            var complete = true
+            var listed = 0
+            var queue = [entry.path]
+            while !queue.isEmpty {
+                let directory = queue.removeFirst()
+                if named.contains(directory) { continue }
+                let succeeded: Bool
+                if let outcome = outcomes[directory] {
+                    succeeded = outcome
+                } else {
+                    succeeded = await listForUnreadable(directory, into: &application)
+                    outcomes[directory] = succeeded
+                    read.insert(directory)
+                    listed += 1
+                }
+                guard succeeded else {
+                    // A directory below the entry that cannot be listed takes an entry of
+                    // its own, so the next sweep lists it and its subtree rather than the
+                    // entry's whole subtree again. On a BSD server a directory the account
+                    // can read but not search is never named (`SQ-093`), so it can stay
+                    // that way for good.
+                    if directory != entry.path,
+                        (try? index.noteUnreadable(path: directory, at: entry.firstSeen)) != nil
+                    {
+                        continue
+                    }
+                    complete = false
+                    continue
+                }
+                guard recursive, let row = try? index.item(path: directory), row.type == "directory"
+                else { continue }
+                for child in (try? index.children(ofParent: row.identifier)) ?? []
+                where child.type == "directory" && child.hidden == 0 && set.isUnderPinRoot(child.path) {
+                    queue.append(child.path)
+                }
+            }
+            guard complete else { continue }
+            try? index.forgetUnreadable(path: entry.path)
+            Log.agent.notice(
+                "\(self.location.id, privacy: .public): the sweep can read \(LocationRuntime.named(entry.path), privacy: .public) again after \(Int(now.seconds(since: entry.firstSeen)), privacy: .public)s; listed \(listed, privacy: .public) dir(s)"
+            )
+        }
+    }
+
+    /// The directories a sweep could not read and the agent has not yet listed since it
+    /// can, in path order (`listOnceReadable`).
+    public func unreadableDirectories() -> [Data] {
+        ((try? index.unreadableRows()) ?? []).map(\.path)
+    }
+
+    /// A path as a log line names it.
+    static func named(_ path: Data) -> String {
+        path.isEmpty ? "the location root" : String(decoding: path, as: UTF8.self)
+    }
+
+    /// One directory for `listOnceReadable`: true when its listing succeeded or there is
+    /// nothing left there to list. A directory the index has no row for, which the
+    /// second walk can name before any listing has met it, is reached through its
+    /// parents, each listing minting the row the next one reads.
+    private func listForUnreadable(
+        _ path: Data, into application: inout ChangeApplication
+    ) async -> Bool {
+        var chain = [path]
+        while let last = chain.last, !last.isEmpty, (try? index.item(path: last)) == nil {
+            chain.append(RootSet.parent(of: last))
+        }
+        for directory in chain.reversed() {
+            guard let target = listingDirectory(for: directory) else { return true }
+            var read: Set<Data> = []
+            do {
+                application.absorb(try await reconcileNearest(target, read: &read))
+            } catch {
+                Log.agent.debug(
+                    "\(self.location.id, privacy: .public): could not list \(LocationRuntime.named(target), privacy: .public): \(error, privacy: .public)"
+                )
+                return false
+            }
+        }
+        return true
     }
 
     // MARK: Tier 2 - the remote helper

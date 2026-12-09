@@ -207,18 +207,38 @@ public struct SweepPlan: Sendable, Equatable {
     ///
     /// **A root that is no longer a directory.** `find` reports a root that is not there on
     /// stderr alone, and a root deleted or renamed moves nothing inside it, so nothing on
-    /// stdout would say it went. Each batch's subshell therefore prints a `gone` record
-    /// before its `find` for every root in the batch that is not a directory - gone,
-    /// renamed, or replaced by a file or a link: `gone`, a NUL, the root as spelled, a NUL,
-    /// each from a `printf` of its own (`SweepParser.goneTag`).
+    /// stdout would say it went. Each batch's subshell therefore prints a record before its
+    /// `find` for every root in the batch that is not a directory - gone, renamed, or
+    /// replaced by a file or a link: a tag, a NUL, the root as spelled, a NUL, each from a
+    /// `printf` of its own. The tag is `gone` (`SweepParser.goneTag`), or `unreadable`
+    /// (`SweepParser.unreadableTag`) when the nearest directory above the root that the
+    /// shell can see cannot be searched, since then whether the root is still there cannot
+    /// be told.
+    ///
+    /// **A directory the sweep cannot read** (`SQ-093`). `find` leaves out what is below a
+    /// directory it cannot read or search, says so on stderr in words that differ between
+    /// flavours and locales, and exits non-zero; BSD `find` passes over a directory inside
+    /// the tree that it may read and not search without a word, and exits 0. Whatever
+    /// changes inside such a directory is never printed, and once the window has moved
+    /// past those changes no later sweep prints them either, so the sweep names every such
+    /// directory, `unreadable`, a NUL, the path, a NUL, and the agent lists it once a
+    /// sweep no longer does (docs/design/change-detection.md). A root is tested by the
+    /// shell before `find` runs, with `[ -r ]` and `[ -x ]`: a shallow batch has no second
+    /// walk, and `find` prints nothing at all for a root behind a directory it cannot
+    /// search or, on BSD, for a root it may read and not search. Inside a recursive batch,
+    /// and only when its `find` exits non-zero, a second `find` over the same roots and
+    /// prunes hands every directory it reaches to `sh -c` in batches
+    /// (`SweepPlan.unreadableTest`), which prints the record for each one that fails the
+    /// same tests. A sweep whose `find` reported no error costs nothing more.
     ///
     /// The server's own clock is printed first, before any `find` runs. The window `N` is
     /// computed from the **server's** clock, never the Mac's: measured on the Mac's clock,
     /// a server running a few minutes behind would silently miss every change until the
     /// 30-minute insurance sweep.
     ///
-    /// Every invocation ends in `|| true`. One unreadable root makes `find` exit non-zero,
-    /// and losing the whole sweep for it would mean losing every other root's changes too.
+    /// Every batch's subshell ends in `|| true`. One unreadable root makes `find` exit
+    /// non-zero, and losing the whole sweep for it would mean losing every other root's
+    /// changes too.
     public func script() -> (body: String, arguments: [String]) {
         var arguments: [String] = []
         var lines: [String] = []
@@ -253,16 +273,43 @@ public struct SweepPlan: Sendable, Equatable {
             lines.append("    __sd_i=$((__sd_i + 1))")
             lines.append("  done")
             lines.append("  while [ $# -gt \"$__sd_n\" ]; do shift; done")
-            // A root that is not a directory says so before `find` runs: `find` itself
-            // reports one only on stderr.
+            // A root that is not a directory, or that the account cannot read, says so
+            // before `find` runs: `find` itself reports either only on stderr. For a root
+            // that is not a directory the walk goes up to the nearest directory the shell
+            // can see, and the root is gone where that one can be searched.
             lines.append("  for __sd_r in \"$@\"; do")
-            lines.append("    if [ -h \"$__sd_r\" ] || [ ! -d \"$__sd_r\" ]; then")
-            lines.append("      printf 'gone'; printf '\\000'")
+            lines.append("    __sd_t=")
+            lines.append("    if [ -h \"$__sd_r\" ]; then")
+            lines.append("      __sd_t=gone")
+            lines.append("    elif [ ! -d \"$__sd_r\" ]; then")
+            lines.append("      __sd_t=gone")
+            lines.append("      __sd_p=$__sd_r")
+            lines.append("      while :; do")
+            lines.append("        case $__sd_p in */*) __sd_p=${__sd_p%/*} ;; *) break ;; esac")
+            lines.append("        if [ -d \"$__sd_p\" ]; then")
+            lines.append("          [ -x \"$__sd_p\" ] || __sd_t=unreadable")
+            lines.append("          break")
+            lines.append("        fi")
+            lines.append("      done")
+            lines.append("    elif [ ! -r \"$__sd_r\" ] || [ ! -x \"$__sd_r\" ]; then")
+            lines.append("      __sd_t=unreadable")
+            lines.append("    fi")
+            lines.append("    if [ -n \"$__sd_t\" ]; then")
+            lines.append("      printf '%s' \"$__sd_t\"; printf '\\000'")
             lines.append("      printf '%s' \"$__sd_r\"; printf '\\000'")
             lines.append("    fi")
             lines.append("  done")
-            lines.append("  set -- \"$@\" \(expression(recursive: batch.recursive))")
-            lines.append("  find \"$@\" || true")
+            if batch.recursive {
+                // Only a `find` that reported an error pays for the second walk.
+                lines.append("  find \"$@\" \(expression(recursive: true)) ||")
+                lines.append(
+                    "    find \"$@\" \((prunes() + ["-type d"]).joined(separator: " ")) "
+                        + "-exec sh -c '\(SweepPlan.unreadableTest)' sh {} + 2>/dev/null")
+            } else {
+                // A shallow root's children are only ever printed, never read, so the root
+                // test above is all a shallow batch needs.
+                lines.append("  find \"$@\" \(expression(recursive: false)) || true")
+            }
             lines.append(") || true")
             lines.append("__sd_i=0")
             lines.append("while [ \"$__sd_i\" -lt \"$__sd_n\" ]; do")
@@ -295,9 +342,7 @@ public struct SweepPlan: Sendable, Equatable {
     private func expression(recursive: Bool) -> String {
         var parts: [String] = []
         if recursive {
-            for offset in excluded.indices {
-                parts.append("-path \"$__sd_x\(offset + 1)\" -prune -o")
-            }
+            parts.append(contentsOf: prunes())
         } else {
             parts.append("-maxdepth 1")
         }
@@ -314,6 +359,23 @@ public struct SweepPlan: Sendable, Equatable {
         parts.append(usesPrintf ? "-printf '\(SweepPlan.gnuPrintfFormat)'" : "-print0")
         return parts.joined(separator: " ")
     }
+
+    /// One `-path <glob> -prune -o` per excluded subtree, for a recursive batch's `find`
+    /// and for the second walk that names what it could not read.
+    private func prunes() -> [String] {
+        excluded.indices.map { "-path \"$__sd_x\($0 + 1)\" -prune -o" }
+    }
+
+    /// What the second walk of a recursive batch runs, as `sh -c '<this>' sh <dirs...>`:
+    /// an `unreadable` record for each directory the account cannot read or search, the
+    /// same tests the script makes of each root. The shell's `[ -r ]` and `[ -x ]` answer
+    /// for this account, its groups included, whatever the flavour of `find`, and they
+    /// are builtins, so a batch of directories costs one `sh`. It is single-quoted into
+    /// the script, so it has no single quote of its own, and every NUL is printed by a
+    /// `printf` of its own (docs/design/security.md).
+    public static let unreadableTest =
+        #"for __sd_d in "$@"; do if [ ! -r "$__sd_d" ] || [ ! -x "$__sd_d" ]; then "#
+        + #"printf unreadable; printf "\000"; printf "%s" "$__sd_d"; printf "\000"; fi; done"#
 }
 
 /// Which `find` the probe found. The three differ in exactly two places that matter here:

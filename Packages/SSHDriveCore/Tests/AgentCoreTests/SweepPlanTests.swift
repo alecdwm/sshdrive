@@ -50,7 +50,7 @@ final class SweepPlanTests: XCTestCase {
 
     func testTheShallowInvocationTakesMaxdepthOneAndTheRecursiveOneDoesNot() {
         let body = plan(shallow: ["a"], recursive: ["Photos"]).script().body
-        let lines = body.split(separator: "\n").map(String.init).filter { $0.contains("-type d") }
+        let lines = body.split(separator: "\n").map(String.init).filter { $0.contains("-type f") }
         XCTAssertEqual(lines.count, 2)
         XCTAssertTrue(lines[0].contains("-maxdepth 1"))
         XCTAssertFalse(lines[1].contains("-maxdepth 1"))
@@ -154,11 +154,67 @@ final class SweepPlanTests: XCTestCase {
             shallow: ["./Photos/Raw"], recursive: ["./Photos"], excluded: ["./Photos/Raw"])
         let lines = plan.script().body.split(separator: "\n").map(String.init)
             .filter { $0.contains("-type d") }
-        XCTAssertEqual(lines.count, 2)
+        XCTAssertEqual(lines.count, 3)
         XCTAssertTrue(lines[0].contains("-maxdepth 1"))
         XCTAssertFalse(lines[0].contains("-prune"), "the shallow invocation prunes nothing")
-        XCTAssertTrue(lines[1].contains(#"-path "$__sd_x1" -prune -o"#))
-        XCTAssertFalse(lines[1].contains("-maxdepth"))
+        for line in lines.dropFirst() {
+            XCTAssertTrue(line.contains(#"-path "$__sd_x1" -prune -o"#), "the pin's walk and its second walk: \(line)")
+            XCTAssertFalse(line.contains("-maxdepth"))
+        }
+    }
+
+    // MARK: What a sweep cannot read (`SQ-093`)
+
+    /// The second walk names the directories a recursive batch's `find` could not read,
+    /// and costs nothing where that `find` met none: it is joined to the `find` by `||`,
+    /// only a recursive batch has one, and it takes the same roots and prunes with no
+    /// window and no output of `find`'s own.
+    func testTheSecondWalkRunsOnlyWhereARecursiveFindFails() {
+        let lines = plan(shallow: ["a"], recursive: ["Photos"], excluded: ["x"]).script().body
+            .split(separator: "\n").map(String.init)
+        let walks = lines.indices.filter { lines[$0].contains("-exec sh -c") }
+        XCTAssertEqual(walks.count, 1, "one second walk, for the one recursive batch")
+        guard let walk = walks.first else { return }
+        XCTAssertTrue(lines[walk - 1].hasSuffix(" ||"), "it runs only when the pin's `find` fails")
+        XCTAssertTrue(lines[walk - 1].contains("'(' -type d -o -type f ')'"))
+        XCTAssertFalse(lines[walk - 1].contains("-maxdepth"), "after the recursive `find`")
+        let second = lines[walk]
+        XCTAssertTrue(second.contains("find \"$@\" -path \"$__sd_x1\" -prune -o -type d -exec sh -c '"))
+        XCTAssertTrue(second.hasSuffix("' sh {} + 2>/dev/null"))
+        for primary in ["-cmin", "-mmin", "-printf", "-print0"] {
+            XCTAssertFalse(second.contains(primary), "the second walk prints nothing of `find`'s: \(primary)")
+        }
+    }
+
+    /// Every root is tested by the shell before its batch's `find`: `gone` for one that is
+    /// a link or not a directory, `unreadable` for one that cannot be read or searched or
+    /// whose nearest directory above cannot be searched.
+    func testEveryRootIsTestedBeforeItsBatchsFind() {
+        let body = plan(shallow: ["a"], recursive: ["Photos"]).script().body
+        for test in [
+            #"if [ -h "$__sd_r" ]; then"#, #"elif [ ! -d "$__sd_r" ]; then"#,
+            #"elif [ ! -r "$__sd_r" ] || [ ! -x "$__sd_r" ]; then"#,
+            #"[ -x "$__sd_p" ] || __sd_t=unreadable"#,
+        ] {
+            XCTAssertEqual(body.components(separatedBy: test).count - 1, 2, test)
+        }
+        // The tag and the root, each NUL printed on its own (gotcha 34).
+        XCTAssertEqual(
+            body.components(separatedBy: #"printf '%s' "$__sd_t"; printf '\000'"#).count - 1, 2)
+        let loop = body.range(of: "for __sd_r in")!
+        let find = body.range(of: "find \"$@\" -maxdepth 1")!
+        XCTAssertLessThan(loop.lowerBound, find.lowerBound)
+    }
+
+    /// The test the second walk runs is single-quoted into the script, so it may hold no
+    /// single quote, and it prints each NUL with a `printf` of its own.
+    func testTheUnreadableTestIsSafeInsideSingleQuotes() {
+        let test = SweepPlan.unreadableTest
+        XCTAssertFalse(test.contains("'"))
+        XCTAssertTrue(test.contains(#"[ ! -r "$__sd_d" ] || [ ! -x "$__sd_d" ]"#))
+        XCTAssertTrue(
+            test.contains(#"printf unreadable; printf "\000"; printf "%s" "$__sd_d"; printf "\000";"#))
+        XCTAssertEqual(SweepParser.unreadableTag, Data("unreadable".utf8))
     }
 
     func testNoExclusionsMeansNoPruneAtAll() {
@@ -208,8 +264,9 @@ final class SweepPlanTests: XCTestCase {
 
     func testEveryInvocationToleratesAFindThatExitsNonZero() {
         // One unreadable root must not lose the whole sweep.
-        let body = plan(shallow: ["a"], recursive: ["b"]).script().body
-        XCTAssertEqual(body.components(separatedBy: "find \"$@\" || true").count - 1, 2)
+        let body = plan(shallow: ["a"], recursive: ["b"], takesPrintf: false).script().body
+        XCTAssertEqual(body.components(separatedBy: "-print0 || true").count - 1, 1, "the shallow batch")
+        XCTAssertEqual(body.components(separatedBy: "-print0 ||\n").count - 1, 1, "the recursive batch")
         XCTAssertEqual(body.components(separatedBy: ") || true").count - 1, 2)
     }
 }

@@ -214,7 +214,8 @@ One `sh -s` exec channel per cycle, fed a script on stdin ([security](security.m
 
 ```
 find "$@" -maxdepth 1 \( -type d -o -type f \) -cmin -<N> -print0     # shallow roots
-find "$@"             \( -type d -o -type f \) -cmin -<N> -print0     # pinned directories
+find "$@"             \( -type d -o -type f \) -cmin -<N> -print0 ||  # pinned directories
+find "$@" -type d -exec sh -c '<test>' sh {} +                        # what it could not read
                                                                     # (excluded subtrees pruned
                                                                     # with -path … -prune)
 ```
@@ -228,12 +229,15 @@ find "$@"             \( -type d -o -type f \) -cmin -<N> -print0     # pinned d
   thousand `materialized` roots would otherwise approach a kernel's argument limit.
 - **Files and directories both.** A directory's ctime moves on create, delete and rename inside
   it, but an in-place edit moves only the file's own.
-- **A root that is no longer a directory is reported before its batch's `find`.** `find` reports
-  a root that is not there on stderr alone, so for every root of the batch that is a link or not
-  a directory (`[ -h ] || [ ! -d ]`) the script first prints `gone`, a NUL, the root as spelled
-  and a NUL, each from a `printf` of its own. Every path `find` prints begins with its starting
-  point, `.` or `./name`, so the tag is never read as a path. The agent lists the root, which
-  fails, and then the nearest directory the server still has ([scope](#scope)).
+- **Every root is tested before its batch's `find`.** `find` reports a root that is not there on
+  stderr alone, so for every root of the batch that is a link or not a directory
+  (`[ -h ] || [ ! -d ]`) the script first prints `gone`, a NUL, the root as spelled and a NUL,
+  each from a `printf` of its own. A root the account cannot read or search is tagged
+  `unreadable` instead, and so is one that cannot be seen because the nearest directory above it
+  the shell can see cannot be searched, since whether it is still there cannot be told
+  ([below](#a-directory-the-sweep-cannot-read)). Every path `find` prints begins with its starting
+  point, `.` or `./name`, so a tag is never read as a path. The agent lists a root reported gone,
+  which fails, and then the nearest directory the server still has ([scope](#scope)).
 - **No `-xdev`.** A NAS root routinely holds separate mounts (ZFS datasets, bind mounts).
   Containment comes from not following links ([security](security.md)), not from staying on one
   filesystem.
@@ -274,6 +278,56 @@ A window starting at a time read off the Mac's clock would miss every change on 
 a few minutes behind until the 30-minute insurance sweep. Duplicates from the overlap are harmless
 because the result is diffed.
 
+### A directory the sweep cannot read
+
+`find` cannot see into a directory the account cannot read or search: it says so on stderr, goes
+on with the rest and exits 1. The one exception is BSD `find` inside the tree, which passes over a
+directory it may read but not search without a word and exits 0 (`SQ-093`). The window moves on
+all the same. A change made in there meanwhile, by another account, by root, or through a
+descriptor opened before the mode changed, is behind every later window by the time the account
+can read the directory again, because giving the permission back moves the directory's own ctime
+and nothing inside it, and joining a group moves no ctime at all. Holding the window instead would
+never store one for a location with a directory it can never read, such as a home directory with
+a root-owned `700` directory in it, and every sweep's window would grow without bound.
+
+So the sweep names every directory it cannot read, and the agent lists each one once a sweep no
+longer names it.
+
+- **The script names them; `find`'s stderr is never parsed.** Its wording differs between GNU,
+  busybox and BSD, it is localised, and a name can hold a newline. The record is `unreadable`, a
+  NUL, the path as `find` spells it and a NUL, the same shape as `gone`.
+- **Roots are tested before `find`**, as above, with the shell's own `[ -r ]` and `[ -x ]`,
+  because `find` prints nothing at all for a root behind a directory it cannot search or, on BSD,
+  for a root it may read but not search. A shallow batch needs nothing more: `-maxdepth 1`
+  descends no directory below its roots.
+- **Inside a recursive batch, a second walk runs only when `find` fails.** It is a bare `find`
+  over the same roots with the same prunes, `-type d -exec sh -c '<test>' sh {} +`, and the test
+  prints the record for each directory that fails `[ -r ]` or `[ -x ]`. Both are builtins, so a
+  batch of directories costs one `sh`. A sweep whose `find` exits 0 costs nothing more, and one
+  that fails pays for about one more walk of the batch's tree with no time test
+  ([cost](#-printf-and-cost)).
+- **On a BSD server, a directory inside a recursive root that the account can read but not
+  search is named only when something else in its batch failed**, since BSD `find` passes over
+  it and exits 0. Giving its search permission back moves its ctime, and the sweep's hit on it
+  lists the directory itself, but nothing below it; a group the account joins is not seen at all.
+- **The shell's tests are only as good as the shell's `test`.** busybox's reads the mode bits
+  rather than asking the kernel (`SQ-093`). Where an ACL grants what the bits deny, the sweep
+  names a directory `find` read, and the entry stays while it does and costs nothing, because a
+  hit in a named directory is listed all the same. Where an ACL denies what the bits grant, it
+  names nothing, and what changed in there meanwhile is not found until it changes again.
+- **The agent keeps each named directory** in the index's `unreadable` table with the time it was
+  first named ([stored times](item-index.md#stored-times)), so an agent restart keeps it. The
+  entry goes with the directory's row and moves with a rename, like a `roots` row.
+- **A directory a sweep no longer names is listed once, then forgotten.** That catches the mode
+  restored and the account joining the directory's group alike. A directory at
+  or under a pinned one is listed with every directory below it that the pin covers, each listing
+  minting the rows the next one reads, so a directory created meanwhile is listed too; any other
+  root is listed alone. A directory the sweep still names is left to its own entry, a directory
+  below whose listing fails takes an entry of its own, and an entry whose own listing fails is
+  kept for the next sweep. An entry the root set no longer covers is forgotten unlisted. The
+  listing cannot lose anything: one that fails keeps every row, and one that succeeds goes
+  through the [mass-deletion guard](#mass-deletion-guard).
+
 ### Spellings that are not optional
 
 - **Every root is passed as `./name`.** `find` has no portable `--`, so a top-level directory
@@ -297,12 +351,14 @@ because the result is diffed.
   took the closing marker would leave the sweep's reader waiting out its whole deadline for a
   marker that had already come.
 
-Every sweep logs one `sweep:` line: the location, the hits and any roots reported gone, the
-duration, the batches and the bytes, then the plan's shape - shallow and recursive roots, the
-window in minutes or `unbounded`, full or incremental. A truncated sweep's line also says how the
-read ended (EOF without the closing marker, a read error, or the deadline), how many seconds in
-the last byte arrived, and the last 500 characters of the channel's stderr, which between them
-tell a script that died on the server from a channel that stalled.
+Every sweep logs one `sweep:` line: the location, the hits, any roots reported gone and any
+directories it could not read, the duration, the batches and the bytes, then the plan's shape -
+shallow and recursive roots, the window in minutes or `unbounded`, full or incremental. A
+truncated sweep's line also says how the read ended (EOF without the closing marker, a read
+error, or the deadline), how many seconds in the last byte arrived, and the last 500 characters
+of the channel's stderr, which between them tell a script that died on the server from a channel
+that stalled. The agent logs a notice when it first keeps a directory the sweep could not read,
+and another, with how long that lasted, when it lists the directory again.
 
 ### `-printf` and cost
 
@@ -321,6 +377,13 @@ sweep spends (`SQ-006`: over a million files, 204 ms bare, 850-900 ms with `-cmi
 with `-printf`). The incremental sweep of that tree is under a second and returns one record; that
 is what the 60-second cadence is sized against. A cold NAS is what the 30-minute insurance sweep
 is for.
+
+The second walk runs only in a batch whose `find` failed, and costs about one more walk of the
+tree with no time test (`SQ-093`, measured on a loaded machine, so the ratios are what carry
+over). On GNU `find` it took 0.59-0.70 s against 4.2-7.0 s for the `-cmin` sweep of a million
+files in 1,000 directories, and 4.5-5.5 s against 9.1-9.9 s for a million files in 100,000
+directories; on busybox, which `stat`s every entry either way, about as long as the sweep itself;
+on BSD `find`, 0.27 s against 0.29 s over 200,000 files.
 
 ## Lifetime of anything we start on the server
 
@@ -582,12 +645,16 @@ plus a heartbeat every 15 s, and four more lines:
       (`SQ-092`, [kqueue](#freebsd-kqueue-plus-a-sweep)) is tried again, and once it is in
       place the directory and every directory under it that a recursive watch then reaches
       are reported this way: nothing saw what changed in them before.
-    - Neither build can wait for a mode to come back: a refused directory has no watch of its
-      own, and a directory above a watched one regaining search permission raises nothing on
-      the watch below it. So every 15 s the helper tries the refused watches again, the kqueue
-      build reads again each directory whose last reading was not complete, and the inotify
-      build asks again about each directory a change arrived in while the account could not
-      read it.
+    - The kqueue build's 60 s sweep cannot see below a directory it cannot read or search, and
+      its window moves on, so once the account can read such a directory again, it and every
+      watched directory under it are reported this way
+      ([kqueue](#freebsd-kqueue-plus-a-sweep)).
+    - Neither build can wait for a mode to come back: a refused directory has no watch of
+      its own, and a directory above a watched one regaining search permission raises
+      nothing on the watch below it. So every 15 s the helper tries the refused watches
+      again, the kqueue build reads again each directory whose last reading was not
+      complete and each one its sweep could not read, and the inotify build asks again
+      about each directory a change arrived in while the account could not read it.
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition
@@ -650,7 +717,12 @@ renames, and finds content changes with its own `sweep` every 60 s over its root
 `helper (kqueue + 60s sweep)` rather than claiming push latency. A kqueue event says only that a
 directory changed, so the helper reads the directory and compares the reading with its last
 complete one; a directory it cannot read in full is a `rescan`, never an emptied directory
-(`SQ-091`).
+(`SQ-091`). The 60 s sweep has the gap the agent's own sweep has
+([tier 1](#a-directory-the-sweep-cannot-read)): it sees nothing below a directory it cannot read
+or search, and its window moves on past an in-place edit made there, which no directory watch
+reports. The helper keeps each directory its sweep could not read and tries it every 15 s; once
+the account can read and search it, the directory and every watched directory under it are each
+a `rescan`, and the agent lists them.
 
 Each watched directory holds a descriptor, and a session starts with a soft limit far below what
 the system allows: 256 in an ssh session on macOS, where the hard limit is unlimited (`SQ-092`).
@@ -763,8 +835,9 @@ and "does not exist" is the wrong thing to tell them while the row, the pin and 
 The guard applies to deletions **inferred from a listing**: a tier 0 poll, the re-`readdir` of a
 dirty directory at any tier, the reconnect sweep, the root's own listing, and the listing of the
 nearest directory a root that has gone is read through, whether tier 0's `readdir`, the sweep's
-`gone` record or the helper's `root_gone` sent the agent there, and the listing of a directory the
-helper said `rescan` for.
+`gone` record or the helper's `root_gone` sent the agent there, the listing of a directory the
+helper said `rescan` for, and the listings of a directory a sweep could not read, once one can
+([tier 1](#a-directory-the-sweep-cannot-read)).
 
 It does not apply to the helper's delete events. An `rm -rf Photos` produces one event per item
 and is real; a vanished mount produces no events at all. Holding events would only leave thousands

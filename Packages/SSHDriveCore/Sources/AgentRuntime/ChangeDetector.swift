@@ -1054,7 +1054,7 @@ public actor ChangeDetector {
             locationID: locationID, full: full)
 
         var application = await runtime.applySweepHits(
-            outcome.hits, goneRoots: outcome.goneRoots)
+            outcome.hits, goneRoots: outcome.goneRoots, unreadable: outcome.unreadable)
         // The server time is stored once the sweep's results have been applied to the
         // index, never before. A truncated sweep stores nothing, so the next window still
         // covers what this one missed.

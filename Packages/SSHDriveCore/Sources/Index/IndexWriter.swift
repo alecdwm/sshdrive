@@ -452,10 +452,10 @@ public final class IndexWriter {
     }
 
     /// Deleted rows are deleted: no tombstones. The row goes in the same transaction that
-    /// writes the deletion anchor, and its pin marker and xattrs go with it, and so does
-    /// every `roots` row at its path: a root-set reason names a directory to watch, and
-    /// there is no longer one there. A marker that goes is noted for
-    /// `takeDeletedMarkers`.
+    /// writes the deletion anchor, and its pin marker and xattrs go with it, and so do
+    /// the `roots` rows and the `unreadable` entry at its path: a root-set reason names a
+    /// directory to watch, an entry a directory to list, and there is no longer one
+    /// there. A marker that goes is noted for `takeDeletedMarkers`.
     public func delete(identifier: String) throws {
         try connection.transaction {
             let select = try connection.prepare(
@@ -469,9 +469,11 @@ public final class IndexWriter {
             statement.bind(1, identifier)
             try statement.run()
             if let gone {
-                let roots = try connection.prepare("DELETE FROM roots WHERE path = ?1")
-                roots.bind(1, gone.path)
-                try roots.run()
+                for table in ["roots", "unreadable"] {
+                    let statement = try connection.prepare("DELETE FROM \(table) WHERE path = ?1")
+                    statement.bind(1, gone.path)
+                    try statement.run()
+                }
                 if gone.marker != 0 { deletedMarkers.append(gone.path) }
             }
             try appendAnchorLocked(identifier: identifier, kind: .deleted)
@@ -491,8 +493,8 @@ public final class IndexWriter {
     }
 
     /// Moving a directory rewrites `path` on every descendant row, and on the matching rows
-    /// of `roots` and `held`, in one transaction. `parent` is kept alongside `path` so the
-    /// rewrite walks by identifier rather than by string prefix.
+    /// of `roots`, `held` and `unreadable`, in one transaction. `parent` is kept alongside
+    /// `path` so the rewrite walks by identifier rather than by string prefix.
     public func rewritePaths(from oldPath: Data, to newPath: Data) throws {
         try connection.transaction {
             let prefix = oldPath.isEmpty ? Data() : oldPath + Data([0x2F])
@@ -519,7 +521,7 @@ public final class IndexWriter {
                 try appendAnchorLocked(identifier: identifier, kind: .modified)
             }
 
-            for table in ["roots", "held"] {
+            for table in ["roots", "held", "unreadable"] {
                 let rows = try connection.prepare("SELECT rowid, path FROM \(table)")
                 var moves: [(Int64, Data)] = []
                 while try rows.step() {
@@ -531,7 +533,10 @@ public final class IndexWriter {
                     }
                 }
                 rows.reset()
-                let move = try connection.prepare("UPDATE \(table) SET path = ?2 WHERE rowid = ?1")
+                // An `unreadable` entry already at the new path names a directory the
+                // move has replaced, so it gives way rather than failing the move.
+                let verb = table == "unreadable" ? "UPDATE OR REPLACE" : "UPDATE"
+                let move = try connection.prepare("\(verb) \(table) SET path = ?2 WHERE rowid = ?1")
                 for (rowid, path) in moves {
                     move.bind(1, rowid)
                     move.bind(2, path)
@@ -993,6 +998,60 @@ public final class IndexWriter {
         defer { statement.reset() }
         guard try statement.step() else { return 0 }
         return Int(statement.int(0))
+    }
+
+    // MARK: unreadable
+
+    /// One directory a sweep could not read or search (`SQ-093`,
+    /// docs/design/change-detection.md). It stays until a sweep no longer names it and the
+    /// agent has listed what is below it, across agent restarts.
+    public struct UnreadableRow: Equatable, Sendable {
+        public var path: Data
+        /// When a sweep first named it.
+        public var firstSeen: StoredTime
+
+        public init(path: Data, firstSeen: StoredTime) {
+            self.path = path
+            self.firstSeen = firstSeen
+        }
+    }
+
+    /// Records a directory a sweep named. One already recorded keeps the time it was first
+    /// named.
+    public func noteUnreadable(path: Data, at time: StoredTime) throws {
+        let statement = try connection.prepare("""
+            INSERT INTO unreadable (path, first_seen, first_seen_continuous, first_seen_boot)
+            VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(path) DO NOTHING
+            """)
+        statement.bind(1, path)
+        statement.bind(2, time.wall)
+        statement.bind(3, time.continuous)
+        statement.bind(4, time.boot)
+        try statement.run()
+    }
+
+    public func unreadableRows() throws -> [UnreadableRow] {
+        let statement = try connection.prepare(
+            "SELECT path, first_seen, first_seen_continuous, first_seen_boot FROM unreadable ORDER BY path")
+        defer { statement.reset() }
+        var out: [UnreadableRow] = []
+        while try statement.step() {
+            out.append(
+                UnreadableRow(
+                    path: statement.data(0) ?? Data(),
+                    firstSeen: StoredTime(
+                        wall: statement.double(1),
+                        continuous: statement.doubleOrNil(2),
+                        boot: statement.string(3))))
+        }
+        return out
+    }
+
+    public func forgetUnreadable(path: Data) throws {
+        let statement = try connection.prepare("DELETE FROM unreadable WHERE path = ?1")
+        statement.bind(1, path)
+        try statement.run()
     }
 
     static let heldColumns =

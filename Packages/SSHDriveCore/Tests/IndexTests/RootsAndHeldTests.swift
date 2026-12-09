@@ -299,6 +299,57 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertEqual(writer.takeDeletedMarkers(), [])
     }
 
+    // MARK: unreadable
+
+    /// A directory a sweep could not read is kept with the time it was first named, which
+    /// naming it again does not move, until the agent forgets it (`SQ-093`).
+    func testAnUnreadableDirectoryKeepsTheTimeItWasFirstNamed() throws {
+        let writer = try IndexWriter(path: indexPath)
+        let first = StoredTime(wall: 100, continuous: 40, boot: "boot-1")
+        try writer.noteUnreadable(path: bytes("docs/B"), at: first)
+        try writer.noteUnreadable(path: bytes("docs/A"), at: StoredTime(wall: 150))
+        try writer.noteUnreadable(path: bytes("docs/B"), at: StoredTime(wall: 200, continuous: 140, boot: "boot-1"))
+        XCTAssertEqual(
+            try writer.unreadableRows(),
+            [
+                IndexWriter.UnreadableRow(path: bytes("docs/A"), firstSeen: StoredTime(wall: 150)),
+                IndexWriter.UnreadableRow(path: bytes("docs/B"), firstSeen: first),
+            ])
+        try writer.forgetUnreadable(path: bytes("docs/B"))
+        XCTAssertEqual(try writer.unreadableRows().map(\.path), [bytes("docs/A")])
+
+        // A new writer on the same file, as an agent restart opens it.
+        let reopened = try IndexWriter(path: indexPath)
+        XCTAssertEqual(try reopened.unreadableRows().map(\.path), [bytes("docs/A")])
+    }
+
+    /// A directory's row and its entry go together, and a move takes the entries under
+    /// it along: an entry left at the old path names a directory there is no row for,
+    /// and one already at the new path names the directory the move replaced.
+    func testAnUnreadableEntryGoesWithItsRowAndMovesWithItsDirectory() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        for (identifier, path) in [("docs", "docs"), ("b", "docs/B"), ("c", "docs/C")] {
+            try writer.upsert(
+                IndexItem(
+                    identifier: identifier, path: bytes(path),
+                    parent: path.contains("/") ? "docs" : IndexWriter.rootIdentifier,
+                    type: "directory"))
+        }
+        for path in ["docs/B", "docs/C", "papers/C", "docs2"] {
+            try writer.noteUnreadable(path: bytes(path), at: StoredTime(wall: 10))
+        }
+
+        try writer.delete(identifier: "b")
+        XCTAssertEqual(
+            try writer.unreadableRows().map(\.path), [bytes("docs/C"), bytes("docs2"), bytes("papers/C")])
+
+        try writer.rewritePaths(from: bytes("docs"), to: bytes("papers"))
+        XCTAssertEqual(
+            try writer.unreadableRows().map(\.path), [bytes("docs2"), bytes("papers/C")],
+            "docs/C moved over the entry already at papers/C, and docs2 is not under docs")
+    }
+
     // MARK: held
 
     func testHoldingAndReleasingOneDeletion() throws {
