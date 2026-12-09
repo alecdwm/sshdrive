@@ -1439,6 +1439,203 @@ extension AgentScenarios {
                 sourceLocation: sourceLocation)
         }
 
+        // MARK: H22 - a directory the sweep cannot read
+
+        /// **H22**, the agent's half (`SQ-093`) - a pinned `docs/A/D` at tier 1. `docs/A`
+        /// loses every permission, and a file is created in `docs/A/D` by a process that
+        /// opened the directory before. The sweep cannot reach either directory, names
+        /// both `unreadable`, and its window moves on past the file; the agent keeps both
+        /// in the index, across a restart, and once a sweep can read them again lists
+        /// `docs/A` and the whole of `docs/A/D`, and the file gets its row. Then
+        /// `docs/A/D/G` is given to another owner and group with mode `770`, so the account
+        /// cannot read it, a file is created in it, and the account joins the group:
+        /// nothing a sweep tests by time moves, and the directory is listed because the
+        /// sweep no longer names it.
+        ///
+        /// On the modelled server rather than a real `find`: the window is minutes on the
+        /// server's clock, so the miss needs sweeps minutes apart, which a driven clock
+        /// gives at once and a real one in real minutes. The model runs the script's own
+        /// tests on the SFTP model's permissions (`FakeRemoteHost.runSweep`); H23 holds
+        /// those tests to a real shell and a real `find`.
+        @Test func h22ADirectoryTheSweepCannotReadIsListedOnceItCan() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/A")
+                host.makeDirectory("docs/A/D")
+                host.writeFile("docs/A/D/d.txt", text: "delta\n")
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs/A/D") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs/A/D"])
+                }
+                try await harness.run(for: 130)
+                #expect(await harness.indexRow("docs/A/D/d.txt") != nil, "H22: the pin was listed")
+
+                host.changeMode("docs/A", to: 0)
+                host.writeFile("docs/A/D/new.txt", text: "written through a descriptor\n")
+                let blocked = [Data("docs/A".utf8), Data("docs/A/D".utf8)]
+                let kept = try await harness.run(
+                    until: { await Self.unreadable(harness) == blocked }, within: 700)
+                #expect(kept, "H22: the agent keeps both directories the sweep could not read")
+                try await Self.sweepPast("docs/A/D/new.txt", harness)
+                #expect(
+                    await harness.indexRow("docs/A/D/d.txt") != nil, "H22: and no row went with them")
+
+                try await harness.restartAgent()
+                try await harness.run(for: 130)
+                #expect(await Self.unreadable(harness) == blocked, "H22: an agent restart keeps them")
+                #expect(await harness.indexRow("docs/A/D/new.txt") == nil, "H22: the file is not seen yet")
+
+                host.changeMode("docs/A", to: 0o755)
+                let found = try await harness.run(
+                    until: { await harness.indexRow("docs/A/D/new.txt") != nil }, within: 700)
+                #expect(found, "H22: the file created while docs/A could not be read has a row")
+                #expect(
+                    await Self.unreadable(harness).isEmpty,
+                    "H22: and the agent has forgotten both directories")
+
+                host.makeDirectory("docs/A/D/G")
+                host.writeFile("docs/A/D/G/g.txt", text: "golf\n")
+                let listed = try await harness.run(
+                    until: { await harness.indexRow("docs/A/D/G/g.txt") != nil }, within: 700)
+                #expect(listed, "H22: the pin's sweep found docs/A/D/G")
+                host.changeOwner("docs/A/D/G", uid: 2000, gid: 3000)
+                host.changeMode("docs/A/D/G", to: 0o770)
+                host.writeFile("docs/A/D/G/h.txt", text: "hotel\n")
+                let named = try await harness.run(
+                    until: { await Self.unreadable(harness) == [Data("docs/A/D/G".utf8)] },
+                    within: 700)
+                #expect(named, "H22: a directory of another owner and group is named by the second walk")
+                try await Self.sweepPast("docs/A/D/G/h.txt", harness)
+                #expect(await harness.indexRow("docs/A/D/G/h.txt") == nil, "H22: its new file is not seen yet")
+
+                host.joinGroup(3000)
+                let joined = try await harness.run(
+                    until: { await harness.indexRow("docs/A/D/G/h.txt") != nil }, within: 700)
+                #expect(joined, "H22: joining the group, which moves no ctime, lets the file be listed")
+                #expect(await Self.unreadable(harness).isEmpty, "H22: and the directory is forgotten")
+                #expect(
+                    await harness.detectorStatus()["tier"] as? String == "sweep", "H22: at tier 1")
+                await Self.expectConverged(harness, "H22")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **H22**, a directory below one the sweep can read again that still cannot be
+        /// listed. A BSD `find` skips a directory the account can read but not search
+        /// without a word or a failing exit (`SQ-093`), so no sweep names it; the agent's
+        /// listing of it fails, and it keeps an entry of its own while the directory above
+        /// it is forgotten, so each later sweep lists it alone rather than the whole
+        /// subtree again. Its file arrives once it can be searched.
+        @Test func h22ADirectoryBelowThatStillCannotBeListedKeepsAnEntryOfItsOwn() async throws {
+            let harness = try ResilienceHarness(profile: .freeBSD, shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/A")
+                host.makeDirectory("docs/A/S")
+                host.writeFile("docs/A/S/s.txt", text: "sierra\n")
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+                }
+                try await harness.run(for: 130)
+                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "H22: the pin was listed")
+
+                host.changeMode("docs/A", to: 0)
+                host.writeFile("docs/A/S/new.txt", text: "written through a descriptor\n")
+                let named = try await harness.run(
+                    until: { await Self.unreadable(harness) == [Data("docs/A".utf8)] }, within: 700)
+                #expect(named, "H22: the second walk names docs/A")
+                try await Self.sweepPast("docs/A/S/new.txt", harness)
+
+                host.changeMode("docs/A/S", to: 0o600)
+                host.changeMode("docs/A", to: 0o755)
+                let narrowed = try await harness.run(
+                    until: { await Self.unreadable(harness) == [Data("docs/A/S".utf8)] }, within: 700)
+                #expect(
+                    narrowed,
+                    "H22: docs/A is listed and forgotten, and docs/A/S, which cannot be, has an entry of its own")
+                try await harness.run(for: 130)
+                #expect(
+                    await Self.unreadable(harness) == [Data("docs/A/S".utf8)],
+                    "H22: which it keeps while the directory cannot be listed")
+                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "H22: and no row went")
+
+                host.changeMode("docs/A/S", to: 0o755)
+                let found = try await harness.run(
+                    until: { await harness.indexRow("docs/A/S/new.txt") != nil }, within: 700)
+                #expect(found, "H22: the file arrives once docs/A/S can be searched")
+                #expect(await Self.unreadable(harness).isEmpty, "H22: and the entry is forgotten")
+                await Self.expectConverged(harness, "H22")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **H22**, a directory the shell's tests call unreadable while `find` reads it.
+        /// busybox's `test` reads the mode bits rather than asking the kernel (`SQ-093`),
+        /// so where an ACL grants what the bits deny, a sweep names a directory and prints
+        /// a change inside it as well. The hit is listed all the same, and the directory
+        /// stays kept while the sweep names it.
+        @Test func h22AHitInADirectoryTheSweepNamesIsStillListed() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/A")
+                host.writeFile("docs/A/a.txt", text: "alpha\n")
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+                }
+                try await harness.run(for: 130)
+                #expect(await harness.indexRow("docs/A/a.txt") != nil, "H22: the pin was listed")
+
+                host.writeFile("docs/A/new.txt", text: "written where an ACL grants\n")
+                let runtime = try await harness.currentRuntime()
+                _ = await runtime.applySweepHits(
+                    [SweepHit(path: Data("./docs/A/new.txt".utf8))],
+                    unreadable: [Data("./docs/A".utf8)])
+                #expect(
+                    await harness.indexRow("docs/A/new.txt") != nil,
+                    "H22: the hit in a directory the sweep names is listed")
+                #expect(
+                    await Self.unreadable(harness) == [Data("docs/A".utf8)],
+                    "H22: and the directory is kept while the sweep names it")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        private static func unreadable(_ harness: ResilienceHarness) async -> [Data] {
+            (try? await harness.currentRuntime().unreadableDirectories()) ?? []
+        }
+
+        /// Runs until a sweep has stored a server stamp more than two minutes after `path`
+        /// last changed. A sweep's window reaches back at most two minutes before the last
+        /// stored stamp, so from then on no sweep prints `path` by its change time.
+        private static func sweepPast(
+            _ path: String, _ harness: ResilienceHarness,
+            sourceLocation: SourceLocation = #_sourceLocation
+        ) async throws {
+            let changed = Double(harness.host.node(path)?.ctime ?? 0)
+            let past = try await harness.run(
+                until: {
+                    guard let stamp = try? await harness.currentRuntime().sweepServerTime()
+                    else { return false }
+                    return Double(stamp) - changed > 120
+                },
+                within: 1300)
+            #expect(
+                past, "H22: a sweep's window has moved past \(path)", sourceLocation: sourceLocation)
+        }
+
         // MARK: J20 - a directory the helper cannot read
 
         /// **J20** - a pinned `docs` at tier 2 on a server whose helper watches with

@@ -130,6 +130,15 @@ public enum IndexSchema {
             first_missing_boot TEXT             -- the boot that reading belongs to
         );
 
+        -- Directories a sweep could not read or search (docs/design/change-detection.md),
+        -- each kept until a sweep reads it and the agent has listed what is below it.
+        CREATE TABLE IF NOT EXISTS unreadable (
+            path BLOB PRIMARY KEY,
+            first_seen REAL NOT NULL,           -- the wall clock
+            first_seen_continuous REAL,         -- the clock that counts sleep
+            first_seen_boot TEXT                -- the boot that reading belongs to
+        );
+
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL

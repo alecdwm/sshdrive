@@ -430,6 +430,23 @@ public final class FakeSFTPServer: @unchecked Sendable {
         return done
     }
 
+    /// `chown`: the ctime moves and the mtime does not.
+    @discardableResult
+    public func changeOwner(_ path: String, uid: UInt32, gid: UInt32, at time: Int64) -> Bool {
+        let done = lock.withLock { () -> Bool in
+            let key = absolute(path)
+            guard var node = nodes[key] else { return false }
+            node.uid = uid
+            node.gid = gid
+            node.ctime = time
+            nodes[key] = node
+            pendingChanges.append(Change(kind: .modify, path: key, isDirectory: node.type == .directory))
+            return true
+        }
+        publishChanges()
+        return done
+    }
+
     /// `chmod`: the ctime moves and the mtime does not.
     @discardableResult
     public func changeMode(_ path: String, to mode: UInt32, at time: Int64) -> Bool {
@@ -602,15 +619,62 @@ public final class FakeSFTPServer: @unchecked Sendable {
         .map(\.1)
     }
 
+    // MARK: - The account
+
+    /// What the account may do to a node, as `access(2)` answers it.
+    public struct Access: OptionSet, Sendable {
+        public let rawValue: UInt32
+        public init(rawValue: UInt32) { self.rawValue = rawValue }
+        public static let read = Access(rawValue: 4)
+        public static let write = Access(rawValue: 2)
+        public static let search = Access(rawValue: 1)
+    }
+
+    private var _accountUID: UInt32 = 1000
+    private var _accountGroups: Set<UInt32> = [1000]
+
+    /// The account's uid, and every group it is in. A node's owner and group decide which
+    /// of its three classes of mode bits count for the account: the owner's where the
+    /// account owns it, the group's where the account is in its group, everyone else's
+    /// otherwise. A node is made with uid and gid 1000, the account's unless a scenario
+    /// says otherwise, so the owner's bits count.
+    public var accountUID: UInt32 {
+        get { lock.withLock { _accountUID } }
+        set { lock.withLock { _accountUID = newValue } }
+    }
+
+    public var accountGroups: Set<UInt32> {
+        get { lock.withLock { _accountGroups } }
+        set { lock.withLock { _accountGroups = newValue } }
+    }
+
+    /// Whether the account may do all of `access` to `node`.
+    public func permits(_ node: Node, _ access: Access) -> Bool {
+        lock.withLock { allows(node, access) }
+    }
+
+    /// Whether the account can search every directory above an absolute path, which is
+    /// what a `stat` of the path needs.
+    public func reachable(_ path: String) -> Bool {
+        lock.withLock { searchable(Data(path.utf8)) }
+    }
+
+    /// `permits`, under the lock.
+    private func allows(_ node: Node, _ access: Access) -> Bool {
+        let shift: UInt32 =
+            node.uid == _accountUID ? 6 : (_accountGroups.contains(node.gid) ? 3 : 0)
+        let bits = access.rawValue << shift
+        return node.mode & bits == bits
+    }
+
     /// `SQ-091`: OpenSSH's `sftp-server` makes the system calls a shell would, so a
-    /// directory's mode decides what the account can do in it. The account owns every node
-    /// in this model, so the owner's bits are the ones that count. Without search
-    /// permission on a directory, every path beneath it fails `PERMISSION_DENIED`; the
-    /// directory's own `lstat` still works.
+    /// directory's mode, read for the account (`allows`), decides what the account can do
+    /// in it. Without search permission on a directory, every path beneath it fails
+    /// `PERMISSION_DENIED`; the directory's own `lstat` still works.
     private func searchable(_ path: Data) -> Bool {
         var current = parent(path)
         while !current.isEmpty {
-            if let node = lookup(current), node.type == .directory, node.mode & 0o100 == 0 {
+            if let node = lookup(current), node.type == .directory, !allows(node, .search) {
                 return false
             }
             let next = parent(current)
@@ -800,10 +864,10 @@ public final class FakeSFTPServer: @unchecked Sendable {
             // need, but the server `lstat`s every name `readdir(3)` gives it and leaves out
             // each one that fails, `.` and `..` with them, so a directory the account
             // cannot search lists as one with nothing in it.
-            guard directory.mode & 0o400 != 0 else { throw SFTPWire.Status.permissionDenied }
+            guard allows(directory, .read) else { throw SFTPWire.Status.permissionDenied }
             let handle = makeHandle()
             handles[handle] = key(resolved)
-            let all = directory.mode & 0o100 == 0 ? [] : children(of: key(resolved))
+            let all = allows(directory, .search) ? children(of: key(resolved)) : []
             var pages: [[Data]] = []
             var index = 0
             while index < all.count {

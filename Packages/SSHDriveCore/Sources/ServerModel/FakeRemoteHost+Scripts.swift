@@ -140,8 +140,17 @@ extension FakeRemoteHost {
 
     /// What `RemoteSweep.script` would print on this server: the server's clock, the hits
     /// of every batch with the plan's window and output format applied to the tree's
-    /// change times, the prunes applied to the recursive batches, a batch's `gone`
-    /// records ahead of its hits where the script prints them, and the closing sentinel.
+    /// change times, the prunes applied to the recursive batches, a batch's `gone` and
+    /// `unreadable` records for its roots ahead of its hits where the script prints them,
+    /// a recursive batch's second walk where its `find` met an error, and the closing
+    /// sentinel.
+    ///
+    /// The account's permissions are the SFTP model's (`FakeSFTPServer.permits`): `find`
+    /// prints nothing below a directory the account cannot read and search and counts it
+    /// an error, except that BSD `find` skips a directory it may read and not search
+    /// without a word (`SQ-093`). GNU `find` with `-print0` and no window prints the names
+    /// in such a directory from their directory entries; the agent never sends GNU that
+    /// shape, so the model leaves it out.
     func runSweep(_ script: RemoteScript) -> (Data, Int32, String) {
         let arguments = script.arguments
         guard let canonical = arguments.first else { return (Data(), 1, "") }
@@ -155,7 +164,9 @@ extension FakeRemoteHost {
             return line.hasSuffix("recursive")
         }
         let printf = body.contains("-printf")
-        let reportsGoneRoots = body.contains("printf 'gone'")
+        let testsRoots = body.contains("__sd_t=unreadable")
+        let walksAgain = body.contains("-exec sh -c 'for __sd_d in")
+        let quietSearch = profile.findFlavour == .bsd
         var window: (ctime: Bool, minutes: Int)?
         for (flag, ctime) in [("-cmin -", true), ("-mmin -", false)] {
             guard let range = body.range(of: flag) else { continue }
@@ -182,23 +193,40 @@ extension FakeRemoteHost {
             func absolute(_ spelled: String) -> String {
                 spelled == "." ? canonical : canonical + "/" + spelled.dropFirst(2)
             }
-            // `[ -h "$__sd_r" ] || [ ! -d "$__sd_r" ]`, before the batch's `find`.
-            if reportsGoneRoots {
-                for spelled in roots where sftp.node(absolute(spelled))?.type != .directory {
-                    out.append(Self.record("gone"))
+            // The script's tests of each root, before the batch's `find`.
+            if testsRoots {
+                for spelled in roots {
+                    guard let tag = rootTag(absolute(spelled), floor: canonical) else { continue }
+                    out.append(Self.record(tag))
                     out.append(Self.record(spelled))
                 }
             }
+            var failed = false
             for spelled in roots {
                 let absolute = absolute(spelled)
                 guard sftp.node(absolute) != nil else {
                     stderr += "find: '\(spelled)': No such file or directory\n"
+                    failed = true
+                    continue
+                }
+                guard sftp.reachable(absolute) else {
+                    stderr += "find: '\(spelled)': Permission denied\n"
+                    failed = true
                     continue
                 }
                 walk(
                     absolute: absolute, printed: spelled, depth: 0,
                     maxDepth: recursive ? nil : 1, excluded: recursive ? excluded : [],
-                    window: window, now: now, printf: printf, into: &out)
+                    window: window, now: now, printf: printf, quietSearch: quietSearch,
+                    failed: &failed, stderr: &stderr, into: &out)
+            }
+            // `find … || find … -type d -exec sh -c '…' sh {} +`.
+            if recursive, walksAgain, failed {
+                for spelled in roots {
+                    nameUnreadable(
+                        absolute: absolute(spelled), printed: spelled, excluded: excluded,
+                        into: &out)
+                }
             }
         }
         out.append(Data(script.sentinel.hex.utf8))
@@ -206,9 +234,52 @@ extension FakeRemoteHost {
         return (out, 0, stderr)
     }
 
+    /// What the script's tests of one root print ahead of its batch's `find`: `gone` for
+    /// a root that is a link or not a directory the shell can see, unless the nearest
+    /// directory above it that the shell can see, `floor` at the latest, cannot be
+    /// searched, when whether it is there cannot be told and it is `unreadable`, as is a
+    /// directory the account cannot read or search. Nil for a directory it can.
+    private func rootTag(_ absolute: String, floor: String) -> String? {
+        let node = sftp.reachable(absolute) ? sftp.node(absolute) : nil
+        if node?.type == .symlink { return "gone" }
+        if let node, node.type == .directory {
+            return sftp.permits(node, [.read, .search]) ? nil : "unreadable"
+        }
+        var above = absolute
+        while above.count > floor.count {
+            above = (above as NSString).deletingLastPathComponent
+            guard sftp.reachable(above), let node = sftp.node(above), node.type == .directory
+            else { continue }
+            return sftp.permits(node, .search) ? "gone" : "unreadable"
+        }
+        return "gone"
+    }
+
+    /// The second walk: every directory it reaches that the account cannot read or
+    /// search, named, and nothing below one.
+    private func nameUnreadable(
+        absolute: String, printed: String, excluded: [String], into out: inout Data
+    ) {
+        guard sftp.reachable(absolute), let node = sftp.node(absolute), node.type == .directory
+        else { return }
+        if excluded.contains(where: { Self.globMatches($0, printed) }) { return }
+        guard sftp.permits(node, [.read, .search]) else {
+            out.append(Self.record("unreadable"))
+            out.append(Self.record(printed))
+            return
+        }
+        for name in sftp.names(in: absolute) {
+            nameUnreadable(
+                absolute: "\(absolute)/\(name)",
+                printed: printed == "." ? "./\(name)" : "\(printed)/\(name)",
+                excluded: excluded, into: &out)
+        }
+    }
+
     private func walk(
         absolute: String, printed: String, depth: Int, maxDepth: Int?, excluded: [String],
-        window: (ctime: Bool, minutes: Int)?, now: Double, printf: Bool, into out: inout Data
+        window: (ctime: Bool, minutes: Int)?, now: Double, printf: Bool, quietSearch: Bool,
+        failed: inout Bool, stderr: inout String, into out: inout Data
     ) {
         guard let node = sftp.node(absolute) else { return }
         // `-path <glob> -prune -o …`: a pruned path is neither printed nor descended.
@@ -233,12 +304,25 @@ extension FakeRemoteHost {
         }
         guard node.type == .directory else { return }
         if let maxDepth, depth >= maxDepth { return }
+        guard sftp.permits(node, .read) else {
+            stderr += "find: '\(printed)': Permission denied\n"
+            failed = true
+            return
+        }
+        guard sftp.permits(node, .search) else {
+            if !quietSearch {
+                stderr += "find: '\(printed)': Permission denied\n"
+                failed = true
+            }
+            return
+        }
         for name in sftp.names(in: absolute) {
             let childPrinted = printed == "." ? "./\(name)" : "\(printed)/\(name)"
             walk(
                 absolute: "\(absolute)/\(name)", printed: childPrinted, depth: depth + 1,
                 maxDepth: maxDepth, excluded: excluded, window: window, now: now,
-                printf: printf, into: &out)
+                printf: printf, quietSearch: quietSearch, failed: &failed, stderr: &stderr,
+                into: &out)
         }
     }
 
@@ -757,13 +841,12 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     }
 
     /// Whether the account can read a directory in full: list it, and `lstat` what is in
-    /// it. The account owns every node in the model, so the directory's own owner bits
-    /// decide.
+    /// it.
     private func readable(_ directory: Data) -> Bool {
         guard let node = host.sftp.node(absolute: absolute(directory)),
             node.type == .directory
         else { return false }
-        return node.mode & 0o500 == 0o500
+        return host.sftp.permits(node, [.read, .search])
     }
 
     private func reading(of directory: Data) -> [Data: UInt64] {

@@ -145,14 +145,15 @@ code even over ssh) and rewrites the manifest over all of them
 
 ## Tests
 
-`cargo test` in this directory. 69 tests, no network and no server: the protocol's framing
-and escaping, the coalescer's merge table, the sweep against a real temporary tree
-(depth, the ctime window, exclusions, the ignore list, a symlinked directory, a fifo), the
-inotify watcher against a real temporary tree (create/modify/rename/delete, a `chmod`, a new
-subdirectory under a recursive root, a burst coalescing to one line, a move out of the
-watched set, a root inside an excluded subtree, a root deleted or renamed where nothing
-watches its parent), the root set exactly as the agent sends it on stdin and on the argv,
-the stdin control framing, and SHA-256 against the published vectors.
+`cargo test` in this directory. 69 tests, no network and no server: the protocol's
+framing and escaping, the coalescer's merge table, the sweep against a real temporary
+tree (depth, the ctime window, exclusions, the ignore list, a symlinked directory, a
+fifo, the directories it cannot read), the inotify watcher against a real temporary tree
+(create/modify/rename/delete, a `chmod`, a new subdirectory under a recursive root, a
+burst coalescing to one line, a move out of the watched set, a root inside an excluded
+subtree, a root deleted or renamed where nothing watches its parent), the root set
+exactly as the agent sends it on stdin and on the argv, the stdin control framing, and
+SHA-256 against the published vectors.
 
 The kqueue build is compiled for FreeBSD and macOS but is **not** exercised anywhere: the
 testbed is Linux containers and the build VM cannot host a BSD. Its tests are the Linux ones

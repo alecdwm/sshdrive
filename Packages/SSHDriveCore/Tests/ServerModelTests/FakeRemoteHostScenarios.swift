@@ -112,6 +112,66 @@ final class FakeRemoteHostScenarios: XCTestCase {
             [".", "./new.txt"], "-mmin misses the chmod, as SQ-005 says it does")
     }
 
+    /// What a sweep cannot read (`SQ-093`): the fake host names the same directories a
+    /// real shell and a real `find` name running the same script on a tree with the same
+    /// modes, reports the same root gone, and prints the same hits around them. Root reads
+    /// every directory whatever its mode, so a run as root skips.
+    func testTheFakeSweepNamesWhatItCannotReadAsARealFindDoes() async throws {
+        if let reason = FakeSSHD.unavailabilityReason(for: .debian) {
+            throw XCTSkip(reason)
+        }
+        try XCTSkipIf(geteuid() == 0, "root reads every directory whatever its mode")
+        let files = [
+            "pins/A/a.txt", "pins/A/D/d.txt", "docs/ok/o.txt", "docs/B/b.txt", "docs/C/c.txt",
+            "docs/E/inner/i.txt", "docs/X/locked/x.txt", "shallow/s.txt",
+        ]
+        let directories = [
+            "pins", "pins/A", "pins/A/D", "docs", "docs/ok", "docs/B", "docs/C", "docs/E",
+            "docs/E/inner", "docs/X", "docs/X/locked", "shallow",
+        ]
+        let modes: [(String, UInt32)] = [
+            ("pins/A", 0o000), ("docs/B", 0o300), ("docs/C", 0o600), ("docs/E/inner", 0o000),
+            ("docs/X/locked", 0o000), ("shallow", 0o300),
+        ]
+        let tree = try makeTree(files)
+        let host = FakeRemoteHost(profile: .debian, root: "/srv/data", clock: SystemTimeSource())
+        defer { host.tearDown() }
+        for directory in directories { host.makeDirectory(directory) }
+        for file in files { host.writeFile(file, text: "") }
+        for (path, mode) in modes {
+            XCTAssertEqual(chmod(tree.appendingPathComponent(path).path, mode_t(mode)), 0, path)
+            host.changeMode(path, to: mode)
+        }
+        defer { for (path, _) in modes { _ = chmod(tree.appendingPathComponent(path).path, 0o755) } }
+
+        for printf in Self.localFindTakesPrintf ? [false, true] : [false] {
+            // A window, so the real `find` reads each entry's times as every sweep with a
+            // stored stamp does; everything here is newer than it.
+            let plan = SweepPlan(
+                shallowRoots: ["./pins/A", "./shallow"],
+                recursiveRoots: ["./pins/A/D", "./pins/gone", "./docs"], excluded: ["./docs/X"],
+                flavour: .gnu, takesCmin: true, takesPrintf: printf, windowMinutes: 60)
+            let real = try await realSweep(root: tree, plan: plan)
+            let fake = try await fakeSweep(host, plan: plan)
+            XCTAssertFalse(real.truncated)
+            XCTAssertFalse(fake.truncated)
+            func text(_ paths: [Data]) -> Set<String> {
+                Set(paths.map { String(decoding: $0, as: UTF8.self) })
+            }
+            XCTAssertEqual(
+                text(fake.unreadable),
+                ["./pins/A", "./pins/A/D", "./shallow", "./docs/B", "./docs/C", "./docs/E/inner"],
+                "printf \(printf)")
+            XCTAssertEqual(text(fake.unreadable), text(real.unreadable), "printf \(printf)")
+            XCTAssertEqual(text(fake.goneRoots), ["./pins/gone"], "printf \(printf)")
+            XCTAssertEqual(text(fake.goneRoots), text(real.goneRoots), "printf \(printf)")
+            XCTAssertEqual(
+                Set(fake.hits.map { "\(String(decoding: $0.path, as: UTF8.self)) \($0.type ?? "-")" }),
+                Set(real.hits.map { "\(String(decoding: $0.path, as: UTF8.self)) \($0.type ?? "-")" }),
+                "printf \(printf)")
+        }
+    }
+
     // MARK: Helpers
 
     private func makeTree(_ files: [String]) throws -> URL {

@@ -62,33 +62,45 @@ public enum SweepParser {
     /// `.` or `./name`, so a field that is exactly this tag is never a path.
     public static let goneTag = Data("gone".utf8)
 
+    /// The tag of an `unreadable` record, `unreadable\0<path>\0`: a directory the account
+    /// cannot read or search, which the script names before a batch's `find` for a root
+    /// and after it for a directory inside a recursive root (`SQ-093`). Never a path, for
+    /// the same reason as `goneTag`.
+    public static let unreadableTag = Data("unreadable".utf8)
+
     /// Parses one sweep's output.
     ///
     /// The first NUL-delimited record is the server's `date +%s`, which the agent stores only
     /// once the results have been applied to the index (docs/design/change-detection.md).
     /// Everything after it is either bare paths or eight-field records, with a batch's
-    /// `gone` records ahead of its hits.
+    /// `gone` and `unreadable` records for its roots ahead of its hits and the
+    /// `unreadable` records of a recursive batch's second walk after them.
     ///
     /// A trailing partial record - the stream was cut, the channel died, the wrapper's
     /// heartbeat ran out mid-walk - is dropped rather than guessed. Half a record would
     /// otherwise become a hit with a truncated path, and a truncated path is a different
     /// file.
     public static func parse(_ output: Data, usesPrintf: Bool)
-        -> (serverTime: Int64?, hits: [SweepHit], goneRoots: [Data])
+        -> (serverTime: Int64?, hits: [SweepHit], goneRoots: [Data], unreadable: [Data])
     {
         let records = nulDelimitedRecords(output)
-        guard let first = records.first else { return (nil, [], []) }
+        guard let first = records.first else { return (nil, [], [], []) }
         let serverTime = Int64(text(first))
         let fields = Array(records.dropFirst())
 
         var hits: [SweepHit] = []
         var goneRoots: [Data] = []
+        var unreadable: [Data] = []
         var index = 0
         while index < fields.count {
-            if fields[index] == goneTag {
+            if fields[index] == goneTag || fields[index] == unreadableTag {
                 // A tag the stream was cut after is a partial record like any other.
                 guard index + 1 < fields.count else { break }
-                goneRoots.append(fields[index + 1])
+                if fields[index] == goneTag {
+                    goneRoots.append(fields[index + 1])
+                } else {
+                    unreadable.append(fields[index + 1])
+                }
                 index += 2
             } else if !usesPrintf {
                 // A bare -print0 path. An empty record cannot be a path, so it is dropped;
@@ -114,7 +126,7 @@ public enum SweepParser {
                 index += printfFieldCount
             }
         }
-        return (serverTime, hits, goneRoots)
+        return (serverTime, hits, goneRoots, unreadable)
     }
 
     /// Splits on NUL, keeping only records that were actually terminated. Anything after

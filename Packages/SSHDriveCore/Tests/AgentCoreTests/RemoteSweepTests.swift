@@ -307,6 +307,19 @@ final class RemoteSweepTests: XCTestCase {
         XCTAssertTrue(failed.contains("a read error (ssh channel I/O failed)"), failed)
     }
 
+    /// The roots gone and the directories the sweep could not read are counted, a
+    /// directory named by both the root tests and the second walk once (`SQ-093`).
+    func testTheLogLineCountsWhatTheSweepCouldNotRead() {
+        let outcome = RemoteSweep.Outcome(
+            serverTime: 1_764_806_400, hits: [], duration: 0.5, bytes: 64,
+            ending: .closingMarker, lastByteAfter: 0.4, goneRoots: [Data("./old".utf8)],
+            unreadable: [Data("./pins/A".utf8), Data("./docs/B".utf8), Data("./pins/A".utf8)])
+        XCTAssertEqual(outcome.unreadable, [Data("./pins/A".utf8), Data("./docs/B".utf8)])
+        XCTAssertEqual(
+            RemoteSweep.logLine(outcome, batches: 2, context: nil, stderr: ""),
+            "sweep: 0 hit(s) and 1 root(s) gone, 2 unreadable dir(s) in 0.50s over 2 batch(es), 64 bytes")
+    }
+
     /// The stderr in the line is the tail, bounded as an exec channel's death is.
     func testTheLogLineCarriesOnlyTheTailOfStderr() {
         let noise = String(repeating: "find: './x': Permission denied\n", count: 200) + "the end"

@@ -25,6 +25,12 @@
 //! complete is read again every `RETRY_INTERVAL`, as a directory whose watch was refused
 //! is tried again.
 //!
+//! The content sweep has the same blind spot as the agent's `find` sweep: a directory it
+//! cannot read or search hides whatever is below it, and the sweep's window moves on past
+//! an in-place edit made there, which no directory watch reports. So the sweep keeps each
+//! such directory, and once the account can read it again it is reported as `rescan` with
+//! every watched directory under it (`SQ-093`).
+//!
 //! Every watch holds a descriptor, so the watch set is as large as the descriptor limit
 //! allows, less `RESERVE` (`SQ-092`). A directory past that is refused like one without
 //! read permission, and tried again as descriptors come free: a watched directory that
@@ -43,7 +49,7 @@ use crate::limits;
 use crate::paths::{self, RootSet};
 use crate::proto::{Coalescer, Meta, Op};
 use crate::walk;
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::RawFd;
@@ -117,6 +123,9 @@ pub struct Watcher {
     /// with whether the watch is recursive, tried again every `RETRY_INTERVAL` until the
     /// root set changes (`SQ-091`, `SQ-092`).
     refused: BTreeMap<Vec<u8>, bool>,
+    /// Directories the content sweep could not read or search, tried again every
+    /// `RETRY_INTERVAL` until the account can read them (`SQ-093`).
+    unswept: BTreeSet<Vec<u8>>,
     retry_at: Instant,
     /// How many descriptors the process may hold, and how many of them the watch set may.
     limit: u64,
@@ -140,6 +149,7 @@ impl Watcher {
             watches: HashMap::new(),
             by_path: HashMap::new(),
             refused: BTreeMap::new(),
+            unswept: BTreeSet::new(),
             retry_at: Instant::now() + walk::RETRY_INTERVAL,
             limit,
             budget: limit.saturating_sub(RESERVE) as usize,
@@ -470,6 +480,7 @@ impl Watcher {
 
         if retrying {
             self.retry_refused(out, tick);
+            self.retry_unswept(out);
         }
         if self.last_sweep.elapsed() >= SWEEP_INTERVAL {
             self.run_sweep(out, tick);
@@ -515,8 +526,46 @@ impl Watcher {
         }
     }
 
+    /// Tries again every directory the content sweep could not read (`SQ-093`). The
+    /// sweep's window has moved past whatever was edited in place below one meanwhile,
+    /// and no watch reports an in-place edit, so one the account can read and search now
+    /// is reported as `rescan` with every watched directory under it, each of which the
+    /// agent lists. One that has gone, or that the root set no longer reaches, is
+    /// dropped.
+    fn retry_unswept(&mut self, out: &mut Coalescer) {
+        for directory in std::mem::take(&mut self.unswept) {
+            if !self.roots.is_root(&directory) && !self.roots.is_walked(&directory) {
+                continue;
+            }
+            let absolute = paths::absolute(&self.root, &directory);
+            match std::fs::symlink_metadata(&absolute) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => {
+                    self.unswept.insert(directory);
+                    continue;
+                }
+                _ => continue,
+            }
+            if !sweepable(&absolute) {
+                self.unswept.insert(directory);
+                continue;
+            }
+            let mut below: Vec<&Vec<u8>> = self
+                .by_path
+                .keys()
+                .filter(|path| paths::is_strictly_under(path, &directory))
+                .collect();
+            below.sort();
+            out.push_rescan(directory.clone());
+            for path in below {
+                out.push_rescan(path.clone());
+            }
+        }
+    }
+
     /// The 60-second content sweep. It is the only thing on this platform that sees an
     /// in-place edit, because kqueue would need a descriptor per file to report one.
+    /// A directory it could not read is kept for `retry_unswept`.
     fn run_sweep(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         let now = fsmeta::now_seconds();
         let mut options = walk::SweepOptions::new(&self.root, &self.roots);
@@ -524,13 +573,15 @@ impl Watcher {
         // minute of it: a change landing in the same second as the last sweep must not
         // fall between two windows.
         options.since = if self.swept_at == 0 { None } else { Some(self.swept_at - 1) };
-        for event in walk::sweep_ticking(&options, tick) {
+        let mut unreadable = Vec::new();
+        for event in walk::sweep_collecting(&options, tick, &mut unreadable) {
             match event {
                 crate::proto::Event::Change { op, path, meta } => out.push(op, path, meta),
                 crate::proto::Event::Overflow { reason } => out.push_overflow(reason),
                 _ => {}
             }
         }
+        self.unswept.extend(unreadable);
         self.swept_at = now;
         self.last_sweep = Instant::now();
     }
@@ -566,6 +617,24 @@ fn descriptor_identity(fd: RawFd) -> Option<(u64, u64)> {
 /// A `read_dir` that failed because the path names no directory any more.
 fn is_gone(error: &std::io::Error) -> bool {
     error.kind() == std::io::ErrorKind::NotFound || error.raw_os_error() == Some(libc::ENOTDIR)
+}
+
+/// Whether the content sweep could read `absolute` now: it lists, and its first entry
+/// can be `lstat`ed, which takes search permission. The attempt itself rather than
+/// `access(2)`, which need not agree with what a sandbox policy or a network filesystem
+/// refuses at the read.
+fn sweepable(absolute: &Path) -> bool {
+    let Ok(mut entries) = std::fs::read_dir(absolute) else {
+        return false;
+    };
+    match entries.next() {
+        None => true,
+        Some(Err(_)) => false,
+        Some(Ok(entry)) => !matches!(
+            std::fs::symlink_metadata(entry.path()),
+            Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied
+        ),
+    }
 }
 
 fn new_kevent(fd: RawFd, flags: u16, fflags: u32) -> libc::kevent {
@@ -927,5 +996,48 @@ mod tests {
         let seen = ops(&drain(&mut watcher));
         assert!(!seen.iter().any(|(op, _)| op == "delete"), "{seen:?}");
         assert!(!seen.contains(&pair("create", "docs/sub/deep/y.txt")), "{seen:?}");
+    }
+
+    // J22: what the content sweep could not read is reported as `rescan` once it can be
+    // read (SQ-093).
+
+    /// `docs/sub` loses every permission while `docs/sub/inner/e.txt` is held open, and
+    /// the file is edited in place through that descriptor. No watch reports an in-place
+    /// edit, the content sweep cannot reach it, and once the mode is back the sweep's
+    /// window has moved past it. The sweep kept `docs/sub`, and the retry reports it and
+    /// the watched directory under it as `rescan`, each of which the agent lists.
+    #[test]
+    fn a_directory_the_content_sweep_could_not_read_is_rescanned_once_it_can_be() {
+        use std::io::Write;
+        if skipped_as_root() {
+            return;
+        }
+        let (temp, mut watcher) = pinned_tree("unswept");
+        let sub = temp.0.join("docs/sub");
+        fs::create_dir(sub.join("inner")).unwrap();
+        drain(&mut watcher);
+        fs::write(sub.join("inner/e.txt"), b"e").unwrap();
+        drain(&mut watcher);
+        let mut held = fs::OpenOptions::new().write(true).open(sub.join("inner/e.txt")).unwrap();
+
+        chmod(&sub, 0o000);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("rescan", "docs/sub")]);
+        held.write_all(b"edited in place").unwrap();
+        drop(held);
+        // The sweep that cannot reach the edit runs two seconds after it, so the window
+        // of the next one, which overlaps the last by a second, starts after the edit.
+        std::thread::sleep(Duration::from_millis(2100));
+        watcher.last_sweep = Instant::now() - SWEEP_INTERVAL;
+        let seen = ops(&drain(&mut watcher));
+        assert!(!seen.contains(&pair("modify", "docs/sub/inner/e.txt")), "{seen:?}");
+
+        chmod(&sub, 0o755);
+        watcher.last_sweep = Instant::now() - SWEEP_INTERVAL;
+        let seen = ops(&drain(&mut watcher));
+        assert!(!seen.contains(&pair("modify", "docs/sub/inner/e.txt")), "past the window: {seen:?}");
+        let seen = ops(&drain_retrying(&mut watcher));
+        assert_eq!(seen, vec![pair("rescan", "docs/sub"), pair("rescan", "docs/sub/inner")]);
+        let seen = ops(&drain_retrying(&mut watcher));
+        assert!(seen.is_empty(), "reported once: {seen:?}");
     }
 }

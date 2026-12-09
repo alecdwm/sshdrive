@@ -660,6 +660,8 @@ fault they apply.
 | H19 | `stop()` ends the detector's loop wherever it lands |
 | H20 | The catch-up sweep lists a pinned tree as a full tier 0 cycle does |
 | H21 | A cycle reports the directories it could not list, the first three and a count |
+| H22 | A directory the sweep cannot read is listed once it can |
+| H23 | The sweep names every directory it cannot read |
 
 ### J - remote execution and the helper
 
@@ -686,6 +688,7 @@ fault they apply.
 | J19 | The wrapper's last kill ends a wrapper that leads its group |
 | J20 | The helper rescans a directory it cannot read |
 | J21 | An empty listing of a directory the account cannot search deletes nothing |
+| J22 | The helper rescans what its content sweep could not read |
 
 ### K - transport and `ssh`
 

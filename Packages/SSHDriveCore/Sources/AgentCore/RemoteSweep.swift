@@ -46,6 +46,9 @@ public enum RemoteSweep {
         /// The roots the script found were no longer directories, spelled as the sweep
         /// spelled them (`SweepPlan.script()`). `find` prints nothing for them.
         public var goneRoots: [Data]
+        /// The directories the sweep could not read or search, spelled the same way, a
+        /// directory named twice once (`SQ-093`). Nothing under them was printed.
+        public var unreadable: [Data]
         public var duration: TimeInterval
         /// True when the closing sentinel never arrived: the output is a prefix of the
         /// sweep, and the server timestamp must NOT be stored.
@@ -57,10 +60,12 @@ public enum RemoteSweep {
 
         public init(serverTime: Int64?, hits: [SweepHit], duration: TimeInterval,
                     bytes: Int, ending: Ending, lastByteAfter: TimeInterval?,
-                    goneRoots: [Data] = []) {
+                    goneRoots: [Data] = [], unreadable: [Data] = []) {
             self.serverTime = serverTime
             self.hits = hits
             self.goneRoots = goneRoots
+            var seen: Set<Data> = []
+            self.unreadable = unreadable.filter { seen.insert($0).inserted }
             self.duration = duration
             self.bytes = bytes
             self.ending = ending
@@ -97,10 +102,10 @@ public enum RemoteSweep {
         }
     }
 
-    /// Why a sweep produced no outcome. `find` itself never fails the sweep: the script
-    /// runs it as `find … || true`, so a `find` that is missing or rejects an option
-    /// produces an empty, complete sweep, and whether the server has a usable `find` is
-    /// the probe's answer, not the sweep's.
+    /// Why a sweep produced no outcome. `find` itself never fails the sweep: each batch
+    /// runs in a subshell that ends `|| true`, so a `find` that is missing or rejects an
+    /// option produces an empty, complete sweep, and whether the server has a usable
+    /// `find` is the probe's answer, not the sweep's.
     public enum Failure: Error, LocalizedError {
         /// The channel could not be opened: the connection went, the server refused a
         /// session, the shell's output was unusable this time.
@@ -315,7 +320,7 @@ public enum RemoteSweep {
             bytes: payload.count,
             ending: ending,
             lastByteAfter: lastByte.map { $0 - started },
-            goneRoots: parsed.goneRoots)
+            goneRoots: parsed.goneRoots, unreadable: parsed.unreadable)
         let line = logLine(
             outcome, batches: batches, context: context,
             stderr: outcome.truncated ? await stderr(ending) : "")
@@ -334,6 +339,9 @@ public enum RemoteSweep {
         if let id = context?.locationID { line += "\(id): " }
         line += "\(outcome.hits.count) hit(s)"
         if !outcome.goneRoots.isEmpty { line += " and \(outcome.goneRoots.count) root(s) gone" }
+        if !outcome.unreadable.isEmpty {
+            line += ", \(outcome.unreadable.count) unreadable dir(s)"
+        }
         line += " in \(String(format: "%.2f", outcome.duration))s"
         line += " over \(batches) batch(es), \(outcome.bytes) bytes"
         if outcome.truncated {
