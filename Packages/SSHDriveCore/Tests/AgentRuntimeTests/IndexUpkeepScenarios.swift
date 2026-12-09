@@ -1026,6 +1026,107 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: A13 - An expiry reports a deletion whose anchor was pruned
+
+        /// Every identifier the system is told is deleted from `anchor` on, page by page.
+        private static func deletions(since anchor: Int64, _ runtime: LocationRuntime)
+            async throws -> Set<String>
+        {
+            var deleted: Set<String> = []
+            var from = anchor
+            while true {
+                let page = try await runtime.workingSetChanges(since: from)
+                deleted.formUnion(page.deleted)
+                from = page.newAnchor
+                if !page.hasMore { return deleted }
+            }
+        }
+
+        /// **A13** - a file and a folder are deleted on the server and their rows go,
+        /// and the system, holding the anchor from before, reads nothing; a prune then
+        /// takes that anchor. The fresh anchor the expiry hands out starts after the
+        /// deletion anchors, and the rows are gone, so neither the catch-up walk nor the
+        /// re-anchor has anything to say about them. The walk of the mount that follows
+        /// finds both still in the replica with no row and anchors them, so the system
+        /// is told they are deleted, and the working set is signalled. It does not go
+        /// into the folder, which goes with what is in it, and it leaves alone the rows
+        /// the index holds, a `.DS_Store` the system never handed over, and a new file
+        /// waiting for its `createItem`.
+        @Test func a13AnExpiryReportsADeletionWhoseAnchorWasPruned() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                harness.host.writeFile("a13-gone.txt", text: "gone\n")
+                harness.host.makeDirectory("a13-dir")
+                harness.host.writeFile("a13-dir/inner.txt", text: "inner\n")
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let folder = try #require(await harness.indexRow("a13-dir"))
+                try await harness.perform("opening a13-dir") {
+                    _ = try await runtime.enumerateItems(
+                        container: folder.identifier, pageToken: nil)
+                }
+
+                // The system holds what the agent listed, a `.DS_Store` it never handed
+                // the extension, and a new file it has not uploaded yet.
+                let locationID = harness.location.id
+                let replica = harness.replica
+                var held: [String: String] = [:]
+                for path in ["README.txt", "notes.txt", "old.txt", "docs", "a13-gone.txt",
+                             "a13-dir", "a13-dir/inner.txt"] {
+                    let row = try #require(await harness.indexRow(path), "\(path) has a row")
+                    held[path] = row.identifier
+                    try replica.placeInMount(
+                        path, identifier: row.identifier, locationID: locationID,
+                        isDirectory: row.type == "directory")
+                }
+                try replica.placeInMount(
+                    ".DS_Store", identifier: "a13-ds-store", locationID: locationID)
+                try replica.placeInMount(
+                    "a13-new.txt", identifier: "a13-new", locationID: locationID)
+                replica.setPending(["a13-new"], locationID: locationID)
+                let systemAnchor = try await runtime.currentSequence()
+
+                harness.host.delete("a13-gone.txt")
+                harness.host.delete("a13-dir")
+                let gone = try await harness.run(
+                    until: {
+                        let file = await harness.indexRow("a13-gone.txt")
+                        let directory = await harness.indexRow("a13-dir")
+                        return file == nil && directory == nil
+                    },
+                    within: 120)
+                #expect(gone, "A13: the sweep deleted both rows")
+                let detector = try #require(
+                    await harness.manager.detector(locationID: locationID))
+                await detector.setPaused(true)
+                #expect(await runtime.pruneAnchors(maximumRows: 1) > 0)
+                #expect(
+                    await Self.isExpired(systemAnchor, harness),
+                    "A13: the prune expired the anchor the system held")
+
+                let fresh = try await runtime.currentSequence()
+                let signalsBefore = Self.workingSetSignals(harness)
+                let manager = harness.manager
+                _ = try await harness.perform("the expiry report") {
+                    try await manager.workingSetAnchorExpired(
+                        locationID: locationID, freshAnchor: String(fresh))
+                }
+                let goneFile = try #require(held["a13-gone.txt"])
+                let goneFolder = try #require(held["a13-dir"])
+                let deleted = try await Self.deletions(since: fresh, runtime)
+                #expect(
+                    deleted == [goneFile, goneFolder],
+                    "A13: the system is told of both deletions, and of nothing else: \(deleted)")
+                #expect(
+                    Self.workingSetSignals(harness) > signalsBefore,
+                    "A13: the working set is signalled for them")
+                #expect(await !runtime.isReconciling, "A13: the walk sets no meta.reconciling")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: E15 - A replaced sequence that cannot be read still expires every anchor
 
         /// Damages the index so that it still opens but its anchor sequence cannot be read:

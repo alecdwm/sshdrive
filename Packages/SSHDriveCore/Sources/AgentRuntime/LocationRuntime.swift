@@ -2156,6 +2156,21 @@ public actor LocationRuntime {
         try index.anchorEveryRow(shownHidden: [0, RowBuilder.hiddenLocalOnly])
     }
 
+    /// After the re-anchor: every item the system holds in the mount and the index does
+    /// not is anchored, so the working set reports it deleted. A deletion whose anchor was
+    /// pruned before the system read it reaches the system no other way
+    /// (`IndexReconcile.anchorItemsWithoutRows`, `A13`). Answers how many it anchored.
+    public func anchorItemsWithoutRows() async -> Int {
+        let report = await IndexReconcile.anchorItemsWithoutRows(
+            locationID: location.id, writer: index, replica: environment.replica)
+        let errors = report.errors.isEmpty ? "" : "; " + report.errors.joined(separator: "; ")
+        let limit = report.hitLimit.map { "; stopped at its \($0)" } ?? ""
+        Log.agent.notice(
+            "\(self.location.id, privacy: .public): the walk of the mount after an anchor expiry visited \(report.walked, privacy: .public) entries and anchored \(report.anchored, privacy: .public) item(s) the index no longer holds, leaving \(report.pending, privacy: .public) pending item(s) alone, in \(Int(report.seconds), privacy: .public) s\(limit, privacy: .public)\(errors, privacy: .public)"
+        )
+        return report.anchored
+    }
+
     public func setCatchUpSweep(enabled: Bool) {
         catchUpSweepEnabled = enabled
     }
