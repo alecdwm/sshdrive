@@ -274,6 +274,12 @@ key, or on one account, are fixed by one `auth`. A location whose gate holds a r
 password that this `auth` did not replace stays stopped, since connecting would send that password
 again; it waits for its own `auth`.
 
+The location's record is saved before anything acts on it. A save of `config.json` that fails
+leaves the location as it was, stopped or connected, and the items the connection stored that the
+location did not name are settled as `remove` settles a removed location's, with this location left
+out, since it cannot record what it keeps ([cli](cli.md#auth)). Kept, they would be named by no
+location, and nothing would ever delete them.
+
 ### The terminal's environment versus the agent's
 
 A tmux session, a forwarded agent socket or a directory-scoped environment can give the terminal a
