@@ -71,11 +71,12 @@ final class TransportScenarios: XCTestCase {
 
     // MARK: - K1: ProxyCommand first, then the cancellation
 
-    /// **K1** (`SQ-038`): `-o ProxyJump=none` written **before** `-o ProxyCommand=…`
-    /// silently discards the ProxyCommand - readconf takes the first setting of the field
-    /// and `ProxyJump none` marks it set - and the master then resolves the inner hostname
-    /// itself and dies `Could not resolve hostname`. Both orders are run for real here, so
-    /// the ordering rule is defended by the failure it prevents and not by a comment.
+    /// **K1** (`SQ-038`): on OpenSSH 10.2p1, which the stub follows, `-o ProxyJump=none`
+    /// written **before** `-o ProxyCommand=…` silently discards the ProxyCommand -
+    /// readconf takes the first setting of the field and `ProxyJump none` marks it set -
+    /// and the master then resolves the inner hostname itself and dies `Could not resolve
+    /// hostname`. Both orders are run for real here, so the ordering rule is defended by
+    /// the failure it prevents and not by a comment.
     func testK1_theProxyCommandIsWrittenFirstAndTheReversedOrderReallyDiscardsIt() async throws {
         let stub = try fakeSSH(.debian)
         let invocation = SSHCommandBuilder.master(
