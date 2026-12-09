@@ -166,10 +166,15 @@ final class FakeRemoteHostScenarios: XCTestCase {
             XCTAssertEqual(text(fake.unreadable), text(real.unreadable), "printf \(printf)")
             XCTAssertEqual(text(fake.goneRoots), ["./pins/gone"], "printf \(printf)")
             XCTAssertEqual(text(fake.goneRoots), text(real.goneRoots), "printf \(printf)")
+            func hits(_ hits: [SweepHit]) -> Set<String> {
+                Set(hits.map { "\(String(decoding: $0.path, as: UTF8.self)) \($0.type ?? "-")" })
+            }
+            // The fake is a Debian server's `find`, which prints a starting point it cannot
+            // search before it fails to read it. A Mac's BSD `find` (`SQ-081`) reports that
+            // root unreadable and prints nothing for it.
+            let unsearchable: Set<String> = HostTools.findFlavour == .gnu ? [] : ["./pins/A -"]
             XCTAssertEqual(
-                Set(fake.hits.map { "\(String(decoding: $0.path, as: UTF8.self)) \($0.type ?? "-")" }),
-                Set(real.hits.map { "\(String(decoding: $0.path, as: UTF8.self)) \($0.type ?? "-")" }),
-                "printf \(printf)")
+                hits(fake.hits).subtracting(unsearchable), hits(real.hits), "printf \(printf)")
         }
     }
 
