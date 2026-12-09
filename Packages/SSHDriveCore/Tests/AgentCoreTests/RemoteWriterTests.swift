@@ -176,6 +176,14 @@ final class RemoteWriterTests: XCTestCase {
         XCTAssertEqual(copyAttributes.size, Int64("local edit".utf8.count))
         XCTAssertTrue(copy.description.hasPrefix("Docs/note (conflicted copy from test-mac "))
         XCTAssertTrue(copy.description.hasSuffix(").txt"))
+
+        // The copy is on the server with no row yet, so its path stays in the in-flight
+        // set until the caller has written one; the original's has left it.
+        let held = await writer.inFlightPaths()
+        XCTAssertEqual(held, [copy.bytes])
+        await writer.releaseConflictCopy(copy)
+        let released = await writer.inFlightPaths()
+        XCTAssertTrue(released.isEmpty)
     }
 
     func testAGenerationThatMovedIsAConflictThatTheLstatAloneCannotSee() async throws {
@@ -245,6 +253,9 @@ final class RemoteWriterTests: XCTestCase {
                 return XCTFail("expected a conflict")
             }
             copies.append(copy.description)
+            // As `LocationRuntime` does once the copy's row is written: the second copy's
+            // first name is then refused by the server, not skipped as one in flight.
+            await writer.releaseConflictCopy(copy)
         }
         XCTAssertEqual(Set(copies).count, 2)
         let firstCopy = try await transport.read(try path(copies[0]), offset: 0, length: nil)

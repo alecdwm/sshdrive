@@ -1551,14 +1551,9 @@ public actor LocationRuntime {
                 ) { written in progress(written, max(written, 1)) }
             }
         }
-        var row = try makeRow(
-            path: copy, attributes: attributes, parent: parentRow,
-            existing: try index.item(path: copy.bytes), localAttributes: local)
-        row.inode = nil
-        row.mtimeNanoseconds = nil
-        try index.upsert(row)
-        try index.appendAnchor(identifier: row.identifier, kind: .modified)
-        return row
+        return try await recordConflictCopy(
+            copy, attributes: attributes, parentIdentifier: parentRow.identifier,
+            localAttributes: local)
     }
 
     /// The checks every create makes before it touches the server, and the path it is for.
@@ -1590,6 +1585,35 @@ public actor LocationRuntime {
             try index.appendAnchor(identifier: row.identifier, kind: .modified)
         }
         return LocationRuntime.snapshot(from: row)
+    }
+
+    /// A conflict copy's row, written the way a create writes one, with a working-set
+    /// anchor so that Finder shows the new sibling at once. `RemoteWriter` placed the
+    /// copy with its path in the in-flight set, so a listing, a sweep or a helper event
+    /// that reached the name meanwhile skipped it and the row here is the only one
+    /// written for it; the path leaves the set once the row is written, or once writing
+    /// it has failed. A row the index held at the name before the copy was placed is a
+    /// file the server has lost, and the copy takes its identifier.
+    @discardableResult
+    private func recordConflictCopy(
+        _ copy: RelativePath, attributes: SFTPFileAttributes, parentIdentifier: String,
+        localAttributes: LocalAttributes? = nil
+    ) async throws -> IndexItem {
+        let recorded = Result { () throws -> IndexItem in
+            let parentRow = try index.item(identifier: parentIdentifier) ?? index.ensureRoot()
+            var copyRow = try makeRow(
+                path: copy, attributes: attributes, parent: parentRow,
+                existing: try index.item(path: copy.bytes), localAttributes: localAttributes)
+            // As after every upload of ours: the inode and ns-mtime the rename gave the
+            // path cannot be read back over SFTP.
+            copyRow.inode = nil
+            copyRow.mtimeNanoseconds = nil
+            try index.upsert(copyRow)
+            try index.appendAnchor(identifier: copyRow.identifier, kind: .modified)
+            return copyRow
+        }
+        await writer.releaseConflictCopy(copy)
+        return try recorded.get()
     }
 
     /// The create itself: `mkdir`, `symlink`, or an upload through a temp file and a
@@ -1817,16 +1841,9 @@ public actor LocationRuntime {
                     ) { written in progress(written, max(written, 1)) }
                 }
                 if case let .conflicted(copy, copyAttributes, _) = outcome {
-                    // The conflict copy is a sibling, and it gets a working-set anchor of
-                    // its own so Finder shows it at once.
-                    let parentRow =
-                        try index.item(identifier: row.parent ?? IndexWriter.rootIdentifier)
-                        ?? index.ensureRoot()
-                    let copyRow = try makeRow(
-                        path: copy, attributes: copyAttributes, parent: parentRow,
-                        existing: nil)
-                    try index.upsert(copyRow)
-                    try index.appendAnchor(identifier: copyRow.identifier, kind: .modified)
+                    try await recordConflictCopy(
+                        copy, attributes: copyAttributes,
+                        parentIdentifier: row.parent ?? IndexWriter.rootIdentifier)
                     evictAfterReply = true
                     Log.agent.error(
                         "\(self.location.id, privacy: .public): \(path.description, privacy: .public) changed on the server; the local content is in \(copy.description, privacy: .public) and the remote item was returned"
