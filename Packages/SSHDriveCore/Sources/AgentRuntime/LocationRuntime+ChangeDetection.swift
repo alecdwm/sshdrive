@@ -752,36 +752,45 @@ extension LocationRuntime {
     }
 
     public func setSweepServerTime(_ value: Int64) {
-        try? index.setMeta(IndexSchema.MetaKey.sweepServerTime, String(value))
-        // Our own clock at the moment that server stamp was stored. The next window is
-        // the *elapsed* time since then, measured here and applied to the server's value,
-        // which is the minutes between the stored value and the new one without either
-        // clock's absolute value entering into it. Subtracting a server timestamp from the
-        // Mac's wall clock instead would fold the whole skew into the window, which is
-        // precisely what the rule exists to avoid.
-        sweepServerTimeTakenContinuous = environment.clock.continuousTime()
-        try? index.setMeta(
-            IndexSchema.MetaKey.sweepServerTime + "_local", String(environment.clock.now()))
+        // Stored with our own clocks at that moment, in one transaction. The next window
+        // is the *elapsed* time since then, measured here and applied to the server's
+        // value, which is the minutes between the stored value and the new one without
+        // either clock's absolute value entering into it. Subtracting a server timestamp
+        // from the Mac's wall clock instead would fold the whole skew into the window,
+        // which is precisely what the rule exists to avoid.
+        let clock = environment.clock
+        try? index.batch {
+            try index.setMeta(IndexSchema.MetaKey.sweepServerTime, String(value))
+            try index.setMeta(IndexSchema.MetaKey.sweepServerTimeTakenWall, String(clock.now()))
+            try index.setMeta(
+                IndexSchema.MetaKey.sweepServerTimeTakenContinuous, String(clock.continuousTime()))
+            try index.setMeta(IndexSchema.MetaKey.sweepServerTimeTakenBoot, clock.bootIdentifier())
+        }
     }
 
-    /// When the stored server stamp was written, with the same clock's reading now, or
-    /// nil when there is none: what `SweepWindow.forCycle` measures the elapsed time on.
+    /// When the stored server stamp was written and the time now, or nil when there is no
+    /// stamp: what `SweepWindow.forCycle` measures the elapsed time on. Both are times of
+    /// day on the wall clock as it reads now; the interval between them is what was
+    /// measured.
     ///
-    /// The clock that counts sleep for a stamp this agent stored, because the server's
-    /// clock runs on while the Mac sleeps and a window that left the sleep out would miss
-    /// what changed meanwhile, and because a step of the wall clock does not move it: a
-    /// step back would otherwise shrink the window to its one-minute floor and the sweep
-    /// would miss everything older until the insurance pass. A stamp an earlier run of
-    /// the agent stored has only the wall-clock time the index keeps.
+    /// It is measured on the clock that counts sleep while the Mac has not rebooted since
+    /// the stamp was stored, by this run of the agent or an earlier one, because the
+    /// server's clock runs on while the Mac sleeps and a window that left the sleep out
+    /// would miss what changed meanwhile, and because a step of the wall clock does not
+    /// move it: a step back would otherwise shrink the window to its one-minute floor and
+    /// the sweep would miss everything older until the insurance pass (`R33`, `R35`). That
+    /// clock starts again at every boot, so across a reboot the wall clock decides.
     public func sweepServerTimeTaken() -> (at: Double, now: Double)? {
-        if let continuous = sweepServerTimeTakenContinuous {
-            return (continuous, environment.clock.continuousTime())
-        }
-        guard
-            let wall = Double(
-                (try? index.meta(IndexSchema.MetaKey.sweepServerTime + "_local")).flatMap { $0 } ?? "")
+        func stored(_ key: String) -> String? { (try? index.meta(key)).flatMap { $0 } }
+        guard let wall = stored(IndexSchema.MetaKey.sweepServerTimeTakenWall).flatMap(Double.init)
         else { return nil }
-        return (wall, environment.clock.now())
+        let taken = StoredTime(
+            wall: wall,
+            continuous: stored(IndexSchema.MetaKey.sweepServerTimeTakenContinuous)
+                .flatMap(Double.init),
+            boot: stored(IndexSchema.MetaKey.sweepServerTimeTakenBoot))
+        let now = environment.clock.storedTime()
+        return (now.wallClockTime(of: taken), now.wall)
     }
 
     public func lastFullSweep() -> Double {

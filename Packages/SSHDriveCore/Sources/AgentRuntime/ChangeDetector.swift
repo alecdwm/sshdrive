@@ -39,9 +39,9 @@ public actor ChangeDetector {
     /// The cadence: every 60 s while the user has touched the domain in the last 10
     /// minutes, every 10 min otherwise. A touch is a File Provider request that was not a
     /// system request, or a CLI command naming the location. Both times are on the clock
-    /// that counts sleep.
+    /// that counts sleep, and both are nil until there is one.
     private var lastTouch: Double?
-    private var lastCycle: Double = 0
+    private var lastCycle: Double?
     /// When this detector last ran a full pass, on the clock that counts sleep: what the
     /// 30-minute insurance pass is measured from. Nil until the first cycle, which is
     /// always a full one. The index keeps the wall-clock time as well, for `status`.

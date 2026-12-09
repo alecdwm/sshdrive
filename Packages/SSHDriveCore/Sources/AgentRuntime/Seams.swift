@@ -1,6 +1,7 @@
 import Foundation
 import AgentCore
 import Config
+import Index
 import Logging
 import ProviderCore
 import SFTP
@@ -431,6 +432,18 @@ public protocol AgentClock: TimeSource {
     /// task is cancelled. A deadline that passes while the Mac sleeps goes off as soon as
     /// it wakes, where `sleep(seconds:)`, on uptime, still owes the rest of its interval.
     func sleep(continuousSeconds seconds: Double) async
+    /// The boot `uptime()` and `continuousTime()` count from. Two readings taken under one
+    /// identifier can be subtracted, in this process or a later one; a reading from another
+    /// boot cannot, because both clocks start again at every boot. The index stores it
+    /// beside every reading it keeps (`StoredTime`).
+    func bootIdentifier() -> String
+}
+
+public extension AgentClock {
+    /// The three readings the index stores for a moment it measures from later.
+    func storedTime() -> StoredTime {
+        StoredTime(wall: now(), continuous: continuousTime(), boot: bootIdentifier())
+    }
 }
 
 /// The system clock, and the only implementation that ships. Its two monotonic readings
@@ -440,6 +453,7 @@ public struct SystemAgentClock: AgentClock {
     public func now() -> Double { Date().timeIntervalSince1970 }
     public func uptime() -> Double { BootClocks.uptime() }
     public func continuousTime() -> Double { BootClocks.continuous() }
+    public func bootIdentifier() -> String { BootClocks.bootIdentifier }
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
         try? await Task.sleep(nanoseconds: UInt64(seconds * 1_000_000_000))

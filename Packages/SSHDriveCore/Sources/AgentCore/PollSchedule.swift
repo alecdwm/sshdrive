@@ -100,10 +100,17 @@ public struct PollSchedule: Sendable, Equatable {
     /// The next cycle's due time, measured from the last cycle rather than from now, so a
     /// cycle that ran long does not push the schedule out by its own duration. A caller
     /// that is already late gets a time in the past, which means fire now.
+    ///
+    /// With no cycle run yet, `lastCycle` is nil and the first is due now. Zero is no
+    /// stand-in for it: the clock the agent passes starts at boot, so a zero would hold
+    /// the first cycle of an agent started at login until the boot was ten minutes old,
+    /// and that cycle is the full sweep that catches up on what the server changed while
+    /// the Mac was off.
     public static func nextFire(
-        lastCycle: Double, lastTouch: Double?, now: Double, lastCycleSeconds: Double = 0
+        lastCycle: Double?, lastTouch: Double?, now: Double, lastCycleSeconds: Double = 0
     ) -> Double {
-        lastCycle
+        guard let lastCycle else { return now }
+        return lastCycle
             + interval(lastTouch: lastTouch, now: now, lastCycleSeconds: lastCycleSeconds)
     }
 

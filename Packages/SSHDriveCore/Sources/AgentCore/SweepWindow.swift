@@ -74,9 +74,10 @@ public struct SweepWindow: Equatable, Sendable {
     /// nothing until the 30-minute insurance pass, and one running behind is swept with a
     /// window twice as wide as it needs (docs/design/change-detection.md).
     ///
-    /// `now` and `takenAt` are readings of the clock that counts sleep, which no step of
-    /// the wall clock moves, except after an agent restart: the reading taken with the
-    /// stored stamp is then the wall-clock one stored beside it in the index.
+    /// The interval between `takenAt` and `now` is measured on the clock that counts
+    /// sleep, which no step of the wall clock moves, while the Mac has not rebooted since
+    /// the stamp was stored, by this run of the agent or an earlier one; across a reboot it
+    /// is measured on the wall clock (`LocationRuntime.sweepServerTimeTaken()`).
     ///
     /// `clockSkewSeconds` is `sshdrive debug`'s deliberate offset of the stored stamp and
     /// is zero everywhere else; it is applied to the stamp, never to the elapsed time.
@@ -93,10 +94,9 @@ public struct SweepWindow: Equatable, Sendable {
         full: Bool
     ) -> SweepWindow {
         guard let stored = lastAppliedServerTime else { return .unbounded }
-        // Never negative: a wall-clock reading restored after an agent restart can be ahead
-        // of the clock it is compared with, and that must not widen the window into the
-        // future, which `compute` would read as a clock that went backwards on the
-        // *server*.
+        // Never negative: across a reboot the interval is measured on the wall clock, which
+        // may have been stepped back past `takenAt`, and `compute` would read a negative
+        // interval as the *server's* clock going backwards.
         let elapsed = max(0, now - (takenAt ?? now))
         let serverNow = stored + Int64(elapsed.rounded(.up))
         return compute(

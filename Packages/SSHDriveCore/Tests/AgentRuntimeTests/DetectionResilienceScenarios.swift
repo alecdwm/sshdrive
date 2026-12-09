@@ -500,6 +500,115 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: R35 - the sweep's window across an agent restart and a reboot
+
+        /// `docs` opened in Finder, so it is a root of its own, and a sweep on the paused
+        /// detector, so the stamp it stores is the scenario's. Then the change the next
+        /// window has to reach back for, five minutes before the next sweep. It is made in
+        /// `docs` and not in the location root, because every agent start writes and
+        /// removes the rename probe's two files in the root, and a sweep of any window
+        /// then reports the root and lists it.
+        private static func storeAStampAndChangeTheServer(
+            _ harness: ResilienceHarness, _ what: String
+        ) async throws {
+            let runtime = try await harness.currentRuntime()
+            let docs = try await runtime.identifier(forPath: "docs").identifier
+            try await harness.perform("opening docs in Finder") {
+                _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+            }
+            let detector = try #require(
+                await harness.manager.detector(locationID: harness.location.id))
+            await detector.setPaused(true)
+            try await harness.perform("a sweep that stores its server stamp") {
+                _ = await detector.runCycle()
+            }
+            harness.host.writeFile("docs/c.txt", text: "charlie\n")
+            harness.host.delete("docs/b.txt")
+            try await harness.run(for: 300)
+            #expect(await harness.indexRow("docs/c.txt") == nil, "\(what): not swept yet")
+        }
+
+        /// What the first sweep after the agent comes back has to have found.
+        private static func expectTheChangeSwept(
+            _ harness: ResilienceHarness, _ what: String
+        ) async {
+            #expect(await harness.indexRow("docs/c.txt") != nil, "\(what): the new file")
+            #expect(await harness.indexRow("docs/b.txt") == nil, "\(what): and the deletion")
+        }
+
+        /// Runs until the new agent's first sweep has run and been applied. A new agent's
+        /// first cycle is due at once, whatever the clock that counts sleep reads, so the
+        /// sweep comes within seconds of the agent being up.
+        private static func runTheFirstSweep(_ harness: ResilienceHarness, after sweeps: Int)
+            async throws -> Bool
+        {
+            let swept = try await harness.run(
+                until: { harness.host.sweepCount > sweeps }, within: 30)
+            try await harness.run(for: 5)
+            return swept
+        }
+
+        /// **R35** - the sweep's window after an agent restart. The window is the time since
+        /// the last sweep's server stamp, and the index keeps that moment on the clock that
+        /// counts sleep as well as the wall clock, with the boot it was read in, so the next
+        /// run of the agent measures it on the same clock as the run that stored it. The
+        /// server changes just after a sweep, five minutes pass, the Mac's wall clock steps
+        /// an hour back and the agent restarts: its first sweep still reaches back over the
+        /// five minutes, rather than looking at the last minute alone.
+        @Test func r35AStepOfTheWallClockAcrossARestartNarrowsNoSweepWindow() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                try await harness.run(for: 10)
+                try await Self.storeAStampAndChangeTheServer(harness, "R35")
+
+                harness.jumpMacWallClock(by: -3600)
+                let sweeps = harness.host.sweepCount
+                try await harness.restartAgent()
+                let swept = try await Self.runTheFirstSweep(harness, after: sweeps)
+                #expect(swept, "R35: the restarted agent sweeps")
+                await Self.expectTheChangeSwept(
+                    harness, "R35: an hour back on the wall clock across the restart")
+
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "R35 (restart)")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R35** across a reboot. The clock that counts sleep starts again at boot, so a
+        /// reading stored before one cannot be subtracted from one taken after it, and the
+        /// window is measured on the wall clock instead: the Mac is off for two minutes, and
+        /// the first sweep after the reboot reaches back over those and the five before
+        /// them. Subtracting one reading from the other regardless measures nothing real:
+        /// here it is negative, and the window stays at its one-minute floor. The agent
+        /// comes up 30 s after the boot, and its first cycle runs at once all the same,
+        /// rather than when the boot is ten minutes old.
+        @Test func r35AcrossARebootTheWallClockMeasuresTheSweepWindow() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                try await harness.run(for: 10)
+                try await Self.storeAStampAndChangeTheServer(harness, "R35")
+
+                let sweeps = harness.host.sweepCount
+                try await harness.rebootMac(downFor: 120)
+                let swept = try await Self.runTheFirstSweep(harness, after: sweeps)
+                #expect(swept, "R35: the agent sweeps as soon as it is up after the reboot")
+                await Self.expectTheChangeSwept(harness, "R35: across the reboot")
+
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "R35 (reboot)")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: R4 - one stream per connection
 
         /// **R4**, twenty times - the master killed abruptly. The reconnect and the cycle

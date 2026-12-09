@@ -138,7 +138,7 @@ which fails, and then the nearest directory the server still has, as tier 0 does
 - Every **60 s** while the domain has been touched in the last 10 minutes: a File Provider request
   that was not a system request, or a CLI command naming the location.
 - Every **10 min** otherwise.
-- Immediately on network-up.
+- Immediately on network-up, and when the agent starts: that first cycle is a full sweep.
 - With the helper running, events replace the schedule, and a sweep still runs every **30 min** as
   insurance against missed events.
 
@@ -151,7 +151,10 @@ and the one spare exec channel was never free for anything else.
 The 10 minutes since the last touch, the interval since the last cycle and the 30 minutes since
 the last full sweep are measured on the clock that counts sleep, so a step of the wall clock
 neither stalls the schedule nor ends a touch early (`R31`), and a cycle that fell due while the Mac
-slept runs within a minute of the wake. A cycle's own duration, which paces the next interval, is
+slept runs within a minute of the wake. That clock starts at boot, so an agent that has run no
+cycle yet measures no interval at all: started at login after a reboot, it would otherwise wait
+until the boot was ten minutes old for the sweep that catches up on everything the server changed
+while the Mac was off (`R35`). A cycle's own duration, which paces the next interval, is
 measured on uptime, so a cycle the Mac slept through does not read as a slow server.
 
 ### Reconnect
@@ -248,8 +251,10 @@ server that tier 1 otherwise does not. It is not used.
   comes from the Mac, measured on its clock that counts sleep from the moment the value was
   stored, so neither machine's wall clock moves the window: an hour's step back of the Mac's
   would otherwise leave the window at its one-minute floor and every earlier change to the
-  insurance sweep (`R33`). After an agent restart the minutes are counted from the wall-clock
-  time stored beside the value, the one reading the restart keeps.
+  insurance sweep (`R33`). The index keeps the moment on that clock and on the wall clock, with
+  the boot it was read in ([stored times](item-index.md#stored-times)), so a restarted agent
+  counts on the same clock as the one that stored it; across a reboot, which starts that clock
+  again, the minutes are counted on the wall clock (`R35`).
 - A truncated sweep stores nothing, so the next window still covers what it missed.
 
 A window starting at a time read off the Mac's clock would miss every change on a server running

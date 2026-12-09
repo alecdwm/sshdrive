@@ -456,11 +456,6 @@ public actor LocationRuntime {
     /// and after five minutes in case the system abandons an enumeration half way.
     private var pendingListings: [String: PendingListing] = [:]
 
-    /// When this agent stored the sweep's server stamp, on the clock that counts sleep
-    /// (`sweepServerTimeTaken()`). Never stored in the index: the clock starts again at
-    /// every boot.
-    var sweepServerTimeTakenContinuous: Double?
-
     /// readdir the mapped path, reconcile with the index, return items. Records the
     /// folder as recently viewed, which puts it in the root set.
     public func enumerateItems(container identifier: String, pageToken: String?) async throws

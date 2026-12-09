@@ -47,8 +47,9 @@ held(path BLOB PK, dir BLOB, first_missing REAL, recheck_at REAL,
      reason TEXT)                    -- why the deletion is held, for status
                                      -- (the mass-deletion guard)
 meta(key TEXT PK, value TEXT)        -- schema_version (3), reconciling, generation,
-                                     -- remote_root, sweep_server_time, last_full_sweep,
-                                     -- watch_tier
+                                     -- remote_root, sweep_server_time and the moment it
+                                     -- was stored (sweep_server_time_local, _continuous,
+                                     -- _boot), last_full_sweep, watch_tier
 ```
 
 | Columns | Explained in |
@@ -63,6 +64,22 @@ The agent applies the schema on every open and after a restore: a table or index
 lacks is created, a column it lacks is added in place, and only then does `meta.schema_version`
 move. Nothing is dropped and recreated, since these rows are the only copy of the identifiers. The
 read-only reader changes nothing, and plans its queries with whatever indexes the agent created.
+
+### Stored times
+
+A moment the agent measures an interval from, and that has to outlive a restart of the agent, is
+stored as three readings: the wall clock, the clock that counts sleep, and the boot that reading
+belongs to. Between two readings taken in one boot the interval is the difference on the clock
+that counts sleep, which counts the time the Mac slept and which no step of the wall clock moves.
+That clock starts again at every boot, so across a reboot the interval is the difference on the
+wall clock. A time of day `status` prints is placed on the wall clock as it reads now, by counting
+the interval back from it (`StoredTime`).
+
+The boot is named by an identifier the kernel makes once per boot: `kern.bootsessionuuid` on
+macOS, `/proc/sys/kernel/random/boot_id` on Linux. Not the boot time: the kernel derives that from
+the wall clock, so it moves with every step and would read as a reboot.
+
+The sweep's server stamp is stored this way ([change detection](change-detection.md)).
 
 ## Identifiers
 

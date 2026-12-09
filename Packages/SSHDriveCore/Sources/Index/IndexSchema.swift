@@ -36,6 +36,14 @@ public enum IndexSchema {
         /// recorded, and the next sweep would ask for changes since then and never find
         /// them.
         public static let sweepServerTime = "sweep_server_time"
+        /// Our own clocks at the moment `sweepServerTime` was stored (a `StoredTime`): the
+        /// next sweep's window is the time since then, measured on the clock that counts
+        /// sleep while the boot is the same and on the wall clock across a reboot
+        /// (docs/design/change-detection.md). The wall-clock reading keeps the key an
+        /// existing index holds it under, `sweep_server_time_local`.
+        public static let sweepServerTimeTakenWall = "sweep_server_time_local"
+        public static let sweepServerTimeTakenContinuous = "sweep_server_time_continuous"
+        public static let sweepServerTimeTakenBoot = "sweep_server_time_boot"
         /// Our own clock at the last full sweep of the root set, which is what the
         /// 30-minute insurance pass times from (docs/design/change-detection.md). It is
         /// deliberately not the server's: the interval between our own passes is ours to
