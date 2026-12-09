@@ -883,6 +883,37 @@ extension AgentScenarios {
             }
         }
 
+        /// **N15** - the writers of one `capabilities.json` keep each other's keys.
+        ///
+        /// Every write rewrites the whole object, and the writers run on different actors
+        /// at once: a connect storing its probe and its channel budget, a lost connection
+        /// marking the budget suspect, `add` storing the server's version. Two that read
+        /// the object together each write back only their own change, and whichever
+        /// writes second drops the other's. Here seven threads store keys of their own
+        /// beside an eighth that stores, marks and forgets the channel budget, as a
+        /// connection coming and going does.
+        @Test func n15WritersOfOneFileKeepEachOthersKeys() throws {
+            let harness = try AgentHarness()
+            let cache = harness.capabilityCache
+            let id = UUID().uuidString
+            DispatchQueue.concurrentPerform(iterations: 8) { writer in
+                for step in 0..<25 {
+                    if writer == 0 {
+                        cache.store(.unrestricted, locationID: id)
+                        cache.markChannelBudgetSuspect(locationID: id)
+                        cache.forgetChannelBudget(locationID: id)
+                    } else {
+                        cache.merge(locationID: id, ["\(writer)-\(step)": step])
+                    }
+                }
+            }
+            let stored = cache.read(locationID: id)
+            let lost = (1..<8).flatMap { writer in (0..<25).map { "\(writer)-\($0)" } }
+                .filter { stored[$0] == nil }
+            #expect(lost.isEmpty, "N15: \(lost.count) of 175 keys were dropped by another write")
+            #expect(stored["channels"] == nil, "N15: the last thing done to the budget was forget")
+        }
+
         /// A counter a `@Sendable` hook can bump from wherever it runs.
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()
