@@ -4,6 +4,7 @@ import AgentRuntimeTestSupport
 import Config
 import Foundation
 import Index
+import SFTP
 import Testing
 
 /// The agent's upkeep of a location's index (docs/design/item-index.md): the anchors are
@@ -493,6 +494,35 @@ extension AgentScenarios {
                 line(report("healthy"), report("failed", error: "no mount"))
                     == "the walk against the replica did not finish: no mount")
             #expect(line(report("healthy"), report("reconciled")) == walked)
+        }
+
+        /// **E12** - the recovery at start holds the runtime as the walk does. Its health
+        /// check is held up on its way in; a call to the runtime made meanwhile waits for it
+        /// instead of using the index beside it. Nothing reaches a runtime before `start()`
+        /// returns when `DomainManager` builds it, so this one is built by hand.
+        @Test func e12TheRecoveryAtStartHoldsTheRuntime() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let runtime = try harness.makeRuntime(
+                location: location, transport: FakeTransport(root: "/srv/fake"))
+            let gate = StatementGate()
+            await runtime.observeStatements { sql, _ in
+                if sql.contains("integrity_check") { gate.holdTheFirst() }
+            }
+            let start = Task { try await runtime.start() }
+            let holding = await gate.isHolding(within: 5)
+            #expect(holding, "the health check ran its statement")
+            let answered = Latch()
+            let call = Task {
+                _ = try? await runtime.dumpRoots()
+                answered.set()
+            }
+            let ranBeside = await answered.holds(within: 0.5)
+            gate.release()
+            try await start.value
+            await call.value
+            #expect(!ranBeside, "E12: a call used the index while the health check ran")
+            #expect(answered.isSet, "the call was answered once the start went on")
         }
 
         /// **E12** - the walk holds the runtime. Every change-detection cycle, eviction

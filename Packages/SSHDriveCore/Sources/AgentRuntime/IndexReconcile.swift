@@ -164,6 +164,13 @@ enum IndexReconcile {
     /// path - and a report. **The caller must then run `reconcileAgainstReplica` while
     /// the returned writer reports `isReconciling`**: this call sets that flag whenever a
     /// walk is owed and never clears it.
+    ///
+    /// It runs on the caller's actor (`isolation`), as the walk does, which in the
+    /// agent is the location's runtime: the health check, the restore and the truncate
+    /// use the runtime's one `IndexWriter`, whose connection is not safe on two
+    /// threads at once. `start()` calls it before the runtime can be reached by
+    /// anything else, and the isolation, not that order, is what keeps a call made
+    /// meanwhile off the index (`E12`).
     static func recoverIfNeeded(
         locationID: String,
         indexURL: URL,
@@ -172,7 +179,8 @@ enum IndexReconcile {
         wasReconciling: Bool,
         closeReader: @escaping @Sendable () async -> Void,
         reopenReader: @Sendable () -> Void,
-        reopen: @Sendable () throws -> IndexWriter
+        reopen: @Sendable () throws -> IndexWriter,
+        isolation: isolated (any Actor)? = #isolation
     ) async -> (writer: IndexWriter?, report: Report) {
         let began = BootClocks.uptime()
         var report = Report()

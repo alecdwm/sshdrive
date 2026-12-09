@@ -601,7 +601,7 @@ fault they apply.
 | E9 | A pruned anchor expires and the agent sweeps once |
 | E10 | The backup is daily, after a reconcile and after pin changes, retried after a failure, and written while the runtime answers |
 | E11 | Pin changes are backed up at most once a minute |
-| E12 | A corrupt index is restored from its backup, by a walk that holds the runtime |
+| E12 | A corrupt index is restored from its backup, by a recovery and a walk that hold the runtime |
 | E15 | A replaced sequence that cannot be read still expires every anchor |
 | E16 | Change detection waits for the reconcile walk |
 
