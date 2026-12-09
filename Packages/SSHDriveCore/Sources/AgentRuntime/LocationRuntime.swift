@@ -544,6 +544,9 @@ public actor LocationRuntime {
         public var held: [Data] = []
         /// Holds cleared because the items came back.
         public var released: [Data] = []
+        /// Why the directory could not be listed, when it could not. Only `listOne` sets
+        /// it: it contains every failure, so the cycle carries on and reports this instead.
+        public var failure: String?
 
         public init() {}
     }

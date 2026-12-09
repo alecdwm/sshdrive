@@ -116,6 +116,11 @@ re-`readdir` also rewrites the directory's own row from the `lstat` it starts wi
 ([item index](item-index.md#the-directorys-own-row)), so a `chmod` the sweep finds on a directory
 reaches that directory's row without a listing of its parent.
 
+A directory that cannot be listed (permission denied, a failure status, a connection that has
+gone) costs that directory and nothing else: the cycle lists the rest, and the failure is one of
+the cycle's errors, which `status` prints under the last cycle line
+([cli](cli.md#layout)). So is a listing the guard's re-check could not make.
+
 Applying events and signalling are both logged at the default level. A mount that takes no change
 is diagnosed by whether events arrived, whether applying them changed anything, and whether the
 signal went out; none of that can be reconstructed afterwards.

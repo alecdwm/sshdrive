@@ -21,7 +21,11 @@ extension LocationRuntime {
         public var deleted = 0
         public var held = 0
         public var released = 0
+        /// The directories the cycle listed. One it could not list is among its `errors`
+        /// instead.
         public var listedDirectories = 0
+        /// Everything the cycle could not do, in the order it met it: a directory it could
+        /// not list, an error the helper reported, an event it could not apply.
         public var errors: [String] = []
         /// The rows changed or deleted, by identifier, and the directories they sit in: a
         /// change to what a directory holds is a change to the directory. What the retry
@@ -46,7 +50,11 @@ extension LocationRuntime {
             deleted += result.deleted.count
             held += result.held.count
             released += result.released.count
-            listedDirectories += 1
+            if let failure = result.failure {
+                errors.append(failure)
+            } else {
+                listedDirectories += 1
+            }
             changedIdentifiers.formUnion(result.changed.map(\.identifier))
             changedIdentifiers.formUnion(result.deleted)
             if !result.changed.isEmpty || !result.deleted.isEmpty,
@@ -184,7 +192,13 @@ extension LocationRuntime {
         if directories.isEmpty { directories.insert(Data()) }
         var read: Set<Data> = []
         for directory in directories.sorted(by: { $0.count < $1.count }) {
-            application.absorb(await listOne(directory, read: &read))
+            var result = await listOne(directory, read: &read)
+            // The cycle's own listing of the same directory may have failed already; this
+            // failure is the one that leaves the deletions held.
+            if let failure = result.failure {
+                result.failure = "re-checking the held deletions: \(failure)"
+            }
+            application.absorb(result)
         }
         return application
     }
@@ -432,7 +446,8 @@ extension LocationRuntime {
 
     /// One directory, listed and diffed - or, when the server no longer has it, the
     /// nearest ancestor it does have (`reconcileNearest`). Every failure is contained:
-    /// one unreadable directory must not abandon the rest of a cycle.
+    /// one unreadable directory must not abandon the rest of a cycle. A failure comes back
+    /// as the result's `failure`, which the cycle reports among its errors.
     public func listOne(_ pathBytes: Data) async -> ReconcileResult {
         var read: Set<Data> = []
         return await listOne(pathBytes, read: &read)
@@ -450,7 +465,11 @@ extension LocationRuntime {
             Log.agent.debug(
                 "\(self.location.id, privacy: .public): could not list \(String(decoding: pathBytes, as: UTF8.self), privacy: .public): \(error, privacy: .public)"
             )
-            return ReconcileResult()
+            let name = pathBytes.isEmpty
+                ? "the location root" : String(decoding: pathBytes, as: UTF8.self)
+            var result = ReconcileResult()
+            result.failure = "could not list \(name): \(error.localizedDescription)"
+            return result
         }
     }
 

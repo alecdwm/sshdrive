@@ -831,6 +831,56 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
+        /// **N13** - `status` says what the last cycle could not do, and at tier 2 that
+        /// includes a batch of helper events that met an error and changed nothing.
+        ///
+        /// A file written into a directory the account may not read is seen by the
+        /// helper's watch, and the agent lists the directory to take it in. The listing
+        /// fails, so the batch changes nothing, and reported as nothing it would read as
+        /// a server with nothing new on it. Its error is the last cycle's, which the CLI
+        /// prints under the last cycle line from `status`'s `watch.lastCycle`
+        /// (docs/design/cli.md).
+        @Test func n13StatusSaysWhatTheLastCycleCouldNotDo() async {
+            await ResilienceScenarios.scenario { harness in
+                /// The last cycle as `status` reports it.
+                @Sendable func lastCycle() async throws -> [String: Any] {
+                    let report = try await harness.base.control("status", ["name": "nas"])
+                    let row = (report["locations"] as? [[String: Any]])?.first
+                    return (row?["watch"] as? [String: Any])?["lastCycle"] as? [String: Any]
+                        ?? [:]
+                }
+
+                // The location root may no longer be listed; the helper still sees what
+                // is written into it.
+                harness.host.sftp.denied.insert(harness.host.root)
+                harness.host.writeFile("fresh.txt", text: "new\n")
+                let reported = try await harness.run(
+                    until: { (try? await lastCycle())?["errors"] != nil }, within: 30)
+                #expect(reported, "N13: the batch's error reached status")
+                var last = try await lastCycle()
+                #expect(last["reason"] as? String == "helper events", "N13: \(last)")
+                #expect(
+                    last["errors"] as? [String]
+                        == ["could not list the location root: Permission denied."],
+                    "N13: \(last)")
+                #expect(last["errorCount"] as? Int == 1)
+                #expect(last["changed"] as? Int == 0 && last["directoriesListed"] as? Int == 0)
+
+                // Readable again: the next file's batch lists the root, takes both files
+                // in, and has no error to report.
+                harness.host.sftp.denied.remove(harness.host.root)
+                harness.host.writeFile("fresher.txt", text: "newer\n")
+                let listed = try await harness.run(
+                    until: { ((try? await lastCycle())?["changed"] as? Int ?? 0) > 0 },
+                    within: 30)
+                #expect(listed, "N13: the root was listed once it could be")
+                #expect(await harness.indexRow("fresh.txt") != nil)
+                #expect(await harness.indexRow("fresher.txt") != nil)
+                last = try await lastCycle()
+                #expect(last["errors"] == nil && last["errorCount"] == nil, "N13: \(last)")
+            }
+        }
+
         /// A counter a `@Sendable` hook can bump from wherever it runs.
         final class Counter: @unchecked Sendable {
             private let lock = NSLock()

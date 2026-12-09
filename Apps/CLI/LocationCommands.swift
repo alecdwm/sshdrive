@@ -615,6 +615,18 @@ struct Status: ParsableCommand {
                     if let note = last["note"] as? String, !note.isEmpty {
                         print("           note: \(note)")
                     }
+                    // What the cycle could not do. The agent keeps the first few errors
+                    // and counts the rest, so a cycle that failed every listing after its
+                    // connection went prints a few lines and a count, not one line per
+                    // directory.
+                    let errors = last["errors"] as? [String] ?? []
+                    for error in errors {
+                        print("           error: \(error)")
+                    }
+                    let errorCount = last["errorCount"] as? Int ?? errors.count
+                    if errorCount > errors.count {
+                        print("           and \(errorCount - errors.count) more error(s)")
+                    }
                 }
             }
             // The Cache line: "1.2 GB materialized (312 files), 480 MB kept

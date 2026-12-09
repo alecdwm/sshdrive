@@ -471,6 +471,22 @@ could not run and the listing stood in for it, or sweeps have timed out and the 
 until their backoff ends ([change detection](change-detection.md#tiers-and-the-ladder)):
 `note: 2 sweep(s) in a row timed out; polling for another 240 s`.
 
+What the cycle could not do follows, one `error:` line each: a directory it could not list and
+why, an error the helper reported, a helper event it could not apply
+([change detection](change-detection.md#what-every-tier-produces)). A directory that could not be
+listed is not counted in `listed`. The agent keeps the first three errors in the order the cycle
+met them, and a last line counts the rest. `status --json` carries the three as the cycle's
+`errors` and the total as `errorCount`. A batch of helper events that changed nothing and met an
+error is reported like a cycle, so the error is not lost behind it.
+
+```
+         last cycle 3s ago: 2 changed, 0 deleted, 0 held, 3 listed, 0.12s
+           error: could not list Media: The server is unreachable.
+           error: could not list Media/Photos: The server is unreachable.
+           error: could not list Media/Video: The server is unreachable.
+           and 6 more error(s)
+```
+
 ```
 $ sshdrive status
 nas   alec@nas.example.net   mounted   online   TTL 1h
