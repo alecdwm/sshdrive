@@ -68,7 +68,8 @@ meta(key TEXT PK, value TEXT)        -- schema_version (4), reconciling, generat
                                      -- the anchors after anchors_boot_after_seq were
                                      -- written in (anchors_boot), and the moment the
                                      -- backup was written (last_backup_wall,
-                                     -- _continuous, _boot)
+                                     -- _continuous, _boot), and how many anchors the
+                                     -- newest re-anchor wrote (reanchored_rows)
 ```
 
 | Columns | Explained in |
@@ -292,14 +293,14 @@ current sequence number as the anchor (`MQ-002`).
 
 ### Pruning and expiry
 
-- `anchors` is pruned to the newest **30 days** and the newest **1,000,000 rows**, both limits
-  applying. An anchor written in this boot is aged on the clock that counts sleep, and one written
-  in an earlier boot, or with no reading of that clock, on the wall clock
-  ([stored times](#stored-times)), so a step of the wall clock neither expires every anchor at once
-  nor keeps them past their 30 days. The row cap is generous on purpose: a pin change writes an
-  anchor per known descendant ([pinning](pinning.md)), and a cap in the tens of thousands would
-  let one pin of a large tree push out the anchor the system last saw. Anchor rows are a few dozen
-  bytes each.
+- `anchors` is pruned to the newest **30 days** and the newest **1,000,000 rows** beyond the
+  newest [re-anchor](#re-anchor)'s, both limits applying. An anchor written in this boot is aged
+  on the clock that counts sleep, and one written in an earlier boot, or with no reading of that
+  clock, on the wall clock ([stored times](#stored-times)), so a step of the wall clock neither
+  expires every anchor at once nor keeps them past their 30 days. The row cap is generous on
+  purpose: a pin change writes an anchor per known descendant ([pinning](pinning.md)), and a cap
+  in the tens of thousands would let one pin of a large tree push out the anchor the system last
+  saw. Anchor rows are a few dozen bytes each.
 - The agent prunes when a location starts and once a day after that. The day is on the clock that
   counts sleep, so a day the Mac spent asleep counts and a prune that fell due during a sleep runs
   at the wake. It is not stored: every start of the location prunes at once.
@@ -313,17 +314,49 @@ current sequence number as the anchor (`MQ-002`).
   one came from the sequence a [restore](#restore) or a rebuild replaced, and answering it with
   whatever the new sequence holds past that number would skip every change before it. Pruning,
   restores and rebuilds are its only sources; the system re-asks from a fresh anchor (`MQ-006`).
-- **Expiry triggers a full sweep.** The reader that answers expiry is the extension, which sees
-  nothing of the agent's schedule, so when it hands out a fresh anchor it tells the agent over XPC,
-  one call per expiry. Expiry alone is lossy: what changed between the pruned anchor and the fresh
-  one is in no listing the system will ask for. The agent treats it like a reconnect
-  ([change detection](change-detection.md)): one full sweep of the root set at once, every
-  difference from the index becoming an anchor after the fresh one.
+- **Expiry triggers a full sweep and a re-anchor.** The reader that answers expiry is the
+  extension, which sees nothing of the agent's schedule, so when it hands out a fresh anchor it
+  tells the agent over XPC, one call per expiry. Expiry alone is lossy: what changed between the
+  pruned anchor and the fresh one is in no listing the system will ask for. The agent treats it
+  like a reconnect ([change detection](change-detection.md)): one full sweep of the root set at
+  once, every difference from the index becoming an anchor after the fresh one, and then the
+  [re-anchor](#re-anchor).
 - **A container enumerator** hands out the same sequence number and its `enumerateChanges` never
   expires it: a folder refresh is a fresh listing diffed against the index, whatever anchor the
   system holds.
 - **An anchor whose identifier has no row** is reported as a deletion. Only a deletion removes a
   row, so the deletion anchor that removed it is further along the same stream.
+
+### Re-anchor
+
+A change the index already held when its anchor was pruned is no difference a sweep can find, so
+after the full sweep the agent writes an anchor after the fresh one for every row the system
+holds, in one transaction (`anchorEveryRow`).
+
+- **Every row the system holds:** every visible row and every local-only one, in path order, so a
+  directory comes before what is in it. A hidden name - a link that leaves the share, the loser of
+  a collision - stays out; an anchor would show it to the system.
+- **Whether the sweep finished or not.** The re-anchor needs nothing from the server, and a sweep
+  that stopped at a lost connection leaves the rest to the detector's full sweep.
+- **Only on expiry.** Expiry is rare, and it costs one anchor per row only then. The working set
+  is signalled once for the sweep's anchors and the re-anchor's together.
+- **It never expires the anchor it follows.** On a location with more rows than the row cap, a
+  prune to the cap alone would take the fresh anchor the re-anchor was written after; the system
+  holding it would be expired again, and the agent would re-anchor again, at every prune. The
+  number of anchors the newest re-anchor wrote is kept in `meta.reanchored_rows`, and the row cap
+  applies beyond it. The fresh anchor is then pruned by count only when more than 1,000,000
+  anchors other than the re-anchor's follow it, which is when it would be pruned with no
+  re-anchor at all: an expiry after a re-anchor takes a million anchors of other work, as one
+  before it did. Expiring every anchor (a [restore](#restore), a rebuild,
+  `sshdrive debug anchor expire`) resets the count.
+- **A deletion whose anchor was pruned is the one change it cannot carry.** The row has gone, so
+  there is nothing to anchor, and the system keeps the item. An `item(for:)` for its identifier
+  clears it: the reader finds no row, checks that no rebuild is in progress
+  ([the meta check](extension.md#the-meta-check)) and answers `.noSuchItem`, an agent asked in the
+  reader's place answers the same, and the system deletes the item (`MQ-011`). When the system
+  asks is its own decision, and it has not been measured. Nothing else clears it: a fetch of the
+  item fails and leaves it in place (`MQ-012`), and the folder it is in is not listed again
+  (`MQ-001`).
 
 ### When the reader is not usable
 

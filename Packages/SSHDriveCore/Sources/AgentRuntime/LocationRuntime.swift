@@ -2098,6 +2098,15 @@ public actor LocationRuntime {
         try index.expireAnchors()
     }
 
+    /// An anchor for every row the system holds, after the fresh anchor an expiry handed
+    /// out (`IndexWriter.anchorEveryRow`): every visible row and every local-only one. A
+    /// link that leaves the share and the loser of a name collision are hidden names the
+    /// system never holds, and stay out. Answers how many anchors it wrote.
+    @discardableResult
+    public func anchorEveryRow() throws -> Int {
+        try index.anchorEveryRow(shownHidden: [0, RowBuilder.hiddenLocalOnly])
+    }
+
     public func setCatchUpSweep(enabled: Bool) {
         catchUpSweepEnabled = enabled
     }

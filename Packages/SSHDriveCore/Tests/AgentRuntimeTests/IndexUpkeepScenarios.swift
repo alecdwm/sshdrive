@@ -10,10 +10,11 @@ import Testing
 /// The agent's upkeep of a location's index (docs/design/item-index.md): the anchors are
 /// pruned when the location starts and once a day after that, on the clock that counts
 /// sleep, and an anchor the system held from before a prune is answered
-/// `.syncAnchorExpired` and followed by one full sweep. `index.sqlite.bak` is written once
-/// a day, after a reconcile and after pin changes, beside the location's runtime rather
-/// than on it, a backup that fails is tried again an hour later, and a corrupt index is
-/// restored from the backup by a walk that holds the runtime while it uses the index.
+/// `.syncAnchorExpired` and followed by one full sweep and an anchor for every row, which
+/// the row cap leaves in place. `index.sqlite.bak` is written once a day, after a
+/// reconcile and after pin changes, beside the location's runtime rather than on it, a
+/// backup that fails is tried again an hour later, and a corrupt index is restored from
+/// the backup by a walk that holds the runtime while it uses the index.
 extension AgentScenarios {
 
     @Suite struct IndexUpkeepScenarios {
@@ -560,6 +561,157 @@ extension AgentScenarios {
                 #expect(!ranBeside, "E12: a call used the index while the walk's statement ran")
                 #expect(report != nil, "the walk ran to its end")
                 #expect(answered.isSet, "the call was answered once the walk went on")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: E13 - An anchor expiry anchors every row again
+
+        /// Everything the system reads from `anchor` on, page by page, as the extension does.
+        private static func changes(since anchor: Int64, _ runtime: LocationRuntime)
+            async throws -> (names: Set<String>, identifiers: Set<String>)
+        {
+            var names: Set<String> = []
+            var identifiers: Set<String> = []
+            var from = anchor
+            while true {
+                let page = try await runtime.workingSetChanges(since: from)
+                for item in page.items {
+                    names.insert(item.filename)
+                    identifiers.insert(item.identifier)
+                }
+                from = page.newAnchor
+                if !page.hasMore { return (names, identifiers) }
+            }
+        }
+
+        /// **E13** - two files reach the index, and the system, holding the anchor from
+        /// before them, reads nothing; the Mac then sleeps 31 days and the prune at the wake
+        /// expires that anchor. The first file's anchor has gone, the second's is the newest
+        /// the prune keeps, and the fresh anchor is past both. The catch-up walk the expiry
+        /// starts has nothing to change, since the index already has both files, so the
+        /// agent anchors every row the system holds again, after the fresh anchor. The files
+        /// and the location root reach the system from it, a link that leaves the share,
+        /// whose name the index holds hidden, does not, and the working set is signalled.
+        @Test func e13AnAnchorExpiryAnchorsEveryRowAgain() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                harness.host.sftp.putSymlink("e13-out", target: "/etc/passwd")
+                let settled = try await harness.start()
+                #expect(settled, "E13: the location is at the sweep tier")
+                let runtime = try await harness.currentRuntime()
+                let link = try #require(await harness.indexRow("e13-out"))
+                #expect(link.hidden != 0, "E13: the link's name is held hidden")
+                let held = try await runtime.currentSequence()
+
+                harness.host.writeFile("e13-a.txt", text: "a\n")
+                harness.host.writeFile("e13-b.txt", text: "b\n")
+                let seen = try await harness.run(
+                    until: {
+                        let a = await harness.indexRow("e13-a.txt")
+                        let b = await harness.indexRow("e13-b.txt")
+                        return a != nil && b != nil
+                    },
+                    within: 120)
+                #expect(seen, "E13: the sweep found both files")
+
+                try await harness.sleepMac()
+                harness.passTimeAsleep(31 * 86400)
+                try await harness.wakeMac()
+                let pruned = try await harness.run(
+                    until: { await Self.isExpired(held, harness) }, within: 60)
+                #expect(pruned, "E13: the prune at the wake expired the anchor the system held")
+                try await harness.run(for: 120)
+
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                let fresh = try await runtime.currentSequence()
+                let signalsBefore = Self.workingSetSignals(harness)
+                let manager = harness.manager
+                let locationID = harness.location.id
+                _ = try await harness.perform("the expiry report") {
+                    try await manager.workingSetAnchorExpired(
+                        locationID: locationID, freshAnchor: String(fresh))
+                }
+                let read = try await Self.changes(since: fresh, runtime)
+                #expect(
+                    read.names.isSuperset(of: ["e13-a.txt", "e13-b.txt"]),
+                    "E13: both files reach the system from the fresh anchor")
+                #expect(
+                    read.identifiers.contains(IndexWriter.rootIdentifier),
+                    "E13: so does the location root")
+                #expect(
+                    !read.identifiers.contains(link.identifier),
+                    "E13: the hidden link is not shown to the system")
+                #expect(
+                    Self.workingSetSignals(harness) > signalsBefore,
+                    "E13: the working set is signalled for them")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: E14 - A re-anchor is not pruned by the row cap
+
+        /// **E14** - a location with more rows than the anchor cap: ten files against a
+        /// cap of three. A prune expires the anchor the system holds, and the expiry's
+        /// re-anchor writes an anchor for every row, more than the cap. Pruned to the cap
+        /// alone, the next prune would take the fresh anchor they follow, the system would
+        /// be expired again, and the agent would re-anchor again, at every prune. The
+        /// newest re-anchor is kept on top of the cap instead, so the prunes that follow,
+        /// the next day's and the next start's, leave the fresh anchor where it was, and
+        /// every file is still read from it.
+        @Test func e14AReanchorIsNotPrunedByTheRowCap() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let held = try await runtime.currentSequence()
+                let names = (0..<10).map { "e14-\($0).txt" }
+                for name in names { harness.host.writeFile(name, text: "\(name)\n") }
+                let seen = try await harness.run(
+                    until: {
+                        for name in names {
+                            if await harness.indexRow(name) == nil { return false }
+                        }
+                        return true
+                    },
+                    within: 120)
+                #expect(seen, "E14: the sweep found every file")
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+
+                let cap: Int64 = 3
+                #expect(await runtime.pruneAnchors(maximumRows: cap) > 0)
+                #expect(
+                    await Self.isExpired(held, harness),
+                    "E14: the prune expired the anchor the system held")
+
+                let fresh = try await runtime.currentSequence()
+                let manager = harness.manager
+                let locationID = harness.location.id
+                _ = try await harness.perform("the expiry report") {
+                    try await manager.workingSetAnchorExpired(
+                        locationID: locationID, freshAnchor: String(fresh))
+                }
+                #expect(
+                    try await runtime.currentSequence() - fresh > cap,
+                    "E14: the re-anchor wrote more anchors than the cap")
+
+                for prune in ["the next day's", "the next start's"] {
+                    await runtime.pruneAnchors(maximumRows: cap)
+                    #expect(
+                        await Self.isExpired(fresh, harness) == false,
+                        "E14: \(prune) prune leaves the fresh anchor where it was")
+                }
+                let read = try await Self.changes(since: fresh, runtime)
+                #expect(
+                    Set(names).isSubset(of: read.names), "E14: every file is read from it")
             } catch {
                 Issue.record(error)
             }

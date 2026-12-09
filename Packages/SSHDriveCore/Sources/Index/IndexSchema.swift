@@ -70,6 +70,9 @@ public enum IndexSchema {
         /// written in sequence and a table can hold a million of them.
         public static let anchorsBoot = "anchors_boot"
         public static let anchorsBootAfterSequence = "anchors_boot_after_seq"
+        /// How many anchors the newest re-anchor wrote (`IndexWriter.anchorEveryRow`), which
+        /// `IndexWriter.pruneAnchors` keeps on top of its row cap.
+        public static let reanchoredRows = "reanchored_rows"
     }
 
     public static let createStatements = """
@@ -419,7 +422,7 @@ public enum IndexChangeStream {
     /// row, so that one came from the sequence a restore or a rebuild replaced, and
     /// answering it with whatever this sequence holds past that number would skip every
     /// change before it. The caller hands out a fresh anchor and tells the agent, whose
-    /// response is one full sweep of the root set.
+    /// response is one full sweep of the root set and an anchor for every row.
     public static func changes(_ connection: SQLiteConnection, since anchor: Int64, limit: Int)
         throws -> Page
     {

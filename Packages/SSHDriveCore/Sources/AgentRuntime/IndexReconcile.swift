@@ -333,7 +333,8 @@ enum IndexReconcile {
                 fromBackupAt: backupURL, replacedSequence: replacedSequence)
             // The anchors that came back are the backup's, and the system may hold one
             // newer than any of them. Expiring them makes the extension answer
-            // `.syncAnchorExpired`, which the agent answers with one full sweep.
+            // `.syncAnchorExpired`, which the agent answers with one full sweep and an
+            // anchor for every row.
             try writer.expireAnchors()
             guard try writer.integrityCheck() else {
                 report.errors.append(

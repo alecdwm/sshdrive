@@ -231,6 +231,51 @@ final class IndexTests: XCTestCase {
         XCTAssertEqual(atNewest.newAnchor, newest)
     }
 
+    /// A re-anchor writes an anchor for every row the system holds, directories first and
+    /// none for a hidden name, and the newest re-anchor is kept on top of the row cap
+    /// (docs/design/item-index.md, "Pruning and expiry"). With more rows than the cap, the
+    /// fresh anchor it follows is pruned by count only when more than the cap of other
+    /// anchors follow it, as it would be with no re-anchor: a re-anchor never expires the
+    /// anchor it was written for.
+    func testTheNewestReanchorIsKeptOnTopOfTheRowCap() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        for index in 0..<10 {
+            try writer.upsert(
+                item("id-\(index)", "f\(index).txt", parent: IndexWriter.rootIdentifier))
+            try writer.appendAnchor(identifier: "id-\(index)", kind: .modified)
+        }
+        var link = item("id-link", "link", parent: IndexWriter.rootIdentifier)
+        link.hidden = 1
+        try writer.upsert(link)
+        let fresh = try writer.currentSequence()
+
+        XCTAssertEqual(try writer.anchorEveryRow(shownHidden: [0]), 11, "ten files and the root")
+        let reanchored = try writer.changes(since: fresh, limit: 100).entries
+        XCTAssertEqual(reanchored.count, 11)
+        XCTAssertEqual(reanchored.first?.identifier, IndexWriter.rootIdentifier)
+        XCTAssertFalse(reanchored.contains { $0.identifier == "id-link" })
+
+        // A cap of three, which the re-anchor alone is past: nothing after the fresh
+        // anchor goes, and three anchors of other work keep it so.
+        try writer.pruneAnchors(maximumRows: 3)
+        XCTAssertEqual(try writer.changes(since: fresh, limit: 100).entries.count, 11)
+        for index in 0..<3 { try writer.appendAnchor(identifier: "id-\(index)", kind: .modified) }
+        try writer.pruneAnchors(maximumRows: 3)
+        XCTAssertEqual(try writer.changes(since: fresh, limit: 100).entries.count, 14)
+
+        // A fourth is more than the cap, and expires the fresh anchor.
+        try writer.appendAnchor(identifier: "id-3", kind: .modified)
+        try writer.pruneAnchors(maximumRows: 3)
+        XCTAssertThrowsError(try writer.changes(since: fresh)) { error in
+            XCTAssertEqual(error as? IndexError, .syncAnchorExpired)
+        }
+
+        // Expiring every anchor takes the allowance with them.
+        try writer.expireAnchors()
+        XCTAssertEqual(try writer.meta(IndexSchema.MetaKey.reanchoredRows), "0")
+    }
+
     func testMovingADirectoryRewritesEveryDescendantPath() throws {
         let writer = try IndexWriter(path: indexPath)
         try writer.ensureRoot()

@@ -814,8 +814,13 @@ public actor DomainManager {
     /// will ask for. So it is treated like a reconnect: the detector's next cycle is a full
     /// sweep, and the catch-up walk of the root set runs at once, so the fresh anchor is
     /// never left waiting for the cadence. Every difference becomes an anchor after the
-    /// fresh one, and the working set is signalled for them. Answers how many changes the
-    /// walk made.
+    /// fresh one.
+    ///
+    /// A change the index already held when its anchor was pruned is no difference, so
+    /// after the walk every row the system holds is anchored again
+    /// (`LocationRuntime.anchorEveryRow`), whether the walk finished or not: the re-anchor
+    /// needs nothing from the server. The working set is signalled for both. Answers how
+    /// many changes the walk made.
     ///
     /// Not isolated to this actor, like the XPC call it answers: the walk lists every root,
     /// and nothing on this actor waits for it.
@@ -825,11 +830,27 @@ public actor DomainManager {
     ) async throws -> Int {
         let runtime = try await runtime(domainIdentifier: locationID)
         await requestFullSweep(locationID: locationID, reason: "working-set anchor expired")
-        let changes = try await runtime.runCatchUpSweep()
+        var failure: Error?
+        var changes = 0
+        do {
+            changes = try await runtime.runCatchUpSweep()
+        } catch {
+            failure = error
+        }
+        var reanchored = 0
+        do {
+            reanchored = try await runtime.anchorEveryRow()
+        } catch {
+            Log.agent.error(
+                "\(locationID, privacy: .public): could not anchor every row again after an anchor expiry: \(error, privacy: .public)"
+            )
+            failure = failure ?? error
+        }
         Log.agent.notice(
-            "\(locationID, privacy: .public): the catch-up sweep after an anchor expiry (fresh anchor \(freshAnchor, privacy: .public)) found \(changes, privacy: .public) change(s)"
+            "\(locationID, privacy: .public): the catch-up sweep after an anchor expiry (fresh anchor \(freshAnchor, privacy: .public)) found \(changes, privacy: .public) change(s); \(reanchored, privacy: .public) row(s) anchored again"
         )
-        if changes > 0 { await signalWorkingSet(locationID: locationID) }
+        if changes > 0 || reanchored > 0 { await signalWorkingSet(locationID: locationID) }
+        if let failure { throw failure }
         return changes
     }
 
