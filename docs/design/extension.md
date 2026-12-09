@@ -96,7 +96,9 @@ natively.
   (`NSFileProviderManager.temporaryDirectoryURL()`), opens it for writing and sends the
   `FileHandle`. The agent writes through it.
 - **Upload:** the system gives the extension a URL for the new content; the extension opens it for
-  reading and sends the handle. The agent reads it.
+  reading and sends the handle. The agent reads it. A URL the extension cannot open fails the
+  create or the change `.serverUnreachable` before the agent is asked
+  ([writes](writes.md#replacing)), so the system offers it again.
 
 The agent never resolves, or needs permission to reach, a path inside the extension's container,
 and never opens a file the extension did not hand it. This keeps working if a future macOS

@@ -252,7 +252,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
             newExtendedAttributes: changedFields.contains(.extendedAttributes)
                 ? (item.extendedAttributes ?? [:]) : nil,
             newTagData: changedFields.contains(.tagData) ? (item.tagData ?? nil) : nil,
-            newSymlinkTarget: item.symlinkTargetPath ?? nil)
+            newSymlinkTarget: item.symlinkTargetPath ?? nil,
+            contentsOffered: newContents != nil)
 
         service.modifyItem(
             identifier: AppleMapping.identifier(item.itemIdentifier),

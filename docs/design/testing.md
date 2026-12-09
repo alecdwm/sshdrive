@@ -575,6 +575,7 @@ fault they apply.
 | D15 | A helper deletion retries a stuck download |
 | D16 | A refused upload is retried when its cause may have gone |
 | D17 | A reimported item is the server's, and an edit is kept |
+| D18 | Contents the extension could not open fail the change |
 
 ### E - the index
 

@@ -392,6 +392,8 @@ in brackets is a page of `docs/design/`.
 
 141. **A domain is disconnected `.temporary`, and only for a refused password or a changed host key.** While a disconnect lasts the system answers every request for the domain itself (`FP -1004` with the reason) and starts no extension, and it holds through an agent restart until `reconnect()` or the next `add(domain)`. So the agent reconnects in `ReconnectSequence` before `signalErrorResolved`, whenever a runtime starts and when it exits; Finder keeps drawing the first reason until a reconnect, so a new stop reconnects before it disconnects again. The manager comes from `NSFileProviderManager.domains()` (gotcha 137) (MQ-090, MQ-091) (`offline.md`).
 
+142. **A content change always comes with a URL the extension can open (MQ-092), so one whose URL did not open is failed `.serverUnreachable` in `ProviderService` and never reaches the agent:** nil contents there would upload an empty file over the server's copy. A change to metadata alone comes with no URL (`writes.md`, `extension.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
