@@ -442,6 +442,8 @@ in brackets is a page of `docs/design/`.
 
 166. **An index SQLite cannot read is rebuilt by the start, and one it cannot open for any other reason is not.** Only `SQLITE_NOTADB` and `SQLITE_CORRUPT` from the open give the runtime a writer that never opened (`IndexWriter(unopenedAt:)`). The recovery reads that as unopenable: the file is emptied under its own inode, the backup goes in, and the walk is owed. A lock, a permission or an I/O error throws and the location does not start, because emptying an index another process holds locked loses a healthy one (R41) (`item-index.md`).
 
+167. **A scenario that counts the driven clock's sleepers counts every timer the agent parks there.** The index upkeep loop parks a sleep after its first pass, at a moment the test does not choose. A connection that came up parks `DomainManager`'s 30-minute recheck, which a drop cancels from a task the drop does not wait for. Count the sleeper you mean: `sleeperCount(until:)` counts the uptime sleepers due at exactly that deadline. Or stop the upkeep loop (`stopIndexUpkeep`) and wait for `recheckIsScheduled` to answer false before counting (F5, F11, F12) (`testing.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

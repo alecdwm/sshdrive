@@ -535,6 +535,11 @@ public actor DomainManager {
 
     public func gate(locationID: String) -> ConnectionGate? { gates[locationID] }
 
+    /// Whether the location's connection has a recheck scheduled (`startRecheck`). A
+    /// dropped connection's goes when `connectionWentAway` runs, from a task the drop does
+    /// not wait for, so a scenario that counts the clock's sleepers waits for it to go.
+    public func recheckIsScheduled(locationID: String) -> Bool { rechecks[locationID] != nil }
+
     /// Every gate that is up, for a caller that has to ask all of them something -
     /// whether any location is still running the reconnect sequence, say.
     public func startedGates() -> [ConnectionGate] { Array(gates.values) }
