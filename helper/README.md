@@ -63,16 +63,18 @@ and comparing the reading with its last one, and a directory it cannot read in f
 read or search permission, an error part-way through - would otherwise read as one whose
 every entry was deleted. So it writes `rescan`, keeps its last complete reading for the
 next comparison, and writes `rescan` too for the first complete reading of a directory it
-could not read when its watch began. The inotify build writes it for a directory a change
-arrived in while the account could not read or search it, once the account can.
-Whether it can is found out by opening the directory and looking a name up in it,
-its first entry or `.`, as the agent's listing will, and not with `access(2)`, which
-can grant what the open refuses (`SQ-094` in `docs/quirks/servers.md`). Both write
-it for a directory whose watch was refused for want of permission, once the watch is
-in place, and for every directory under it the watch then reaches. A refused
-directory has no watch of its own, and a directory above a watched one regaining
-search permission raises nothing on the watch below it, so every 15 s both builds
-try again what they could not watch or read. A watch refused for want of watches
+could not read when its watch began. The inotify build writes it for a directory a
+change arrived in while the account could not read or search it, and for a directory
+that appeared inside a recursive root, or one under it, whose contents it could not
+read, once the account can. Whether it can is found out by opening the directory and
+looking a name up in it, its first entry or `.`, as the agent's listing will, and not
+with `access(2)`, which can grant what the open refuses (`SQ-094` in
+`docs/quirks/servers.md`). Both write it for a directory whose watch was refused for
+want of permission, once the watch is in place, and for every directory under it the
+watch then reaches, the inotify build once the account can search each as well. A
+refused directory has no watch of its own, and a directory above a watched one
+regaining search permission raises nothing on the watch below it, so every 15 s both
+builds try again what they could not watch or read. A watch refused for want of watches
 (inotify's `ENOSPC`) or of descriptors is tried again the same way (`SQ-092`).
 
 The `sweep` subcommand, which the agent does not run (tier 1 is `find`), writes one walk
@@ -165,7 +167,7 @@ code even over ssh) and rewrites the manifest over all of them
 
 ## Tests
 
-`cargo test` in this directory: 84 tests on Linux and 75 on macOS, no network and no
+`cargo test` in this directory: 85 tests on Linux and 75 on macOS, no network and no
 server. They cover the protocol's framing and escaping, the coalescer's merge table,
 the sweep against a real temporary tree (depth, the ctime window, exclusions, the
 ignore list, a symlinked directory, a fifo, the directories it cannot read and the
@@ -176,9 +178,10 @@ against the published vectors, and the watcher against a real temporary tree. Th
 inotify watcher's tests cover create/modify/rename/delete, a `chmod`, a new
 subdirectory under a recursive root, a burst coalescing to one line, a move out of the
 watched set, a root inside an excluded subtree, a root deleted or renamed where nothing
-watches its parent and a directory whose open Landlock refuses where `access(2)` grants
-it; both watchers' cover a directory that loses read or search permission, one refused
-a watch or past the limit on watches or descriptors, and what changed in it meanwhile.
+watches its parent, a directory whose open Landlock refuses where `access(2)` grants it
+and one that appears where it cannot be listed yet; both watchers' cover a directory
+that loses read or search permission, one refused a watch or past the limit on watches
+or descriptors, and what changed in it meanwhile.
 
 The watcher's tests are per build: the inotify build's run on Linux, the kqueue build's on
 macOS, and `.github/workflows/helper.yml` runs `cargo test` and `cargo clippy` on a runner of

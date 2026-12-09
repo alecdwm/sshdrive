@@ -53,9 +53,12 @@ pub struct Watcher {
     /// A watch was refused for want of watches or of kernel memory since the retry pass
     /// began, and the rest of the pass would be refused the same way.
     exhausted: bool,
-    /// Watched directories an event arrived in while the account could not read or
-    /// search them, by watch descriptor. The agent's listing of such a directory fails,
-    /// so each is reported as `rescan` once the account can (`SQ-091`).
+    /// Watched directories owed a `rescan`, by watch descriptor, each reported once the
+    /// account can read and search it (`SQ-091`): one an event arrived in while the
+    /// account could not, one that gained its watch before the account could, and one the
+    /// walk of a directory that appeared inside a recursive root could not read. The
+    /// agent learns what such a directory holds only by listing it, and until then a
+    /// listing fails, or leaves out every entry it cannot `lstat`.
     owed: BTreeMap<i32, Vec<u8>>,
     /// Whether the account can read and search each directory asked about in this poll.
     accessible: HashMap<Vec<u8>, bool>,
@@ -126,27 +129,27 @@ impl Watcher {
     }
 
     /// Watches every directory the walk from `start` reaches, and returns those that had
-    /// no watch before.
+    /// no watch before, with their watches.
     fn add_tree(
         &mut self,
         start: &[u8],
         recursive: bool,
         tick: &mut dyn FnMut(),
-    ) -> Vec<Vec<u8>> {
+    ) -> Vec<(i32, Vec<u8>)> {
         let mut added = Vec::new();
         for directory in walk::directories_under(&self.root, start, &self.roots, recursive, tick) {
             tick();
-            if self.add_one(&directory) {
-                added.push(directory);
+            if let Some(wd) = self.add_one(&directory) {
+                added.push((wd, directory));
             }
         }
         added
     }
 
-    /// Puts a watch on one directory. True when it had none before.
-    fn add_one(&mut self, relative: &[u8]) -> bool {
+    /// Puts a watch on one directory, and returns it when the directory had none before.
+    fn add_one(&mut self, relative: &[u8]) -> Option<i32> {
         let absolute = paths::absolute(&self.root, relative);
-        let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return false };
+        let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return None };
         let wd = match self.add_watch(&c, relative) {
             Ok(wd) => wd,
             Err(error) => {
@@ -175,7 +178,7 @@ impl Watcher {
                             String::from_utf8_lossy(relative),
                             error
                         ));
-                        return false;
+                        return None;
                     }
                 };
                 if self.refused.insert(relative.to_vec()) {
@@ -185,11 +188,11 @@ impl Watcher {
                         reason
                     ));
                 }
-                return false;
+                return None;
             }
         };
         self.refused.remove(relative);
-        self.watched.insert(wd, relative.to_vec()).is_none()
+        self.watched.insert(wd, relative.to_vec()).is_none().then_some(wd)
     }
 
     #[cfg_attr(not(test), allow(unused_variables))]
@@ -250,12 +253,12 @@ impl Watcher {
     /// Tries again every directory refused a watch and every directory owed a `rescan`
     /// (`SQ-091`, `SQ-092`). A refused directory that can be watched now is, with
     /// everything under it a recursive watch reaches, and each directory that gains a
-    /// watch is reported as `rescan`: nothing saw what changed in it while it had none.
-    /// An owed directory is reported once the account can read and search it. One that
-    /// has gone is dropped, since the watch on the directory it sat in reports that. The
-    /// pass ends at the first watch refused for want of watches, and a directory is
-    /// walked only once its own watch is in place, so a retry that cannot succeed costs
-    /// next to nothing.
+    /// watch is reported as `rescan`, or owed one while the account cannot read and
+    /// search it: nothing saw what changed in it while it had none. An owed directory is
+    /// reported once the account can read and search it. One that has gone is dropped,
+    /// since the watch on the directory it sat in reports that. The pass ends at the
+    /// first watch refused for want of watches, and a directory is walked only once its
+    /// own watch is in place, so a retry that cannot succeed costs next to nothing.
     fn retry(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         self.retry_at = Instant::now() + walk::RETRY_INTERVAL;
         self.exhausted = false;
@@ -275,13 +278,13 @@ impl Watcher {
                     continue;
                 }
             }
-            if !self.add_one(&directory) {
+            let Some(wd) = self.add_one(&directory) else {
                 continue;
-            }
-            out.push_rescan(directory.clone());
+            };
+            self.rescan_or_owe(wd, directory.clone(), out);
             if self.roots.is_walked(&directory) {
-                for below in self.add_tree(&directory, true, tick) {
-                    out.push_rescan(below);
+                for (wd, below) in self.add_tree(&directory, true, tick) {
+                    self.rescan_or_owe(wd, below, out);
                 }
             }
         }
@@ -292,6 +295,17 @@ impl Watcher {
                 self.owed.remove(&wd);
                 out.push_rescan(directory);
             }
+        }
+    }
+
+    /// Reports `directory`, which has just gained watch `wd`, as `rescan` if the account
+    /// can read and search it now, and owes it one otherwise: `inotify_add_watch` asks
+    /// only for read permission, and a listing needs search permission too.
+    fn rescan_or_owe(&mut self, wd: i32, directory: Vec<u8>, out: &mut Coalescer) {
+        if self.is_accessible(&directory) {
+            out.push_rescan(directory);
+        } else {
+            self.owed.insert(wd, directory);
         }
     }
 
@@ -415,7 +429,10 @@ impl Watcher {
 
     /// A directory that appeared inside a recursive root has to be watched, and whatever
     /// was put into it between the `mkdir` and the `inotify_add_watch` has to be
-    /// reported: the kernel tells us nothing about a window we were not watching.
+    /// reported: the kernel tells us nothing about a window we were not watching. The
+    /// directory, or one under it, that the walk could not read is owed a `rescan` if it
+    /// has a watch, as the kqueue build reports its first complete reading of one. One
+    /// without a watch was refused it, and the retry that watches it reports or owes it.
     fn rewatch(&mut self, relative: &[u8], out: &mut Coalescer, tick: &mut dyn FnMut()) {
         if !self.roots.is_walked(relative) {
             return;
@@ -430,10 +447,19 @@ impl Watcher {
         };
         let mut scoped_options = walk::SweepOptions::new(&self.root, &scoped);
         scoped_options.limit = options.limit;
-        for event in walk::sweep_collecting(&scoped_options, tick, &mut Vec::new()) {
+        let mut unreadable = Vec::new();
+        for event in walk::sweep_collecting(&scoped_options, tick, &mut unreadable) {
             if let crate::proto::Event::Change { path, meta, .. } = event {
                 if path != relative {
                     out.push(Op::Create, path, meta);
+                }
+            }
+        }
+        let unreadable: BTreeSet<Vec<u8>> = unreadable.into_iter().collect();
+        if !unreadable.is_empty() {
+            for (wd, directory) in &self.watched {
+                if unreadable.contains(directory) {
+                    self.owed.insert(*wd, directory.clone());
                 }
             }
         }
@@ -970,6 +996,44 @@ mod tests {
         assert!(retried.is_empty(), "{retried:?}");
         assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
         assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once");
+    }
+
+    // J25: a directory that appears inside a recursive root where the account cannot
+    // list it (SQ-091).
+
+    /// `x` is moved into the pinned `docs` holding `a.txt` and `inner`, which holds
+    /// `b.txt`, and the account can read each of the two directories and search neither.
+    /// The walk of `docs/x` reports nothing under it, and `inner` gets no watch. Each is
+    /// reported as `rescan` once the account can list it, and not before: `docs/x` once
+    /// its mode is back, though `inner` gains its watch then, and `inner` once its own
+    /// mode is.
+    #[test]
+    fn a_directory_that_appears_where_it_cannot_be_listed_is_rescanned_once_it_can() {
+        if skipped_as_root() {
+            return;
+        }
+        let (temp, mut watcher) = pinned_tree("appears-unlisted");
+        let staged = temp.0.join("staged");
+        fs::create_dir_all(staged.join("x/inner")).unwrap();
+        fs::write(staged.join("x/a.txt"), b"a").unwrap();
+        fs::write(staged.join("x/inner/b.txt"), b"b").unwrap();
+        chmod(&staged.join("x/inner"), 0o600);
+        chmod(&staged.join("x"), 0o600);
+        drain(&mut watcher);
+
+        let x = temp.0.join("docs/x");
+        fs::rename(staged.join("x"), &x).unwrap();
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("create", "docs/x")]);
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty());
+
+        chmod(&x, 0o755);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("modify", "docs/x")]);
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/x")]);
+
+        chmod(&x.join("inner"), 0o755);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("modify", "docs/x/inner")]);
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/x/inner")]);
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once each");
     }
 
     // SQ-092: a watch refused for want of watches is tried again as watches come free.
