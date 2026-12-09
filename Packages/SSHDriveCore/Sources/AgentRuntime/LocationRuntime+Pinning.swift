@@ -288,12 +288,19 @@ extension LocationRuntime {
     /// `sshdrive debug policy <name> <path> eager-keep|lazy|inherit`: the raw marker, for
     /// driving the content policy from a runbook. `pin` and `unpin` are the user-facing
     /// pair (invariant 3); this writes whichever of the three states is named and then
-    /// does exactly what they do to the subtree.
+    /// does exactly what they do to the subtree. It finds the row as they do: a row the
+    /// index holds is used as it is, one that waits for its path after a server move
+    /// included, and only a missing one is listed for.
     @discardableResult
     public func setPinState(pathString: String, marker rawMarker: Int64) async throws -> [String: Any] {
         let path = try LocationRuntime.pinPath(pathString)
-        let createdAncestors = try await materializeAncestors(of: path)
-        guard let row = try index.item(path: path.bytes) else {
+        var existing = try index.item(path: path.bytes)
+        var createdAncestors: [String] = []
+        if existing == nil {
+            createdAncestors = try await materializeAncestors(of: path)
+            existing = try index.item(path: path.bytes)
+        }
+        guard let row = existing else {
             throw SSHDriveAgentError.noSuchItem.asNSError("No row for \(pathString).")
         }
         var markers = try pinMarkers()
@@ -316,6 +323,7 @@ extension LocationRuntime {
             "metadataVersion": (try index.item(path: path.bytes)?.metadataVersion) ?? "",
             "ancestorRowsCreated": createdAncestors.count,
             "rowsRewritten": outcome.rewritten,
+            "awaitingPath": row.hidden == RowBuilder.hiddenAwaitingPath,
         ]
     }
 

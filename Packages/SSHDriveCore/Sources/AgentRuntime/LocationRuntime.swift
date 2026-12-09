@@ -2402,11 +2402,13 @@ public actor LocationRuntime {
                         String(decoding: $0.pathBytes, as: UTF8.self)
                     })
             }
-            guard let childRow = try index.item(path: child.bytes),
-                childRow.hidden != RowBuilder.hiddenAwaitingPath
-            else {
+            guard let childRow = try index.item(path: child.bytes) else {
                 throw SSHDriveAgentError.noSuchItem.asNSError(
                     "\(child.description) is not on the server.")
+            }
+            guard childRow.hidden != RowBuilder.hiddenAwaitingPath else {
+                throw SSHDriveAgentError.noSuchItem.asNSError(
+                    "\(child.description) is not on the server; its pin marker is waiting for it.")
             }
             current = child
             containerRow = childRow

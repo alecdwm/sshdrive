@@ -362,8 +362,11 @@ sshdrive pins <name> [--export | --import FILE] [--json]
 - `pin` keeps a folder or file fully offline ([pinning](pinning.md)), the same effect as the
   Finder context-menu action. `/` or `.` pins the whole location.
 - `unpin` clears an explicit pin, or excludes the path if it inherits a pin from a folder above.
-- `pins` prints the tree of pins and exclusions with cached size and file counts. `--export`
-  prints the markers as JSON; `--import FILE` reads them back.
+- `pins` prints the tree of pins and exclusions with cached size and file counts. A marker kept
+  through a move to another server, for a path the new server has not been seen to have, reads
+  "(waiting for its path on the server)" and counts nothing, and `--json` carries it as
+  `awaitingPath` ([pinning](pinning.md#where-markers-live)). `--export` prints the markers as
+  JSON; `--import FILE` reads them back.
 
 ### `logs`
 
@@ -457,6 +460,9 @@ The one a user may be told to run: `debug breaker <name> --connect` clears a sto
 attempts once ([offline](offline.md)). `debug power` prints the IOKit counters beside the wake
 path's own: how often it ran, how many sleeps the clocks saw, how many did-wake messages found it
 already run, and the last run's trigger ([offline](offline.md#a-sleep-with-no-power-message)).
+`debug policy <name> <path> eager-keep|lazy|inherit` writes a raw marker and does to the subtree
+what `pin` and `unpin` do. Like them it changes a marker that waits for its path after a server
+move without asking the server, and its report says so (`awaitingPath`).
 
 ## How `status` is built
 
