@@ -554,6 +554,9 @@ public final class FakeRemoteHost: @unchecked Sendable {
         /// An SFTP `opendir` of a path ending in this text has arrived on any channel,
         /// before it is answered: a listing the connection fails half-way through a cycle.
         case sftpOpendir(pathSuffix: String)
+        /// An SFTP `readlink` of a path ending in this text has arrived on any channel,
+        /// before it is answered: a listing the connection fails while it reads its links.
+        case sftpReadlink(pathSuffix: String)
     }
 
     private var _severTriggers: [(trigger: Trigger, stderr: String?)] = []
@@ -849,16 +852,28 @@ public final class FakeRemoteHost: @unchecked Sendable {
         }
     }
 
-    /// The name of an SFTP extended request, or nil for any other packet.
-    static func extendedRequestName(_ packet: SFTPWire.Packet) -> String? {
-        guard packet.packetType == .extended else { return nil }
-        return firstString(packet)
-    }
-
-    /// The path of an SFTP `opendir`, or nil for any other packet.
-    static func openedDirectory(_ packet: SFTPWire.Packet) -> String? {
-        guard packet.packetType == .opendir else { return nil }
-        return firstString(packet)
+    /// Which triggers an SFTP request is the moment for: an extended request by its name,
+    /// an `opendir` or a `readlink` by the end of its path. Nil for every other packet.
+    static func moment(of packet: SFTPWire.Packet) -> ((Trigger) -> Bool)? {
+        switch packet.packetType {
+        case .extended?:
+            guard let name = firstString(packet) else { return nil }
+            return { $0 == .sftpExtended(name: name) }
+        case .opendir?:
+            guard let path = firstString(packet) else { return nil }
+            return { trigger in
+                guard case .sftpOpendir(let suffix) = trigger else { return false }
+                return path.hasSuffix(suffix)
+            }
+        case .readlink?:
+            guard let path = firstString(packet) else { return nil }
+            return { trigger in
+                guard case .sftpReadlink(let suffix) = trigger else { return false }
+                return path.hasSuffix(suffix)
+            }
+        default:
+            return nil
+        }
     }
 
     /// The string after the request id: an extended request's name, a path.
@@ -986,15 +1001,8 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
         stream.onInput = { [weak stream, weak self, weak host] data in
             guard !silent, let stream else { return }
             for packet in framer.frame(data) {
-                if let name = FakeRemoteHost.extendedRequestName(packet) {
-                    host?.fire { $0 == .sftpExtended(name: name) }
-                    guard self?.alive == true else { return }
-                }
-                if let path = FakeRemoteHost.openedDirectory(packet) {
-                    host?.fire { trigger in
-                        guard case .sftpOpendir(let suffix) = trigger else { return false }
-                        return path.hasSuffix(suffix)
-                    }
+                if let happened = FakeRemoteHost.moment(of: packet) {
+                    host?.fire(happened)
                     guard self?.alive == true else { return }
                 }
                 let reply = server.answer(packet)

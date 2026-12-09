@@ -80,8 +80,13 @@ requests, sixteen in flight on the one channel, one more issued for each answer 
 directory of links costs a round trip per sixteen links.
 
 - Order does not matter: each target is filed under its own path.
-- A `readlink` that fails leaves its link with no target, which the check hides.
-- One refusal never fails the listing it was found in.
+- A `readlink` the server refuses (the link went, or stopped being a link, after the `readdir`)
+  leaves its link with no target, which the check hides. One refusal never fails the listing it
+  was found in.
+- A `readlink` the connection fails fails the whole listing, as a `readdir` the connection fails
+  does, and every row in the directory stays as it was. The failure says nothing about the link,
+  and a row built without its target would take the link out of Finder until the directory was
+  listed again.
 
 ## Name collisions with hidden links
 

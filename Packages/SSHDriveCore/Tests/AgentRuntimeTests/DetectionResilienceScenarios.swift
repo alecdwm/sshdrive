@@ -2172,6 +2172,79 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: M5 - a `readlink` the connection fails
+
+        /// **M5** - a `readlink` the connection fails fails the listing it is part of, as a
+        /// `readdir` the connection fails does, and every row in the directory stays as it
+        /// was. `docs` holds a link to the file beside it, listed and shown. The server
+        /// changes in `docs`, and restarts as the sweep's listing reads the link: the
+        /// connection goes, and `sshd` refuses the reconnect that the `readlink`'s one retry
+        /// waits for (gotcha 59). The link keeps its row and its target, nothing in `docs`
+        /// is anchored, the stamp stays where it was (H26), and the sweep after the reconnect
+        /// lists `docs` with the change and the link. Taken for the link's own failure, the
+        /// `readlink` would leave the link without a target: its row hidden and anchored,
+        /// and the link gone from Finder until something listed `docs` again. A `readlink`
+        /// the server refuses for the link's own sake still hides the link and fails
+        /// nothing (M2).
+        @Test func m5AReadlinkTheConnectionFailsFailsTheListing() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                harness.host.sftp.putSymlink("docs/link", target: "a.txt")
+                try await harness.run(for: 10)
+                try await Self.storeAStampAndChangeTheServer(harness, "M5")
+                let shown = await harness.indexRow("docs/link")
+                #expect(shown?.hidden == 0, "M5: the link is listed and shown")
+                #expect(shown?.linkTarget == Data("a.txt".utf8))
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                let runtime = try await harness.currentRuntime()
+                let stamp = await runtime.sweepServerTime()
+                let anchor = try await runtime.dumpAnchors(limit: 1).first?.sequence ?? 0
+                var inDocs: Set<String> = []
+                for path in ["docs/a.txt", "docs/b.txt", "docs/link"] {
+                    if let row = await harness.indexRow(path) { inDocs.insert(row.identifier) }
+                }
+
+                harness.host.sshd = .refusing
+                harness.host.sever(when: .sftpReadlink(pathSuffix: "/docs/link"))
+                let cut = try await harness.perform("the sweep whose readlink is cut off") {
+                    await detector.runCycle()
+                }
+                harness.host.sshd = .running
+                #expect(cut.listingsLostToTheConnection == 1, "M5: the listing of docs failed")
+                let kept = await harness.indexRow("docs/link")
+                #expect(kept?.hidden == 0, "M5: the link is still shown")
+                #expect(kept?.linkTarget == Data("a.txt".utf8), "M5: with its target")
+                #expect(await harness.indexRow("docs/c.txt") == nil, "M5: docs was not listed")
+                #expect(await harness.indexRow("docs/b.txt") != nil, "M5: nor its deletion")
+                // The root's listing, which has no link to read, rewrites `docs`'s own row.
+                let anchored = try await runtime.dumpAnchors(limit: 20)
+                    .filter { $0.sequence > anchor }.map(\.identifier)
+                #expect(inDocs.isDisjoint(with: anchored), "M5: nothing in docs is anchored")
+                let held = await runtime.sweepServerTime()
+                #expect(held == stamp, "M5: the stamp stays where it was")
+
+                // The reconnect, and five more minutes before the next sweep.
+                try await harness.run(for: 300)
+                try await harness.perform("the sweep after the reconnect") {
+                    _ = await detector.runCycle()
+                }
+                await Self.expectTheChangeSwept(harness, "M5: the sweep after the reconnect")
+                let listed = await harness.indexRow("docs/link")
+                #expect(listed?.hidden == 0, "M5: the link is shown")
+                #expect(listed?.linkTarget == Data("a.txt".utf8), "M5: with its target")
+
+                await detector.setPaused(false)
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "M5")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: J20 - a directory the helper cannot read
 
         /// **J20** - a pinned `docs` at tier 2 on a server whose helper watches with
