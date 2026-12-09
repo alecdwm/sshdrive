@@ -762,6 +762,74 @@ extension AgentScenarios {
             #expect(anchored.isDisjoint(with: [same.identifier, dataless.identifier, link.identifier]))
         }
 
+        // MARK: - D19: a content change with no contents uploads nothing
+
+        /// **D19** (`MQ-092`) - a content change that reaches the agent with no contents
+        /// uploads nothing.
+        ///
+        /// Every content change comes with its contents, a file emptied to nothing as an
+        /// empty one (`MQ-092`), and the extension fails one whose contents it could not
+        /// open (D18). One that reaches the agent without them all the same is refused
+        /// `.serverUnreachable` before anything reaches the server, a rename made with it
+        /// included, so neither a file nor a link becomes an empty file, and the system
+        /// offers the change again. The same change with its contents goes through, and
+        /// an empty file empties the file.
+        @Test func d19AContentChangeWithNoContentsUploadsNothing() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let readme = try RelativePath(string: "README.txt")
+            let latest = try RelativePath(string: "latest")
+            try await fake.apply(
+                .createFile(path: readme, contents: Data("original".utf8), mode: 0o644))
+            try await fake.apply(.createSymlink(path: latest, target: "README.txt"))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let tree = try await fake.dump()
+            let rows = try await runtime.dumpIndex()
+            let anchors = try await runtime.dumpAnchors(limit: 1000)
+
+            let changes: [(String, ProviderItemFields, String?)] = [
+                ("README.txt", [.contents, .contentModificationDate], nil),
+                ("README.txt", [.contents, .filename], "renamed.txt"),
+                ("latest", [.contents], nil),
+            ]
+            for (name, fields, newName) in changes {
+                let (identifier, row) = try await runtime.identifier(forPath: name)
+                do {
+                    _ = try await runtime.modifyItem(
+                        identifier: identifier, changedFields: fields,
+                        baseVersion: row.contentVersion, newParentIdentifier: nil,
+                        newFilename: newName, newExtendedAttributes: nil, contents: nil)
+                    Issue.record("D19: \(name) changed 0x\(String(fields.rawValue, radix: 16)) with no contents")
+                } catch {
+                    #expect(
+                        (error as NSError).code == SSHDriveAgentError.serverUnreachable.rawValue,
+                        "D19: refused so the system offers it again")
+                }
+            }
+
+            let after = try await fake.dump()
+            #expect(after.map(\.path) == tree.map(\.path), "D19: nothing created, renamed or removed")
+            #expect(after.map(\.attributes) == tree.map(\.attributes), "D19: nothing written")
+            #expect(try await fake.read(readme, offset: 0, length: nil) == Data("original".utf8))
+            #expect(try await fake.readlink(latest) == "README.txt", "D19: the link is still a link")
+            #expect(try await runtime.dumpIndex() == rows, "D19: no row moved")
+            #expect(try await runtime.dumpAnchors(limit: 1000) == anchors, "D19: nothing to report")
+
+            // With its contents the change goes through, and an empty file empties it.
+            let (identifier, row) = try await runtime.identifier(forPath: "README.txt")
+            let emptied = try await runtime.modifyItem(
+                identifier: identifier, changedFields: [.contents, .contentModificationDate],
+                baseVersion: row.contentVersion, newParentIdentifier: nil, newFilename: nil,
+                newExtendedAttributes: nil,
+                contents: try Self.handle(harness, name: "d19-empty", bytes: Data()))
+            #expect(emptied.snapshot.size == 0)
+            #expect(try await fake.read(readme, offset: 0, length: nil) == Data())
+        }
+
         // MARK: - G10: the transfer scheduler
 
         /// **G10** (`MQ-031`, `MQ-032`) - four at once, foreground first, the window split.
