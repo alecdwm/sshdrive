@@ -1556,7 +1556,7 @@ public actor LocationRuntime {
                 let generation = row.generation
                 let outcome = try await scheduler.run(
                     transferID: transferID, kind: .foreground
-                ) { [writer] window in
+                ) { [writer, path] window in
                     try await writer.upload(
                         to: path, mode: mode, modificationDate: newModificationDate,
                         replacingExisting: true, base: base, currentGeneration: generation,
