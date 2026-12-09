@@ -94,7 +94,9 @@ Items are keyed `password:<user>@<hostname>:<port>` and `passphrase:<keypath>`, 
   whether or not that location's `secrets` names it ([the location model](locations.md)): a
   location added by key or through the key agent names no password, and its `ssh` still falls
   back to the password another location's `auth` stores later. So `remove` deletes an item only
-  when no remaining location names it and `ssh -G` shows none can use it ([cli](cli.md#remove)).
+  when no remaining location names it and `ssh -G` shows none can use it ([cli](cli.md#remove)),
+  and a `set` that moves a location to another account or key does the same with the items the
+  old settings used, the location under its new settings included ([cli](cli.md#set)).
 
 ## Prompts with no stored answer
 
@@ -198,7 +200,9 @@ connection runs at most twice.
   that is missing or refuses, probed before the spawn at the path `ssh -G` resolves for
   `identityagent`, is a transient failure, not an authentication one.
 
-The collect connection of `set host|user|port|identity` repeats the same two passes.
+The collect connection of `set host|user|port|identity` repeats the same two passes. Once the
+change has gone through, each item the location named that this connection did not use is
+deleted unless some location names it or can use it ([cli](cli.md#set)).
 
 Pass 1 sees every passphrase because every `ssh` the agent authenticates with runs
 `-o UseKeychain=no` ([SSH process management](ssh.md)). With `UseKeychain yes` in the user's config,

@@ -152,11 +152,26 @@ Every change restarts the location's connection, which also clears a stopped bre
 | `nickname` | text | Renames the domain in place: one `add(domain)` on the identifier the system already holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps every cached file and leaves a pending upload pending (gotcha 28). Never refused, drops nothing |
 | `cache-ttl` | as for `add` | The eviction TTL ([eviction](eviction.md)) |
 | `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped |
-| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved |
+| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below |
 | `watch-mode` | `auto`, `poll`, `sweep`, `helper` | Change-detection tier ([change detection](change-detection.md)) |
 | `helper` | `on`, `off` | Allow the remote helper (default `on`) |
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
+
+A `set` of the host, port, user or identity can leave the location's old account or key behind,
+and with it keychain items the location named. Each item it named before the change that the new
+collect connection did not use is decided as [`remove`](#remove) decides a removed location's,
+with the location, under its new settings, asked first among the locations that may still use it:
+
+- An item no location names or can use is deleted.
+- An item another location names stays, and the location stops naming it.
+- An item a location can use stays and is recorded on that location, this one included: a
+  `set host` that keeps the same `ProxyJump` keeps the bastion's password.
+
+This happens only once the change has gone through: the new settings are saved and, for a mounted
+location, its domain is back. Until then the location names what both connections used, so a
+`set` that fails deletes nothing and, once its settings are saved, leaves every item named. `-v`
+prints the items deleted, and each item kept with the reason.
 
 ### `auth`
 

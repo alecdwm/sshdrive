@@ -359,6 +359,15 @@ struct SetCommand: ParsableCommand {
             // consequences a user has to know about even when they asked for the change.
             for warning in report["warnings"] as? [String] ?? [] { global.warn(warning) }
         }
+        // The keychain items the old host, user, port or identity used, as `remove`
+        // reports a removed location's.
+        let secrets = report["secretsRemoved"] as? [String] ?? []
+        if !secrets.isEmpty {
+            global.detail("Keychain items removed: \(secrets.joined(separator: ", "))")
+        }
+        for entry in report["secretsKept"] as? [[String: String]] ?? [] {
+            global.detail("Keychain item kept: \(entry["item"] ?? "") (\(entry["reason"] ?? ""))")
+        }
     }
 }
 

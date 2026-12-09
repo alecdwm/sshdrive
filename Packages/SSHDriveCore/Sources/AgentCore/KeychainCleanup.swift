@@ -3,7 +3,8 @@ import Config
 import Secrets
 import SSHProcess
 
-/// Which keychain items `sshdrive remove` deletes (docs/design/cli.md).
+/// Which keychain items `sshdrive remove` deletes, and which of the items a location used
+/// before a `set` of its host, user, port or identity (docs/design/cli.md).
 ///
 /// Items are keyed on what `ssh -G` resolves, never on a location (docs/design/secrets.md),
 /// so one item answers every location that resolves to the same account or offers the same
@@ -14,7 +15,9 @@ import SSHProcess
 /// `auth` stored the item. So an item a removed location named is deleted only when no
 /// remaining location names it **and** none can be answered from it, read off `ssh -G` of
 /// the location and of each hop it reaches its server through. When that cannot be read
-/// for a remaining location, every item still in question is kept.
+/// for a remaining location, every item still in question is kept. An item a location
+/// named before a `set` is decided the same way, with that location, under its new
+/// settings, among the remaining ones.
 public enum KeychainCleanup {
 
     /// What one remaining location can be answered from.
@@ -25,11 +28,11 @@ public enum KeychainCleanup {
         case unknown(String)
     }
 
-    /// What `remove` does with the items the removed locations named.
+    /// What becomes of the items in question.
     public struct Plan: Equatable, Sendable {
-        /// Named by a removed location and usable by no remaining one, in order.
+        /// Usable by no remaining location, in order.
         public var deletions: [String] = []
-        /// The items that stay, each with the sentence `remove -v` prints for it.
+        /// The items that stay, each with the sentence `-v` prints for it.
         public var kept: [Kept] = []
         /// By location id, the kept items a remaining location can be answered from and
         /// does not name. They go into its `secrets`, so each item is deleted with the
