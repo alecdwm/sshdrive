@@ -128,23 +128,24 @@ impl Watcher {
 
     /// Waits up to `timeout` for events and drains everything queued, coalesced. `tick` is
     /// called throughout the walk of a directory that appeared inside a recursive root.
+    ///
+    /// A complaint goes out on the first poll after it was recorded, whether or not any
+    /// event came: one recorded by `set_roots` may have none to travel with.
     pub fn poll(&mut self, timeout: Duration, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         let mut fds = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
         let ready = unsafe { libc::poll(&mut fds, 1, millis) };
-        if ready <= 0 {
-            self.flush_pending_moves(out);
-            return;
-        }
-        let mut buffer = vec![0u8; 64 * 1024];
-        loop {
-            let read = unsafe {
-                libc::read(self.fd, buffer.as_mut_ptr() as *mut libc::c_void, buffer.len())
-            };
-            if read <= 0 {
-                break;
+        if ready > 0 {
+            let mut buffer = vec![0u8; 64 * 1024];
+            loop {
+                let read = unsafe {
+                    libc::read(self.fd, buffer.as_mut_ptr() as *mut libc::c_void, buffer.len())
+                };
+                if read <= 0 {
+                    break;
+                }
+                self.decode(&buffer[..read as usize], out, tick);
             }
-            self.decode(&buffer[..read as usize], out, tick);
         }
         self.flush_pending_moves(out);
         if let Some(complaint) = self.complaint.take() {
@@ -584,6 +585,34 @@ mod tests {
         let seen = ops(&drain(&mut watcher));
         assert_eq!(seen, vec![("delete".to_string(), "docs/sub/d.txt".to_string())]);
         chmod(0o755);
+    }
+
+    /// A watch `set_roots` could not establish is reported on the next poll, with no event
+    /// anywhere in the watched set to carry it: the agent's answer is a sweep, and the
+    /// directory may never change again.
+    #[test]
+    fn a_watch_the_root_set_could_not_establish_is_reported_without_an_event() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = Temp::new("refused-complaint");
+        let locked = temp.0.join("docs/locked");
+        fs::create_dir_all(&locked).unwrap();
+        fs::set_permissions(&locked, fs::Permissions::from_mode(0o000)).unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.set_roots(RootSet { recursive: vec![b"docs".to_vec()], ..Default::default() }, &mut || {});
+        let mut out = Coalescer::new();
+        watcher.poll(Duration::from_millis(50), &mut out, &mut || {});
+        let reasons: Vec<String> = out
+            .drain()
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Overflow { reason } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons, vec!["could not watch docs/locked: Permission denied (os error 13)".to_string()]);
     }
 
     #[test]
