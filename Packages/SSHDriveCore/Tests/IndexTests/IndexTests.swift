@@ -412,7 +412,7 @@ final class NestedTransactionTests: XCTestCase {
         struct Boom: Error {}
         XCTAssertThrowsError(try index.batch { throw Boom() })
         // A leaked BEGIN would make this one fail too.
-        try index.batch { try index.appendAnchor(identifier: "c", kind: .modified) }
+        try index.batch { _ = try index.appendAnchor(identifier: "c", kind: .modified) }
         XCTAssertEqual(try index.anchors(limit: 10).count, 1)
     }
 }

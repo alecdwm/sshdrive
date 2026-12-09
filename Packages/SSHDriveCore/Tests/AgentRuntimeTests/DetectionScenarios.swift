@@ -540,7 +540,7 @@ extension AgentScenarios {
             #expect(vaultHeld.allSatisfy { ($0["checks"] as? Int64) == 0 })
 
             let destination = harness.container.appendingPathComponent("h11-fetch.tmp")
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             defer { try? handle.close() }
             do {
