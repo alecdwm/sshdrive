@@ -627,6 +627,63 @@ extension AgentScenarios {
             #expect(harness.replica.domainList.isEmpty)
         }
 
+        /// **D22** (`MQ-096`) - a change not uploaded yet stops `remove` in either mode, and
+        /// the refusal says what that mode does with it.
+        ///
+        /// A plain `remove` throws the change away with the domain. Under `--keep-files` the
+        /// system keeps the changed file in the folder it moves the downloaded files to, and
+        /// the server never gets it, so the refusal says that and not that the change would
+        /// be dropped. `--force` then removes the domain in the preserve mode and reports the
+        /// folder (docs/design/cli.md#remove).
+        @Test func d22RemoveSaysWhatEachModeDoesWithAChangeNotUploaded() async throws {
+            let harness = try AgentHarness()
+            let docs = try await harness.addLocation(nickname: "docs")
+            try await harness.manager.addDomain(for: docs)
+            harness.replica.setPendingItems(
+                [PendingItem(identifier: "edit-item", isUploading: true, isDownloading: false)],
+                locationID: docs.id)
+            harness.replica.resetCalls()
+            let removedDomain = {
+                harness.replica.calls.contains {
+                    if case .removeDomain = $0 { return true } else { return false }
+                }
+            }
+            func refusal(_ arguments: [String: String]) async -> String {
+                do {
+                    _ = try await harness.control("remove", arguments)
+                    return "removed"
+                } catch {
+                    return error.localizedDescription
+                }
+            }
+
+            #expect(
+                await refusal(["name": "docs"])
+                    == "docs has changes that are not uploaded yet, which removing it would "
+                    + "drop. Wait, or pass --force.")
+            #expect(
+                await refusal(["name": "docs", "keepFiles": "true"])
+                    == "docs has changes that are not uploaded yet, which --keep-files keeps "
+                    + "on this Mac but never uploads. Wait, or pass --force.",
+                "D22: the system keeps the change under --keep-files, so it is not dropped")
+            #expect(!removedDomain(), "D22: a refusal removes no domain")
+            #expect(
+                try await harness.manager.configuration().locations.map(\.id) == [docs.id],
+                "D22: a refusal keeps the location")
+
+            let forced = try await harness.control(
+                "remove", ["name": "docs", "keepFiles": "true", "force": "true"])
+            #expect(forced["removed"] as? [String] == ["docs"])
+            #expect(
+                harness.replica.calls.contains(
+                    .removeDomain(identifier: docs.id, mode: .preserveDownloadedUserData)))
+            let expected = harness.replica.preservedPath(
+                for: ReplicaDomain(identifier: docs.id, displayName: docs.displayName))
+            #expect(
+                forced["preserved"] as? [[String: String]] == [["name": "docs", "path": expected]],
+                "D22: --force under --keep-files reports the folder the change went to")
+        }
+
         /// **P9** - `add` waits for the first deployment.
         ///
         /// Quirks: `SQ-077` (the helper's stream does not survive its connection, and the

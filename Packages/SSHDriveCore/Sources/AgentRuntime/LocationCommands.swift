@@ -534,11 +534,16 @@ public enum LocationCommands {
         let resolver = KeychainCleanup.CommandResolver()
         for location in targets {
             do {
-                // Refuses while uploads are pending unless --force.
+                // Refuses while uploads are pending unless --force. Under --keep-files the
+                // system keeps the changed files with the downloaded ones (`MQ-096`), so
+                // the refusal says the server never gets them, not that they are lost.
                 if arguments["force"] != "true", await unsentChanges(of: location) > 0 {
                     throw SSHDriveAgentError.notImplemented.asNSError(
                         "\(location.displayName) has changes that are not uploaded yet, which "
-                            + "removing it would drop. Wait, or pass --force.")
+                            + (keepFiles
+                                ? "--keep-files keeps on this Mac but never uploads."
+                                : "removing it would drop.")
+                            + " Wait, or pass --force.")
                 }
                 // Saved before anything below, none of which can be put back: a save that
                 // fails leaves the location, its domain, its helper and its keychain items
@@ -894,7 +899,9 @@ public enum LocationCommands {
     /// The changes a location has not uploaded yet: the uploads the agent has in flight,
     /// or the items in the domain's pending set that wait for an upload, which the system
     /// offers again on its own schedule (docs/design/offline.md), whichever is more.
-    /// Removing the domain throws both away.
+    /// Removing the domain cancels both. A plain removal loses the changes; under
+    /// `--keep-files` the system keeps the changed files on the Mac, where nothing uploads
+    /// them (`MQ-096`).
     private static func unsentChanges(of location: Location) async -> Int {
         let manager = AgentCommandContext.manager
         var inFlight = 0

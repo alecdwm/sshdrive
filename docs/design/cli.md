@@ -163,12 +163,18 @@ sshdrive remove --all
   and the helper check.
 - Refuses while uploads are pending unless `--force`: an upload the agent has in flight, or a
   change in the domain's pending set, which the system offers again on its own schedule
-  ([offline](offline.md)). Removing the domain throws both away.
+  ([offline](offline.md)). Removing the domain cancels both. A plain `remove` loses the changes
+  with them; under `--keep-files` the changed files stay on the Mac with the downloaded ones and
+  the server never gets them. The refusal says which.
 - Saves `config.json` before it removes anything. A save that fails leaves the location, its
   domain, its helper and its keychain items as they were. A domain or an index directory that
   outlives a saved `remove` belongs to no location, and the agent's next start removes it.
-- `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
-  kept in a folder the system chooses.
+- `--keep-files` uses the system's preserve-downloaded-data removal mode. The system moves every
+  downloaded file, with its extended attributes, and every change not uploaded yet, new files and
+  folders included, into a plain folder beside the mounts in `~/Library/CloudStorage`. The folder
+  is named after the mount directory and the date and time of the removal, such as
+  `SSHDrive-photos (9-12-2026 1:49 pm)`, and its path is printed with or without `-v`. A file
+  that was never downloaded is not in it, and neither is a folder that was never listed (MQ-096).
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
 - `-v` prints the locations removed, the keychain items deleted, each item kept with the reason, the
   helper files removed, and each location whose helper stays with the reason: another location that

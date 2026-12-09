@@ -604,6 +604,7 @@ fault they apply.
 | D19 | A content change with no contents uploads nothing |
 | D20 | A create at a name the server holds is the server's item |
 | D21 | A create the server's item cannot answer goes beside it |
+| D22 | `remove` says what each mode does with a change not uploaded |
 
 ### E - the index
 
