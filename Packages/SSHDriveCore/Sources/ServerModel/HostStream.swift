@@ -4,11 +4,12 @@ import SSHProcess
 /// One mux client's stdio as `FakeRemoteHost` serves it: the agent's end is a
 /// `ByteStream`, the server's end is a pair of callbacks and an `emit`.
 ///
-/// Three things set it apart from `FakeSFTPStream`:
+/// A read gives up on the clock its deadline was built from (`ReadDeadline`), which in a
+/// scenario is the agent's driven clock, so it fires in model time, never in real time,
+/// and a modelled sleep counts towards it as the Mac's sleep does.
 ///
-/// - **Every read deadline is measured on the host's clock**, which in a scenario is the
-///   agent's driven clock. A deadline the agent built from `clock.now()` therefore fires
-///   in model time, never in real time.
+/// Two things set it apart from `FakeSFTPStream`:
+///
 /// - **It can stall.** While the link under it is half-open nothing moves in either
 ///   direction: what the agent writes is held, what the server emits is held, and reads
 ///   park until their own deadlines. `flush()` delivers both halves in order when the link
@@ -20,7 +21,6 @@ public final class HostStream: ByteStream, @unchecked Sendable {
 
     private enum Held { case data(Data), eof, close }
 
-    private let clock: any TimeSource
     private let lock = NSLock()
     private var outbound = Data()
     private var outboundEOF = false
@@ -46,11 +46,11 @@ public final class HostStream: ByteStream, @unchecked Sendable {
     /// one.
     var onActivity: (@Sendable () -> Void)?
 
-    init(clock: any TimeSource) { self.clock = clock }
+    init() {}
 
     /// A stream whose far end is already gone: EOF on the first read.
-    static func closed(clock: any TimeSource) -> HostStream {
-        let stream = HostStream(clock: clock)
+    static func closed() -> HostStream {
+        let stream = HostStream()
         stream.outboundEOF = true
         stream.severed = true
         return stream
@@ -58,7 +58,7 @@ public final class HostStream: ByteStream, @unchecked Sendable {
 
     // MARK: The agent's end
 
-    public func read(upTo count: Int, deadline: Date) async throws -> Data {
+    public func read(upTo count: Int, deadline: ReadDeadline) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if !outbound.isEmpty {
@@ -74,25 +74,16 @@ public final class HostStream: ByteStream, @unchecked Sendable {
                 continuation.resume(returning: Data())
                 return
             }
-            let wait = deadline.timeIntervalSince1970 - clock.now()
-            if wait <= 0 {
+            if deadline.remaining() <= 0 {
                 lock.unlock()
                 continuation.resume(throwing: ByteStreamError.readTimedOut)
                 return
             }
             nextTicket += 1
             let ticket = nextTicket
-            // `.distantFuture` is the SFTP client's reader, which has no deadline of its
-            // own; anything else is a real bound and gets a timer on the host's clock.
-            var timer: Task<Void, Never>?
-            if wait < 1e9 {
-                let clock = self.clock
-                timer = Task { [weak self] in
-                    await clock.sleep(seconds: wait)
-                    guard !Task.isCancelled else { return }
-                    self?.timeOut(ticket: ticket)
-                }
-            }
+            // `never` is the SFTP client's reader, which has no deadline of its own and
+            // gets no timer; anything else is a real bound, on the deadline's clock.
+            let timer = deadline.timer { [weak self] in self?.timeOut(ticket: ticket) }
             waiter = (continuation, count, ticket, timer)
             lock.unlock()
         }

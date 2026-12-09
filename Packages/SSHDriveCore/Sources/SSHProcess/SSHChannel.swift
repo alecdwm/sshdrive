@@ -91,15 +91,14 @@ public struct ExecChannelOpening: Sendable {
     }
 
     /// Reads up to and including the opening marker, and returns whatever followed it in
-    /// the same read to the front of `stream`. `deadline` is turned into the time left
-    /// as the read starts, and from there the wait is `drain`'s.
+    /// the same read to the front of `stream`. The wait is `drain`'s.
     public static func read(
-        from stream: PipeByteStream, sentinel: Sentinel, deadline: Date
+        from stream: PipeByteStream, sentinel: Sentinel, deadline: ReadDeadline
     ) async -> ExecChannelOpening {
         var parser = SentinelParser(sentinel: sentinel)
         var ending = Ending.endOfStream
         do {
-            try await stream.drain(timeout: deadline.timeIntervalSinceNow) { chunk in
+            try await stream.drain(until: deadline) { chunk in
                 parser.append(chunk)
                 return parser.sawOpeningSentinel
             }

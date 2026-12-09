@@ -107,7 +107,7 @@ final class ScriptedByteStream: ByteStream, @unchecked Sendable {
     /// The deadline is the client's own business (docs/design/sftp.md), and this double
     /// never answers late by accident: a test that wants a request to miss its deadline
     /// simply does not answer it at all.
-    func read(upTo maxLength: Int, deadline: Date) async throws -> Data {
+    func read(upTo maxLength: Int, deadline: ReadDeadline) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             self.takeOrPark(maxLength: maxLength, continuation: continuation)
         }

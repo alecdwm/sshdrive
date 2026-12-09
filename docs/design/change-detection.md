@@ -70,6 +70,11 @@ into, a connection that went) costs the cycle it ran in: the cycle polls instead
 the partial output is applied, and the cycle's duration paces the next one. A sweep standing in
 for a helper that is being restarted never costs the helper tier, whatever it met.
 
+The deadline, 300 s or 900 s for a full sweep, is on the clock that counts sleep, and so is the
+deadline of every read under it (`ReadDeadline`): a sweep the Mac slept through past its deadline
+ends at the wake and the next cycle runs, instead of waiting out the rest of the deadline awake
+(`R37`).
+
 Sweeps that keep timing out back off, still without a verdict. A `find` stuck on a hung mount
 below a root times out on every cycle and holds an exec channel and a process on the server for
 the whole of its deadline each time, so after consecutive timeouts the sweep is skipped for a

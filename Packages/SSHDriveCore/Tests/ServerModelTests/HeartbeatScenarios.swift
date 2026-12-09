@@ -280,7 +280,7 @@ final class HeartbeatScenarios: XCTestCase {
             readFD: process.stdoutFD, writeFD: process.stdinFD, label: "j15-\(shell.rawValue)")
         try await stream.write(Data(text.utf8))
         let opening = await ExecChannelOpening.read(
-            from: stream, sentinel: sentinel, deadline: Date().addingTimeInterval(10))
+            from: stream, sentinel: sentinel, deadline: SystemTimeSource().deadline(after: 10))
         guard opening.opened else {
             stream.close()
             Spawn.terminate(process, grace: 1)
@@ -305,7 +305,7 @@ final class HeartbeatScenarios: XCTestCase {
     private func secondsToEOF(
         on stream: PipeByteStream, from start: Date, limit: TimeInterval
     ) async -> TimeInterval? {
-        let deadline = start.addingTimeInterval(limit)
+        let deadline = SystemTimeSource().deadline(after: limit - Date().timeIntervalSince(start))
         while true {
             guard let chunk = try? await stream.read(upTo: 4096, deadline: deadline) else {
                 return nil
@@ -408,7 +408,7 @@ final class HeartbeatScenarios: XCTestCase {
 
             try await stream.write(Data((ping + "\n").utf8))
             var seen = Data()
-            let deadline = Date().addingTimeInterval(10)
+            let deadline = SystemTimeSource().deadline(after: 10)
             while !String(decoding: seen, as: UTF8.self).contains(ping) {
                 guard let chunk = try? await stream.read(upTo: 4096, deadline: deadline),
                     !chunk.isEmpty

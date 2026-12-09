@@ -87,7 +87,7 @@ final class ShellScenarios: XCTestCase {
         let started = Date()
         do {
             _ = try await channel.stream.read(
-                upTo: 4096, deadline: Date().addingTimeInterval(1.5))
+                upTo: 4096, deadline: SystemTimeSource().deadline(after: 1.5))
             XCTFail("SQ-016: EOF must not arrive - the background child holds stdout")
         } catch ByteStreamError.readTimedOut {
             XCTAssertGreaterThan(Date().timeIntervalSince(started), 1.0,
@@ -371,10 +371,10 @@ final class ShellScenarios: XCTestCase {
         defer { stream.close() }
         var parser = SentinelParser(sentinel: sentinel, expectsAClosingSentinel: true)
         var collected = Data()
-        let legacyDeadline = Date().addingTimeInterval(4)
+        let legacyDeadline = SystemTimeSource().deadline(after: 4)
         var sawEOF = false
         do {
-            while Date() < legacyDeadline {
+            while legacyDeadline.remaining() > 0 {
                 let chunk = try await stream.read(upTo: 64 * 1024, deadline: legacyDeadline)
                 if chunk.isEmpty { sawEOF = true; break }
                 collected.append(chunk)

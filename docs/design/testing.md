@@ -166,10 +166,11 @@ Details that matter when writing a scenario:
   `sleep(seconds:)` on uptime and `sleep(continuousSeconds:)` on `continuousTime()`, so a scenario
   drives the readings together. `VirtualAgentClock` moves all three while the Mac is awake, the
   wall clock and `continuousTime()` for a sleep, and the wall clock alone for a step of it; a
-  reboot starts both monotonic clocks again under a new boot identifier. A
-  sleep on `continuousTime()` that a sleep has passed goes off at the next move of the clock, the
-  wake; it is never in `requestedSleeps` and `autoAdvance` never moves the clock for it, because
-  the agent's look at its clocks re-arms one for as long as it runs.
+  reboot starts both monotonic clocks again under a new boot identifier. A sleep on
+  `continuousTime()` that a sleep has passed goes off at the next move of the clock, the wake; it
+  is never in `requestedSleeps` and `autoAdvance` never moves the clock for it, because the
+  agent's look at its clocks re-arms one for as long as it runs and every read with a deadline
+  arms one (`ReadDeadline`).
 - `AgentEndpoint.terminate(status:)` does not return `Never`: the real one calls `exit`, the
   harness records the status, and `P4` asserts that SIGTERM exits 0.
 - The seams are one value, `AgentEnvironment`, and `DomainManager` is constructed with it rather
@@ -594,6 +595,7 @@ fault they apply.
 | F14 | A late failure from a replaced connection leaves its successor alone |
 | F15 | An overlapping path change leaves no location without a path |
 | F16 | The attended window ignores the wall clock |
+| F17 | A read's deadline counts the time asleep |
 
 ### G - eviction and pinning
 

@@ -90,8 +90,8 @@ public final class FakeExecChannel: @unchecked Sendable {
         until terminatorCount: Int = 1, timeout: TimeInterval = 20
     ) async throws -> Data {
         var out = Data()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = SystemTimeSource().deadline(after: timeout)
+        while deadline.remaining() > 0 {
             let chunk: Data
             do {
                 chunk = try await stream.read(upTo: 64 * 1024, deadline: deadline)
@@ -251,7 +251,7 @@ public final class FakeSSHD: @unchecked Sendable {
         }
         let opening = await ExecChannelOpening.read(
             from: stream, sentinel: script.sentinel,
-            deadline: Date().addingTimeInterval(readinessDeadline))
+            deadline: SystemTimeSource().deadline(after: readinessDeadline))
         guard opening.opened else {
             stream.close()
             Spawn.terminate(spawned, grace: 1)
@@ -286,8 +286,8 @@ public final class FakeSSHD: @unchecked Sendable {
         try await stream.write(Data(script.utf8))
         stream.closeWrite()
         var out = Data()
-        let deadline = Date().addingTimeInterval(timeout)
-        while Date() < deadline {
+        let deadline = SystemTimeSource().deadline(after: timeout)
+        while deadline.remaining() > 0 {
             let chunk = try await stream.read(upTo: 64 * 1024, deadline: deadline)
             if chunk.isEmpty { break }
             out.append(chunk)

@@ -13,14 +13,59 @@ import Foundation
 /// stdout, so EOF simply never arrives, and a read that waits for it hangs for ever
 /// (testbed/README.md, docs/design/security.md).
 public protocol ByteStream: AnyObject, Sendable {
-    /// Up to `count` bytes, or fewer. Empty means EOF. Throws `.readTimedOut` at `deadline`.
-    func read(upTo count: Int, deadline: Date) async throws -> Data
+    /// Up to `count` bytes, or fewer. Empty means EOF. Throws `.readTimedOut` once
+    /// `deadline` has passed, which is at the wake when the machine slept through it.
+    func read(upTo count: Int, deadline: ReadDeadline) async throws -> Data
     /// Writes all of `data`.
     func write(_ data: Data) async throws
     /// Closes our end of the child's stdin; the child sees EOF.
     func closeWrite()
     /// Tears both halves down.
     func close()
+}
+
+/// When a `ByteStream` read gives up: an instant on a `TimeSource`'s `continuousTime()`,
+/// carried with the clock it is on, so a stream compares it against the clock the caller
+/// built it from and never against one with another origin.
+///
+/// That clock counts the time the machine slept, so a read waiting when the machine
+/// sleeps gives up at the wake if its deadline passed meanwhile. A timer on uptime would
+/// owe the rest of its interval after the wake, and a deadline loop measured on the clock
+/// that counts sleep - a sweep's timeout, a probe's - would wait that long past its own
+/// bound for a read to come back (docs/design/change-detection.md). A loop bounded on
+/// uptime reads again with what it has left.
+public struct ReadDeadline: Sendable {
+    /// `clock.continuousTime()` at which the read gives up. Infinite for `never`.
+    public let continuousTime: Double
+    public let clock: any TimeSource
+
+    public init(continuousTime: Double, clock: any TimeSource) {
+        self.continuousTime = continuousTime
+        self.clock = clock
+    }
+
+    /// No deadline, and no timer: only the SFTP client's reader passes it
+    /// (`read(upTo:)`).
+    public static let never = ReadDeadline(continuousTime: .infinity, clock: SystemTimeSource())
+
+    public var isNever: Bool { !continuousTime.isFinite }
+
+    /// Seconds left on `clock`, never negative.
+    public func remaining() -> Double {
+        Swift.max(0, continuousTime - clock.continuousTime())
+    }
+
+    /// A task that runs `expire` once the deadline has passed, unless it is cancelled
+    /// first; nil for `never`. A stream cancels it when the read it guards ends some
+    /// other way.
+    public func timer(_ expire: @escaping @Sendable () -> Void) -> Task<Void, Never>? {
+        guard !isNever else { return nil }
+        return Task {
+            await clock.sleep(continuousSeconds: remaining())
+            guard !Task.isCancelled else { return }
+            expire()
+        }
+    }
 }
 
 public enum ByteStreamError: Error, LocalizedError, Equatable {
@@ -59,7 +104,11 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
     private var bufferStart = 0
     private var atEOF = false
     private var failure: Int32?
-    private var waiter: (continuation: CheckedContinuation<Data, Error>, max: Int, id: UInt64)?
+    /// The parked read, the size it asked for, its id, and the timer its deadline armed.
+    private var waiter: (
+        continuation: CheckedContinuation<Data, Error>, max: Int, id: UInt64,
+        timer: Task<Void, Never>?
+    )?
     private var nextWaiterID: UInt64 = 0
     private var closedFlag = false
     private let writeQueue: DispatchQueue
@@ -110,6 +159,7 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
             waiter = nil
             lock.broadcast()
             lock.unlock()
+            pending.timer?.cancel()
             pending.continuation.resume(returning: data)
             return
         }
@@ -118,6 +168,7 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
             let err = failure
             lock.broadcast()
             lock.unlock()
+            pending.timer?.cancel()
             if let err, err != 0 {
                 pending.continuation.resume(throwing: ByteStreamError.posix(err))
             } else {
@@ -161,7 +212,7 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
         lock.unlock()
     }
 
-    public func read(upTo count: Int, deadline: Date) async throws -> Data {
+    public func read(upTo count: Int, deadline: ReadDeadline) async throws -> Data {
         try await withCheckedThrowingContinuation { continuation in
             lock.lock()
             if closedFlag {
@@ -183,28 +234,26 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
             }
             nextWaiterID += 1
             let id = nextWaiterID
-            waiter = (continuation, count, id)
+            // A timer rather than task cancellation: the reader thread is blocked in
+            // read(2) and cannot be interrupted, so the deadline has to be the caller's, and
+            // it must fire even if nothing is ever written again. It runs on the deadline's
+            // own clock, which counts sleep. A timer that fires before the waiter is
+            // stored waits on the lock, and the id keeps it to its own read.
+            let timer = deadline.timer { [weak self] in self?.timeOut(waiterID: id) }
+            waiter = (continuation, count, id, timer)
             // A waiter outranks the bound: the consumer is asking for bytes, so the
             // reader thread must not be parked on a full buffer.
             lock.broadcast()
             lock.unlock()
-            // A timer rather than task cancellation: the reader thread is blocked in
-            // read(2) and cannot be interrupted, so the deadline has to be the caller's, and
-            // it must fire even if nothing is ever written again. The time left is read off
-            // `deadline` once, here, and the timer runs on `DispatchTime`, which no step of
-            // the wall clock moves.
-            let delay = deadline.timeIntervalSinceNow
-            // `.distantFuture` means "no deadline"; adding it to a DispatchTime overflows.
-            guard delay < 86_400 else { return }
-            DispatchQueue.global().asyncAfter(deadline: .now() + Swift.max(0, delay)) { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                guard let pending = self.waiter, pending.id == id else { self.lock.unlock(); return }
-                self.waiter = nil
-                self.lock.unlock()
-                pending.continuation.resume(throwing: ByteStreamError.readTimedOut)
-            }
         }
+    }
+
+    private func timeOut(waiterID id: UInt64) {
+        lock.lock()
+        guard let pending = waiter, pending.id == id else { lock.unlock(); return }
+        waiter = nil
+        lock.unlock()
+        pending.continuation.resume(throwing: ByteStreamError.readTimedOut)
     }
 
     public func write(_ data: Data) async throws {
@@ -254,6 +303,7 @@ public final class PipeByteStream: ByteStream, @unchecked Sendable {
         lock.broadcast()
         lock.unlock()
         sshClose(readFD)
+        pending?.timer?.cancel()
         pending?.continuation.resume(throwing: ByteStreamError.closed)
     }
 }
@@ -265,25 +315,30 @@ public extension ByteStream {
     /// is what decides which request missed. Every other caller passes a real deadline,
     /// because EOF is not a reliable end (`bashbg`, testbed/README.md).
     func read(upTo count: Int) async throws -> Data {
-        try await read(upTo: count, deadline: .distantFuture)
+        try await read(upTo: count, deadline: .never)
     }
 
-    /// Reads until the closure says stop or `timeout` seconds have passed, handing every
-    /// chunk over. The only read loop in the module, so the deadline rule has one place to
-    /// live: the time is measured on the clock that counts sleep and each read is handed
-    /// what is left of it, so a step of the wall clock neither ends the wait early nor
-    /// stretches it.
+    /// Reads until the closure says stop or `deadline` passes, handing every chunk over.
+    /// The only read loop in the module, so the deadline rule has one place to live: one
+    /// deadline on the clock that counts sleep for every read, so a step of the wall clock
+    /// neither ends the wait early nor stretches it, and a sleep through it ends the wait
+    /// at the wake.
     func drain(
-        timeout: TimeInterval,
+        until deadline: ReadDeadline,
         onChunk: (Data) throws -> Bool
     ) async throws {
-        let deadline = ContinuousClock.now + .seconds(timeout)
         while true {
-            let remaining = ContinuousClock.now.duration(to: deadline) / .seconds(1)
-            let chunk = try await read(
-                upTo: 64 * 1024, deadline: Date().addingTimeInterval(remaining))
+            let chunk = try await read(upTo: 64 * 1024, deadline: deadline)
             if chunk.isEmpty { return }   // EOF
             if try onChunk(chunk) { return }
         }
+    }
+
+    /// `drain(until:)`, `timeout` seconds from now on `clock`.
+    func drain(
+        timeout: TimeInterval, clock: any TimeSource = SystemTimeSource(),
+        onChunk: (Data) throws -> Bool
+    ) async throws {
+        try await drain(until: clock.deadline(after: timeout), onChunk: onChunk)
     }
 }

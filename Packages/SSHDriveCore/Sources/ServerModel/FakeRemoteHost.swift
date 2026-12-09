@@ -12,9 +12,10 @@ import SSHProcess
 /// deployment uploads over SFTP is the file `sha256sum` hashes, and a file a scenario
 /// changes is seen by a listing, by a sweep and by the helper stream alike.
 ///
-/// Everything time-shaped runs on `clock`: read deadlines, the helper's `ready` delay and
-/// heartbeat, the wrapper's 60 s watchdog, `ServerAliveInterval`, and the server's own
-/// wall clock (`serverNow`), which can be set apart from the Mac's.
+/// Everything time-shaped runs on `clock`: the helper's `ready` delay and heartbeat, the
+/// wrapper's 60 s watchdog, `ServerAliveInterval`, and the server's own wall clock
+/// (`serverNow`), which can be set apart from the Mac's. A read's deadline runs on the
+/// clock the agent built it from, which in a scenario is the same driven clock.
 ///
 /// What a connect attempt meets is decided by `connect()`, which `FakeHostLauncher`
 /// (in `AgentRuntimeTestSupport`) turns into the same `SSHProcessError` an `ssh -N`
@@ -900,10 +901,9 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
 
     public func openSFTPChannel(readinessDeadline: TimeInterval) -> HostSFTPChannel {
         host.noteActivity()
-        let clock = host.clock
         guard alive else {
             return HostSFTPChannel(
-                stream: .closed(clock: clock),
+                stream: .closed(),
                 stderr: OpenSSHPrompts.deadMaster(controlPath: controlPath) + "\r\n")
         }
         let ordinal = lock.withLock { () -> Int in
@@ -912,10 +912,10 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
         }
         if host.sessionLimitReached(on: self) {
             return HostSFTPChannel(
-                stream: .closed(clock: clock),
+                stream: .closed(),
                 stderr: OpenSSHPrompts.sessionRefused + ": Session open refused by peer\r\n")
         }
-        let stream = HostStream(clock: clock)
+        let stream = HostStream()
         let session = Session(kind: .sftp, stream: stream)
         let silent = host.stalledSFTPChannelOrdinals.contains(ordinal)
         let server = host.sftp
@@ -969,7 +969,7 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
         }
         if host.sessionLimitReached(on: self) { throw Self.sessionRefused() }
 
-        let stream = HostStream(clock: host.clock)
+        let stream = HostStream()
         stream.onActivity = { [weak host] in host?.noteActivity() }
         let kind = FakeRemoteHost.classify(script)
         let session = Session(kind: .exec(kind), stream: stream)

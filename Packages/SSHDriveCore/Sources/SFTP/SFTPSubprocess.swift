@@ -113,11 +113,12 @@ public final class SFTPSubprocess: @unchecked Sendable {
         try? stderr.fileHandleForReading.close()
     }
 
-    /// Waits for the process to exit, bounded. Returns false if it is still running.
+    /// Waits for the process to exit, bounded on the clock that counts sleep, which no step
+    /// of the wall clock moves. Returns false if it is still running.
     @discardableResult
     public func waitUntilExit(within seconds: Double) async -> Bool {
-        let deadline = Date().addingTimeInterval(seconds)
-        while process.isRunning && Date() < deadline {
+        let deadline = ContinuousClock.now + .seconds(seconds)
+        while process.isRunning && ContinuousClock.now < deadline {
             try? await Task.sleep(nanoseconds: 20_000_000)
         }
         return !process.isRunning

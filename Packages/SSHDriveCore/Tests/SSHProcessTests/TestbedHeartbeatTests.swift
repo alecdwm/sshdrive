@@ -159,8 +159,8 @@ final class TestbedHeartbeatTests: XCTestCase {
             try await channel.stream.write(line)
 
             var seen = Data()
-            let deadline = Date().addingTimeInterval(20)
-            while Date() < deadline, !seen.contains(0x0A) {
+            let deadline = SystemTimeSource().deadline(after: 20)
+            while deadline.remaining() > 0, !seen.contains(0x0A) {
                 let chunk = try await channel.stream.read(upTo: 4096, deadline: deadline)
                 if chunk.isEmpty { break }
                 seen.append(chunk)

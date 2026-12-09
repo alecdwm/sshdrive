@@ -171,7 +171,7 @@ final class TestbedMasterTests: XCTestCase {
             channels.append(channel)
             try await channel.stream.write(initPacket)
             let reply = try await channel.stream.read(
-                upTo: 4096, deadline: Date().addingTimeInterval(15)
+                upTo: 4096, deadline: SystemTimeSource().deadline(after: 15)
             )
             XCTAssertGreaterThanOrEqual(reply.count, 5)
             XCTAssertEqual([UInt8](reply)[4], 2, "SSH_FXP_VERSION")
