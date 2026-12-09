@@ -84,6 +84,10 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     /// What `add(domain)` throws, if anything - the 4099 that arrives *after* the call
     /// landed is staged by throwing while still recording the domain.
     private var _addFailure: (error: Error, landsAnyway: Bool)?
+    /// The identifiers the system holds for files a scenario put in the mount
+    /// (`placeInMount`), by absolute path.
+    private var _mountIdentifiers: [String: String] = [:]
+    private var _onUserVisibleURL: (@Sendable (String, String) async -> Void)?
     /// Where the mount lives, so `getUserVisibleURL` answers something a `stat` can be
     /// staged against.
     public var mountRoot: URL
@@ -318,6 +322,30 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.lock(); _addFailure = (error, landsAnyway); lock.unlock()
     }
 
+    /// Puts a file, or a directory, at `path` under the domain root of the mount, known to
+    /// the system by `identifier`: an item the system has listed and still shows, which is
+    /// what the reconcile walk reads (docs/design/item-index.md). The directories above it
+    /// must have been placed first.
+    public func placeInMount(
+        _ path: String, identifier: String, locationID: String, isDirectory: Bool = false
+    ) throws {
+        let item = url(
+            locationID: locationID, identifier: ProviderItemIdentifier.rootContainer.rawValue
+        ).appendingPathComponent(path)
+        try FileManager.default.createDirectory(
+            at: isDirectory ? item : item.deletingLastPathComponent(),
+            withIntermediateDirectories: true)
+        if !isDirectory { try Data("held in the replica\n".utf8).write(to: item) }
+        lock.withLock { _mountIdentifiers[item.path] = identifier }
+    }
+
+    /// Runs on every `userVisibleURL`, with the location and the identifier, before the
+    /// answer is given, and is awaited: the domain root's URL is the reconcile walk's first
+    /// question, so a scenario may hold the walk there. Nil clears it.
+    public func setOnUserVisibleURL(_ body: (@Sendable (String, String) async -> Void)?) {
+        lock.withLock { _onUserVisibleURL = body }
+    }
+
     private func url(locationID: String, identifier: String) -> URL {
         mountRoot.appendingPathComponent(locationID).appendingPathComponent(identifier)
     }
@@ -503,6 +531,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     public func userVisibleURL(locationID: String, identifier: String) async throws -> URL {
+        let hook = lock.withLock { _onUserVisibleURL }
+        await hook?(locationID, identifier)
         lock.lock(); defer { lock.unlock() }
         record(.userVisibleURL(locationID: locationID, identifier: identifier))
         if _unmanaged.contains(locationID) {
@@ -521,6 +551,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     public func identifierForUserVisibleFile(at url: URL, locationID: String) async -> String? {
         lock.lock(); defer { lock.unlock() }
         record(.identifierForFile(path: url.path))
+        if let placed = _mountIdentifiers[url.path] { return placed }
         let prefix = mountRoot.appendingPathComponent(locationID).path + "/"
         guard url.path.hasPrefix(prefix) else { return nil }
         return String(url.path.dropFirst(prefix.count))

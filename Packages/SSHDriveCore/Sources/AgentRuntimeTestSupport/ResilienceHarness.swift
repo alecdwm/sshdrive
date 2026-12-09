@@ -200,9 +200,7 @@ public final class ResilienceHarness: @unchecked Sendable {
             await runtime.observeStatements { _, _ in statements.bump() }
             try await manager.addDomain(for: location)
             await manager.signalErrorResolved(locationID: location.id)
-            if await runtime.finishReconcileIfOwed() != nil {
-                await manager.signalWorkingSet(locationID: location.id)
-            }
+            await manager.finishReconcile(runtime, locationID: location.id)
         }
     }
 

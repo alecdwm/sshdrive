@@ -449,12 +449,23 @@ public enum ControlCommands {
 
         case "debug.reconcile":
             // The reconcile walk on demand: `--force` sets `meta.reconciling` first, so
-            // the whole recovery path can be exercised without corrupting an index.
+            // the whole recovery path can be exercised without corrupting an index. Change
+            // detection is held before the flag goes up, and a cycle already listing
+            // finishes first, so nothing lists beside the walk.
             let location = try await resolveLocation(arguments)
             let runtime = try await resolveRuntime(arguments)
-            if arguments["force"] == "true" { try await runtime.markReconciling() }
-            let report = await runtime.finishReconcileIfOwed()
-            await AgentCommandContext.manager.signalWorkingSet(locationID: location.id)
+            let manager = AgentCommandContext.manager
+            if arguments["force"] == "true" {
+                let detector = await manager.detector(locationID: location.id)
+                await detector?.holdForReconcile()
+                do {
+                    try await runtime.markReconciling()
+                } catch {
+                    await detector?.releaseAfterReconcile()
+                    throw error
+                }
+            }
+            let report = await manager.finishReconcile(runtime, locationID: location.id)
             return try json([
                 "location": location.displayName,
                 "report": report ?? ["state": "nothing owed"],

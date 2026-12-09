@@ -58,6 +58,20 @@ public actor ChangeDetector {
     private var cycleRequested = false
     /// When the system is told that a `.cannotSynchronize` failure may have gone.
     private var cannotSynchronizeRetry = CannotSynchronizeRetry()
+    /// Set while the index is reconciled against the replica, and from the detector's
+    /// creation for a location that starts with `meta.reconciling` set. A cycle that comes
+    /// due lists nothing and stores nothing, and the helper's events wait in
+    /// `queuedBatches`, until `releaseAfterReconcile` (`E16`). The events are let go first
+    /// and the cycles once they have been applied.
+    private var heldForReconcile = false
+    private var eventsHeldForReconcile = false
+    /// Bumped by every hold, so a release whose drain a new hold overtook leaves the cycles
+    /// to that hold's own release.
+    private var reconcileHoldSerial = 0
+    /// Cycles that came due while held, for `status`.
+    private var cyclesHeldForReconcile = 0
+    /// Callers of `holdForReconcile` waiting for a cycle or a batch under way to finish.
+    private var idleWaiters: [CheckedContinuation<Void, Never>] = []
 
     /// `sshdrive debug watch --clock-skew <seconds>`: shifts the sweep's own reference,
     /// which is the only way to exercise the sweep's server-clock window from a
@@ -103,6 +117,14 @@ public actor ChangeDetector {
     /// stops its stream rather than installing it; a scenario that stops the loop and
     /// then drives cycles by hand still starts streams of its own.
     private var stopCount = 0
+    /// The helper's batches in the order they came, applied one at a time by
+    /// `applyQueuedEvents`. They wait here while the walk holds change detection.
+    private var queuedBatches: [[HelperEvent]] = []
+    private var queuedEvents = 0
+    private var applyingQueue = false
+    /// The most helper events kept waiting. Past it they are dropped and one full sweep
+    /// answers for them, as for an `overflow` the helper reports itself.
+    static let queuedEventCap = 10_000
 
     public init(locationID: String, runtime: LocationRuntime, location: Location,
          capabilities: ChangeDetectionLadder.ServerCapabilities,
@@ -346,7 +368,22 @@ public actor ChangeDetector {
         cycleInProgress = true
         cycleRequested = false
         let clock = environment.clock
-        defer { cycleInProgress = false; lastCycle = clock.continuousTime() }
+        defer {
+            cycleInProgress = false
+            lastCycle = clock.continuousTime()
+            resumeIdleWaiters()
+        }
+        // Nothing lists while the index is reconciled against the replica. A listing could
+        // delete the row of an item the server has deleted and the system still shows,
+        // because the system is refused the working set until the walk ends; the walk
+        // would then write the row back from the replica, and the stamp the sweep stored
+        // would keep the deletion from being seen again. The full sweep this cycle would
+        // have run is still asked for, and `releaseAfterReconcile` runs it at once.
+        if heldForReconcile {
+            cyclesHeldForReconcile += 1
+            if forceFull { requestFullSweep(reason: Self.forcedSweepReason) }
+            return LocationRuntime.ChangeApplication()
+        }
         let now = clock.now()
         let elapsedNow = continuousNow
 
@@ -814,13 +851,46 @@ public actor ChangeDetector {
         await helper.updateRoots(await currentHelperRoots())
     }
 
-    /// One batch of NDJSON events, applied to the index and signalled to the system.
+    /// One batch of NDJSON events, queued behind any that are waiting and
+    /// applied in the order they came.
     private func handleHelperEvents(_ events: [HelperEvent]) async {
         if events.contains(where: { $0.kind == .overflow }) {
             // An overflow means events were lost, and waiting up to a minute for the next
             // cycle to notice is exactly the window the sweep exists to close.
             requestFullSweep(reason: "the helper reported an overflow")
         }
+        queuedBatches.append(events)
+        queuedEvents += events.count
+        if queuedEvents > Self.queuedEventCap {
+            Log.agent.notice(
+                "\(self.locationID, privacy: .public): dropped \(self.queuedEvents, privacy: .public) waiting helper event(s); a full sweep reads what they said"
+            )
+            queuedBatches.removeAll()
+            queuedEvents = 0
+            requestFullSweep(reason: "helper events dropped while waiting")
+        }
+        await applyQueuedEvents()
+    }
+
+    /// Applies the waiting batches one at a time, until none is left or the reconcile walk
+    /// holds change detection. One call applies at a time; a batch that arrives meanwhile
+    /// waits for the call already applying.
+    private func applyQueuedEvents() async {
+        guard !applyingQueue else { return }
+        applyingQueue = true
+        defer {
+            applyingQueue = false
+            resumeIdleWaiters()
+        }
+        while !eventsHeldForReconcile, !queuedBatches.isEmpty {
+            let batch = queuedBatches.removeFirst()
+            queuedEvents -= batch.count
+            await apply(batch)
+        }
+    }
+
+    /// One batch applied to the index and signalled to the system.
+    private func apply(_ events: [HelperEvent]) async {
         // At the default level, so `log show` still has it hours later. A mount that
         // takes no server-side change is diagnosed by two facts: did the events arrive,
         // and did applying them change anything.
@@ -1124,6 +1194,9 @@ public actor ChangeDetector {
             out["permanentRecheckInSeconds"] = max(0, (expires - now).rounded(.up))
         }
         if clockSkewSeconds != 0 { out["clockSkewSeconds"] = clockSkewSeconds }
+        if heldForReconcile { out["heldForReconcile"] = true }
+        if cyclesHeldForReconcile > 0 { out["cyclesHeldForReconcile"] = cyclesHeldForReconcile }
+        if queuedEvents > 0 { out["queuedHelperEvents"] = queuedEvents }
         if !ladder.downgrades.isEmpty {
             // A permanent downgrade that a connection or its 30 minutes have lifted is
             // history, like a transient one, and says so: `lifted` rather than
@@ -1151,4 +1224,42 @@ public actor ChangeDetector {
     }
 
     public func currentTier() -> ChangeDetectionLadder.Tier { ladder.tier }
+
+    // MARK: The reconcile walk
+
+    /// Holds change detection for the reconcile walk against the replica
+    /// (docs/design/item-index.md), and returns once a cycle or a helper batch already
+    /// under way has finished: nothing lists beside the walk. `DomainManager` holds a
+    /// location that starts with `meta.reconciling` set before its first cycle, and
+    /// `sshdrive debug reconcile --force` before it sets the flag.
+    public func holdForReconcile() async {
+        reconcileHoldSerial += 1
+        heldForReconcile = true
+        eventsHeldForReconcile = true
+        while cycleInProgress || applyingQueue {
+            await withCheckedContinuation { idleWaiters.append($0) }
+        }
+    }
+
+    /// The walk has cleared `meta.reconciling`. The helper's events that waited are applied
+    /// in the order they came, and then one full sweep runs at once: for what the held
+    /// cycles did not list, and for the rows the walk wrote from the replica, which can
+    /// hold an item the server deleted. The cycles wait for the events because a listing
+    /// made before a waiting rename was applied reads it as a deletion and a new item.
+    public func releaseAfterReconcile() async {
+        let serial = reconcileHoldSerial
+        eventsHeldForReconcile = false
+        await applyQueuedEvents()
+        requestFullSweep(reason: "the reconcile walk")
+        guard serial == reconcileHoldSerial else { return }
+        heldForReconcile = false
+        requestCycleNow()
+    }
+
+    private func resumeIdleWaiters() {
+        guard !cycleInProgress, !applyingQueue, !idleWaiters.isEmpty else { return }
+        let waiters = idleWaiters
+        idleWaiters.removeAll()
+        for waiter in waiters { waiter.resume() }
+    }
 }

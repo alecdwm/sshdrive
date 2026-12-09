@@ -494,8 +494,17 @@ extension. The system serves the walk from the replica.
   deletes the file.
 - **It outlives a crash:** an agent that starts and finds `reconciling` set redoes the walk before
   serving anything, since nothing else will clear it.
+- **Change detection waits too.** A cycle that comes due while the flag is set lists nothing and
+  stores nothing, and the helper's events wait in the order they came. An item the server deleted
+  is still in the replica, because the system is refused the working set: a cycle that deleted its
+  row during the walk would have the walk write the row back from the replica, and the sweep stamp
+  that cycle stored would keep the deletion from being seen again (`E16`). A location that starts
+  with the flag set is held from its first cycle; `sshdrive debug reconcile --force` holds it, and
+  lets a cycle under way finish, before it sets the flag.
 - **Resuming:** when the flag is cleared, the agent calls `signalEnumerator` for the working set so
-  the system re-asks for what it was refused.
+  the system asks again for what it was refused, applies the helper's events that waited, and runs
+  one full sweep at once: for what the held cycles did not list, and for the rows the walk wrote
+  from the replica, which can hold an item the server has deleted.
 
 ### Ordering and bounds
 

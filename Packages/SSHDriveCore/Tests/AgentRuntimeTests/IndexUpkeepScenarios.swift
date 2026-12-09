@@ -633,6 +633,183 @@ extension AgentScenarios {
                 return false
             }.count
         }
+
+        // MARK: E16 - Change detection waits for the reconcile walk
+
+        /// **E16** - an agent stops with `meta.reconciling` set, and the server deletes a file
+        /// in `docs`, a folder opened in Finder, ten minutes before the agent comes back. The
+        /// system still shows the file, since it is refused the working set until the walk
+        /// ends, so the replica holds it. The walk is held on its first question to the system
+        /// until the restarted agent's first cycle has come due. That cycle lists nothing: had
+        /// it listed `docs`, it would have deleted the row, the walk would have written it
+        /// back from the replica, and every later sweep's window would have started at the
+        /// stamp that cycle stored, after the deletion. The full sweep after the walk deletes
+        /// the row. The file is in `docs` because every agent start writes the rename probe's
+        /// files in the location root, which a sweep of any window then lists (`R35`).
+        @Test func e16ChangeDetectionWaitsForTheReconcileWalk() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let docs = try await runtime.identifier(forPath: "docs").identifier
+                try await harness.perform("opening docs in Finder") {
+                    _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+                }
+                let file = try #require(await harness.indexRow("docs/a.txt"))
+                let locationID = harness.location.id
+                try harness.replica.placeInMount(
+                    "docs", identifier: docs, locationID: locationID, isDirectory: true)
+                try harness.replica.placeInMount(
+                    "docs/a.txt", identifier: file.identifier, locationID: locationID)
+                // The agent stops here: no cycle of its own runs past this point.
+                let detector = try #require(
+                    await harness.manager.detector(locationID: locationID))
+                await detector.setPaused(true)
+                try await runtime.markReconciling()
+                #expect(harness.host.delete("docs/a.txt"))
+                try await harness.run(for: 600)
+
+                let root = IndexWriter.rootIdentifier
+                let held = Latch()
+                harness.replica.setOnUserVisibleURL { _, identifier in
+                    guard identifier == root, !held.isSet else { return }
+                    held.set()
+                    let deadline = Date().addingTimeInterval(20)
+                    while Date() < deadline {
+                        let status = await harness.detectorStatus()
+                        let ran = status["cycles"] as? Int ?? 0
+                        let waited = status["cyclesHeldForReconcile"] as? Int ?? 0
+                        if ran + waited > 0 { return }
+                        try? await Task.sleep(nanoseconds: 2_000_000)
+                    }
+                }
+                try await harness.restartAgent()
+                harness.replica.setOnUserVisibleURL(nil)
+                #expect(held.isSet, "the walk asked for the domain root")
+                let gone = try await harness.run(
+                    until: { await harness.indexRow("docs/a.txt") == nil }, within: 120)
+                #expect(gone, "E16: the row of the file the server deleted is gone")
+                let status = await harness.detectorStatus()
+                #expect(status["heldForReconcile"] == nil, "E16: the walk released the detector")
+                let reason = (status["lastCycle"] as? [String: Any])?["reason"] as? String ?? ""
+                #expect(
+                    reason.contains("the reconcile walk"),
+                    "E16: a full sweep followed the walk: \(reason)")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **E16** - a walk asked for while one runs is not started beside it. Each walk
+        /// clears `meta.reconciling` at its own end, so the first to finish would let
+        /// requests and change detection back in while the other was still writing rows.
+        /// The walk asked for meanwhile stays owed.
+        @Test func e16ASecondWalkIsNotStartedBesideTheFirst() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let runtime = try await harness.currentRuntime()
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                await detector.setPaused(true)
+                try await runtime.markReconciling()
+
+                let root = IndexWriter.rootIdentifier
+                let entered = Latch()
+                let release = Latch()
+                harness.replica.setOnUserVisibleURL { _, identifier in
+                    guard identifier == root, !entered.isSet else { return }
+                    entered.set()
+                    _ = await release.holds(within: 20)
+                }
+                let first = Task { await runtime.finishReconcileIfOwed() }
+                #expect(await entered.holds(within: 10), "the first walk is under way")
+                try await runtime.markReconciling()
+                let second = await runtime.finishReconcileIfOwed()
+                release.set()
+                let report = await first.value
+                harness.replica.setOnUserVisibleURL(nil)
+                #expect(second == nil, "E16: no second walk was started beside the first")
+                #expect(report?["state"] as? String == "reconciled", "the first walk finished")
+                #expect(await !runtime.isReconciling)
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **E16** - the helper's events wait for the walk as well, and are applied before
+        /// the full sweep that follows it. `docs` is open in Finder and watched by the
+        /// helper; `sshdrive debug reconcile --force` runs the walk, and while it is held on
+        /// its first question to the system the server renames `docs/a.txt` to
+        /// `docs/c.txt`. Applied beside the walk, the rename would move the row, the walk
+        /// would write it back at `docs/a.txt` from the replica, and the sweep would read
+        /// `docs/c.txt` as a new item. Applied after it, the item keeps its identifier.
+        @Test func e16TheHelperEventsWaitForTheWalk() async throws {
+            let harness = try ResilienceHarness()
+            do {
+                try await harness.start()
+                let running = try await harness.run(
+                    until: { await harness.helperIsRunning() }, within: 30)
+                #expect(running, "the helper is running")
+                let runtime = try await harness.currentRuntime()
+                let locationID = harness.location.id
+                let detector = try #require(
+                    await harness.manager.detector(locationID: locationID))
+                let docs = try await runtime.identifier(forPath: "docs").identifier
+                try await harness.perform("opening docs in Finder, and a cycle that watches it") {
+                    _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+                    _ = await detector.runCycle()
+                }
+                let file = try #require(await harness.indexRow("docs/a.txt"))
+                try harness.replica.placeInMount(
+                    "docs", identifier: docs, locationID: locationID, isDirectory: true)
+                try harness.replica.placeInMount(
+                    "docs/a.txt", identifier: file.identifier, locationID: locationID)
+
+                let root = IndexWriter.rootIdentifier
+                let held = Latch()
+                harness.replica.setOnUserVisibleURL { _, identifier in
+                    guard identifier == root, !held.isSet else { return }
+                    held.set()
+                    _ = harness.host.rename("docs/a.txt", to: "docs/c.txt")
+                    let deadline = Date().addingTimeInterval(20)
+                    while Date() < deadline {
+                        let status = await harness.detectorStatus()
+                        if status["queuedHelperEvents"] as? Int ?? 0 > 0 { return }
+                        if await harness.indexRow("docs/c.txt") != nil { return }
+                        try? await Task.sleep(nanoseconds: 2_000_000)
+                    }
+                }
+                let manager = harness.manager
+                let name = harness.location.displayName
+                _ = try await harness.perform("debug reconcile --force") {
+                    try await AgentCommandContext.with(manager) {
+                        try await ControlCommands.run(
+                            command: "debug.reconcile", arguments: ["name": name, "force": "true"])
+                    }
+                }
+                harness.replica.setOnUserVisibleURL(nil)
+                #expect(held.isSet, "the walk asked for the domain root")
+                let settled = try await harness.run(
+                    until: {
+                        let last = await harness.detectorStatus()["lastCycle"] as? [String: Any]
+                        let reason = last?["reason"] as? String ?? ""
+                        return await harness.indexRow("docs/c.txt") != nil
+                            && reason.contains("the reconcile walk")
+                    },
+                    within: 60)
+                #expect(settled, "the rename was applied and the full sweep ran")
+                #expect(await harness.indexRow("docs/a.txt") == nil)
+                #expect(
+                    await harness.indexRow("docs/c.txt")?.identifier == file.identifier,
+                    "E16: the renamed item kept its identifier")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
     }
 }
 

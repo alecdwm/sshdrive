@@ -152,12 +152,7 @@ public actor DomainManager {
                     // `getUserVisibleURL` and `getIdentifierForUserVisibleFile(at:)` can
                     // answer, so it runs here rather than inside `start()`. It clears
                     // `meta.reconciling`, which lifts the extension's stall.
-                    if let report = await started.finishReconcileIfOwed() {
-                        Log.agent.notice(
-                            "\(location.id, privacy: .public): reconciled against the replica: \(String(describing: report), privacy: .public)"
-                        )
-                        await signalWorkingSet(locationID: location.id)
-                    }
+                    await finishReconcile(started, locationID: location.id)
                 } catch {
                     Log.agent.error(
                         "cannot start location \(location.id, privacy: .public): \(error, privacy: .public)")
@@ -374,6 +369,10 @@ public actor DomainManager {
             environment: environment)
         detectors[location.id] = detector
         await runtime.setWatchTier(await detector.currentTier().rawValue)
+        // A location that starts with `meta.reconciling` set owes the walk, which runs
+        // after `add(domain)`. Its change detection is held from the first cycle until the
+        // walk has cleared the flag (`finishReconcile`).
+        if await runtime.isReconciling { await detector.holdForReconcile() }
         await detector.start()
 
         // The eviction loop runs on a timer of its own, from the moment the location is
@@ -454,6 +453,26 @@ public actor DomainManager {
     }
 
     public func detector(locationID: String) -> ChangeDetector? { detectors[locationID] }
+
+    /// The reconcile walk a location owes, and what follows it: the working set is
+    /// signalled so the system asks again for what it was refused, and change detection,
+    /// held for the walk, runs one full sweep at once. Nil when no walk was owed. A walk
+    /// that could not clear `meta.reconciling` leaves change detection held, as it leaves
+    /// every request refused.
+    @discardableResult
+    public func finishReconcile(
+        _ runtime: LocationRuntime, locationID: String
+    ) async -> [String: Any]? {
+        guard let report = await runtime.finishReconcileIfOwed() else { return nil }
+        Log.agent.notice(
+            "\(locationID, privacy: .public): reconciled against the replica: \(String(describing: report), privacy: .public)"
+        )
+        await signalWorkingSet(locationID: locationID)
+        if !(await runtime.isReconciling) {
+            await detectors[locationID]?.releaseAfterReconcile()
+        }
+        return report
+    }
 
     public func runtime(domainIdentifier: String) async throws -> LocationRuntime {
         if let existing = runtimes[domainIdentifier] { return existing }
