@@ -166,13 +166,20 @@ enum IndexReconcile {
             "\(locationID, privacy: .public): the index is \(state.rawValue, privacy: .public); recovering from \(haveBackup ? "the backup" : "nothing", privacy: .public)"
         )
 
+        // The system may hold any anchor this database handed out, so whatever replaces it
+        // starts its sequence past the highest number it issued. Read here, before a
+        // restore copies over it or a truncate empties it; nil when it cannot be read.
+        let replacedSequence = live.flatMap { try? $0.issuedAnchorSequence() }
+
         // Openable and corrupt: the backup goes in through SQLite's online backup API,
         // into the live database and never over the file, so the inode is stable and the
         // extension's reader keeps reading the file it already has open.
         // No close-and-reopen is needed on this path, which is the whole reason it is a
         // separate one.
         if state == .corrupt, haveBackup, let openable = live {
-            if restore(backupAt: backupURL, into: openable, locationID: locationID, report: &report)
+            if restore(
+                backupAt: backupURL, into: openable, locationID: locationID,
+                replacedSequence: replacedSequence, report: &report)
             {
                 report.state = "restored"
                 report.restoredFromBackup = true
@@ -210,9 +217,14 @@ enum IndexReconcile {
             return (live, report)
         }
 
+        var restored = false
         if haveBackup, let fresh = live {
-            if restore(backupAt: backupURL, into: fresh, locationID: locationID, report: &report) {
+            if restore(
+                backupAt: backupURL, into: fresh, locationID: locationID,
+                replacedSequence: replacedSequence, report: &report)
+            {
                 report.restoredFromBackup = true
+                restored = true
             } else {
                 // The backup itself is no good. Empty the file a second time rather than
                 // leaving half a restored database behind, and let the walk start from
@@ -233,6 +245,21 @@ enum IndexReconcile {
             }
         }
 
+        if !restored, let empty = live {
+            // An emptied file starts its sequence again at 0, and the walk and the first
+            // sweep write their anchors from there; so it starts past the replaced one as
+            // a restore does, with one fresh row beyond every anchor the system can hold.
+            do {
+                let start = try empty.startSequence(afterReplacing: replacedSequence)
+                try empty.expireAnchors()
+                logSequenceStart(start, locationID: locationID)
+            } catch {
+                report.errors.append(
+                    "the anchor sequence could not be started past the replaced index's: \(error.localizedDescription)"
+                )
+            }
+        }
+
         report.state = "rebuilt"
         // Set before the reader is let back in, so that the first thing it reads off the
         // rebuilt database is the flag that tells it to answer `.serverUnreachable`
@@ -247,15 +274,20 @@ enum IndexReconcile {
     /// restore threw or when the result still fails `PRAGMA integrity_check`, which is
     /// answered the same way as no backup at all: the reconcile walk, with an empty
     /// index.
+    ///
+    /// `replacedSequence` is the highest anchor number the database being replaced had
+    /// issued, read before anything was copied over it or emptied, or nil when it could
+    /// not be read; the restored sequence starts past it.
     private static func restore(
         backupAt backupURL: URL, into writer: IndexWriter, locationID: String,
-        report: inout Report
+        replacedSequence: Int64?, report: inout Report
     ) -> Bool {
         do {
             // `restore(fromBackupAt:)` bumps `meta.generation` itself - that is the
             // signal that says the contents were replaced wholesale - so
             // the generation is deliberately not bumped a second time here.
-            try writer.restore(fromBackupAt: backupURL)
+            let start = try writer.restore(
+                fromBackupAt: backupURL, replacedSequence: replacedSequence)
             // The anchors that came back are the backup's, and the system may hold one
             // newer than any of them. Expiring them makes the extension answer
             // `.syncAnchorExpired`, which the agent answers with one full sweep.
@@ -268,6 +300,7 @@ enum IndexReconcile {
             Log.agent.notice(
                 "\(locationID, privacy: .public): restored the index from its backup and expired the anchors"
             )
+            logSequenceStart(start, locationID: locationID)
             return true
         } catch {
             report.errors.append(
@@ -277,6 +310,19 @@ enum IndexReconcile {
             )
             return false
         }
+    }
+
+    /// Says when the replaced sequence could not be read. That start is the one that
+    /// leaves a jump of `IndexWriter.unreadSequenceMargin` in the anchor numbers, and
+    /// nothing else records why.
+    private static func logSequenceStart(
+        _ start: IndexWriter.SequenceStart, locationID: String
+    ) {
+        guard case .pastMargin(let own) = start else { return }
+        let from = own == 0 ? "0" : "the backup's \(own)"
+        Log.agent.notice(
+            "\(locationID, privacy: .public): the anchor sequence of the index being replaced could not be read; anchors start \(IndexWriter.unreadSequenceMargin, privacy: .public) past \(from, privacy: .public), so every anchor the system holds expires"
+        )
     }
 
     /// Asks the extension to close its reader, and gives up waiting rather than blocking

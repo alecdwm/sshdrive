@@ -478,6 +478,96 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: E15 - A replaced sequence that cannot be read still expires every anchor
+
+        /// Damages the index so that it still opens but its anchor sequence cannot be read:
+        /// `sqlite_sequence` is pointed at the root page of an index, so a read of it meets
+        /// a page of the wrong kind and fails `SQLITE_CORRUPT`, and `PRAGMA
+        /// integrity_check` fails the same way.
+        private static func damageTheSequence(_ url: URL) throws {
+            let connection = try SQLiteConnection(path: url.path, mode: .readWrite)
+            try connection.execute("PRAGMA writable_schema = ON")
+            try connection.execute(
+                """
+                UPDATE sqlite_master SET rootpage =
+                    (SELECT rootpage FROM sqlite_master WHERE name = 'items_parent')
+                WHERE name = 'sqlite_sequence'
+                """)
+            try connection.execute("PRAGMA writable_schema = OFF")
+        }
+
+        /// Writes files on the server until the location's anchor sequence is past `held`:
+        /// the walk and the sweeps write anchors before the system asks, and here they
+        /// write more than the replaced sequence had issued since the backup.
+        private static func writeAnchorsPast(
+            _ held: Int64, _ harness: ResilienceHarness, prefix: String
+        ) async throws -> Bool {
+            for round in 1 ... 8 {
+                if try await harness.currentRuntime().currentSequence() > held { return true }
+                let names = (1 ... 5).map { "\(prefix)-more-\(round)-\($0).txt" }
+                for name in names { harness.host.writeFile(name, text: "more\n") }
+                let last = names[names.count - 1]
+                _ = try await harness.run(
+                    until: { await harness.indexRow(last) != nil }, within: 120)
+            }
+            return try await harness.currentRuntime().currentSequence() > held
+        }
+
+        /// Whether the agent said the replaced sequence could not be read, and from where
+        /// it started the new one.
+        private static func loggedTheMargin(_ harness: ResilienceHarness, from: String) -> Bool {
+            harness.log.messages().contains {
+                $0.contains("the anchor sequence of the index being replaced could not be read")
+                    && $0.contains("\(IndexWriter.unreadSequenceMargin) past \(from)")
+            }
+        }
+
+        /// **E15** - the index moves on past its backup and the system reads its anchor.
+        /// The index is then damaged so that it still opens but its anchor sequence cannot
+        /// be read, and the agent restarts. The restore starts the sequence
+        /// `unreadSequenceMargin` past the backup's own, so the anchor the system holds is
+        /// answered `.syncAnchorExpired` even once the new sequence has written more
+        /// anchors than the replaced one had issued since the backup; and the agent says
+        /// why the numbers jumped.
+        @Test func e15ARestoreThatCannotReadTheReplacedSequenceExpiresEveryAnchor() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                #expect(try await harness.currentRuntime().backupIndex(reason: "E15"))
+                let backupSequence = try await harness.currentRuntime().currentSequence()
+                let indexURL = try harness.base.environment.container.indexURL(
+                    locationID: harness.location.id)
+                for name in ["e15-1.txt", "e15-2.txt", "e15-3.txt"] {
+                    harness.host.writeFile(name, text: "after the backup\n")
+                }
+                let seen = try await harness.run(
+                    until: { await harness.indexRow("e15-3.txt") != nil }, within: 120)
+                #expect(seen, "E15: the sweep found the new files")
+                let held = try await harness.currentRuntime().currentSequence()
+                #expect(held > backupSequence, "E15: the index issued anchors past its backup")
+
+                try Self.damageTheSequence(indexURL)
+                try await harness.restartAgent()
+
+                #expect(
+                    try await Self.writeAnchorsPast(held, harness, prefix: "e15"),
+                    "E15: the new sequence wrote past the anchor the system holds")
+                #expect(
+                    await Self.isExpired(held, harness),
+                    "E15: the anchor the system holds is answered syncAnchorExpired")
+                // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
+                // (`Logging/LogCapture.swift`), so this half is the Linux build's.
+                #if !canImport(os)
+                    #expect(
+                        Self.loggedTheMargin(harness, from: "the backup's"),
+                        "E15: the agent said the replaced sequence could not be read")
+                #endif
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         private static func workingSetSignals(_ harness: ResilienceHarness) -> Int {
             let locationID = harness.location.id
             return harness.replica.calls.filter {
