@@ -68,7 +68,8 @@ public final class ConfigStore {
     }
 
     /// `config.json` in `container`. The container is asked on every read and write, so a
-    /// store that outlives its container fails rather than write where it used to be.
+    /// store that outlives its container fails, rather than answer what it read before or
+    /// write where the container used to be.
     public init(
         container: GroupContainer,
         write: @escaping (Data, URL) throws -> Void = ConfigStore.atomicWrite(_:to:)
@@ -84,9 +85,13 @@ public final class ConfigStore {
     }
 
     /// Loads the file, creating a fresh one on first run.
+    ///
+    /// `location` is asked before the cache answers, so a store whose container has gone
+    /// fails here as a save does, rather than answer what it read before the container
+    /// went. A task a finished test left parked then finds nothing.
     public func load() throws -> ConfigFile {
-        if let cached { return cached }
         let url = try location()
+        if let cached { return cached }
         guard FileManager.default.fileExists(atPath: url.path) else {
             let fresh = ConfigFile(macID: ConfigFile.newMacID())
             try save(fresh)
