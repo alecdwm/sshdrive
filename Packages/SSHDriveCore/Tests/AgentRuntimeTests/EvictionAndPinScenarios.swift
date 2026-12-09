@@ -1393,7 +1393,7 @@ actor PathRecordingTransport: SFTPTransport {
     /// The `readdir`s alone.
     private(set) var listed: [String] = []
     /// The listings answered with an error instead, by index path.
-    private var refusals: [String: SFTPError] = [:]
+    private var refusals: [String: any Error] = [:]
     /// Set by a refusal that is `.connectionLost`. Every `lstat` and `readdir` after it
     /// fails `.noConnection`, as a transport whose connection has gone fails them until
     /// the reconnect.
@@ -1403,6 +1403,11 @@ actor PathRecordingTransport: SFTPTransport {
 
     /// Answer the listing of `path` with `error` from now on; nil lists it again.
     func refuseListing(of path: String, with error: SFTPError?) { refusals[path] = error }
+
+    /// Answer the listing of `path` with an error that is not the wire's: one the agent
+    /// raises itself, which reaches the listing's caller as it is rather than through
+    /// `LocationRuntime.mapped`.
+    func refuseListing(of path: String, withError error: any Error) { refusals[path] = error }
 
     /// The connection is back: requests reach the server again.
     func reconnect() { connectionGone = false }
@@ -1430,7 +1435,7 @@ actor PathRecordingTransport: SFTPTransport {
         listed.append(path.description)
         if connectionGone { throw SFTPError.noConnection }
         if let refusal = refusals[path.description] {
-            if refusal == .connectionLost { connectionGone = true }
+            if (refusal as? SFTPError) == .connectionLost { connectionGone = true }
             throw refusal
         }
         return try await inner.readdir(path)

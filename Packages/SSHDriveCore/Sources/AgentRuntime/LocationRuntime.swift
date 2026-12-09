@@ -2167,14 +2167,16 @@ public actor LocationRuntime {
     /// (`listingDirectory`, `reconcileNearest`), and in the same order: parents before
     /// their children.
     ///
-    /// A listing that fails `.serverUnreachable` ends the walk. A lost connection, no
-    /// connection and a missed request deadline all map to it (`mapped`), and every
-    /// listing after it would meet the same. What the walk did not reach is the full
-    /// sweep's, which the expiry asks the detector for before the walk starts and a
-    /// reconnect asks for again. Any other failure - permission denied, a failure status,
-    /// an index error - is the one directory's: it is logged and the walk goes on. The
-    /// count includes the changes made before the walk ended, so the caller signals the
-    /// working set for them.
+    /// A listing the connection failed ends the walk, told apart from a directory's own
+    /// failure as a cycle's listings are (`isConnectionFailure`): a lost connection, no
+    /// connection and a missed request deadline map to `.serverUnreachable` (`mapped`),
+    /// an account that could not authenticate is `.notAuthenticated`, and every listing
+    /// after either would meet the same. What the walk did not reach is the full sweep's,
+    /// which the expiry asks the detector for before the walk starts and a reconnect asks
+    /// for again. Any other failure - permission denied, a failure status, an index
+    /// error - is the one directory's: it is logged and the walk goes on. The count
+    /// includes the changes made before the walk ended, so the caller signals the working
+    /// set for them.
     public func runCatchUpSweep() async throws -> Int {
         guard catchUpSweepEnabled else {
             Log.agent.notice(
@@ -2196,7 +2198,7 @@ public actor LocationRuntime {
             do {
                 let result = try await reconcileNearest(pathBytes, read: &read)
                 changes += result.changed.count + result.deleted.count
-            } catch let error as NSError where error.sshDriveAgentError == .serverUnreachable {
+            } catch let error where LocationRuntime.isConnectionFailure(error) {
                 Log.agent.notice(
                     "\(self.location.id, privacy: .public): catch-up sweep stopped at \(name, privacy: .public) with \(ordered.count - position - 1) of \(ordered.count) directories left to the full sweep: \(error, privacy: .public)"
                 )

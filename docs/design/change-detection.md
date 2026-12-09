@@ -220,10 +220,11 @@ A fresh anchor does not wait for the next cycle. The agent asks the detector for
 and, in the same moment, lists over SFTP what a full tier 0 cycle lists - every root, and every
 directory the index knows under a pinned one outside its exclusions - parents before their
 children: the **catch-up sweep**. A directory it cannot list (permission denied, a failure
-status) is logged and passed over, and the rest are still listed. A listing that finds the server
-unreachable ends it, since the connection has gone and every listing after it would fail the same
-way; the full sweep, which a reconnect asks for again, lists what it did not reach. The changes it
-made before it ended are signalled to the system like any others.
+status) is logged and passed over, and the rest are still listed. A listing the connection fails
+ends it - the server unreachable, or the account unable to authenticate, told apart from a
+directory's own failure as a cycle tells them apart - since every listing after it would fail the
+same way; the full sweep, which a reconnect asks for again, lists what it did not reach. The
+changes it made before it ended are signalled to the system like any others.
 
 Resuming the helper's stream is part of the reconnect, not of the next cycle. The stream runs on
 an exec channel of the connection that just went, so it is re-opened by the path that re-opens
