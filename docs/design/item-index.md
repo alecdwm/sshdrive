@@ -552,8 +552,9 @@ shallowest first, into the room the 256-entry cap has left and none a recursive 
 ### Service stalls during the walk
 
 While `meta.reconciling` is set, every enumeration and fetch for the domain is answered
-`.serverUnreachable` by the agent, and `item(for:)` and the working set the same way by the
-extension. The system serves the walk from the replica.
+`.serverUnreachable` by the agent. The extension's reader hands `item(for:)` and the working set
+to the agent while the flag is set, and the agent refuses those too, since its own index is the
+half-built one (`E12`, `C2`). The system serves the walk from the replica.
 
 - **Why the agent stalls:** reading a directory the system considers stale triggers
   `enumerateItems`, and an agent with an empty index would mint fresh identifiers for everything in

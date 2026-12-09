@@ -132,6 +132,28 @@ final class LifecycleScenarios: XCTestCase {
         XCTAssertEqual(harness.finderListing(), ["keep.txt"], "which is still there")
     }
 
+    /// The same reconcile with the agent reachable. The reader hands the call over, and
+    /// the agent refuses it too, for a row the walk has not written yet: its own index is
+    /// the half-built one.
+    func testC2_TheAgentRefusesTooWhileReconciling() throws {
+        let harness = try ScenarioHarness()
+        let file = try harness.serverCreates("keep.txt")
+        let domain = try harness.addDomain()
+        domain.openFolder()
+        let identifier = harness.id(file)
+        try harness.writer.delete(identifier: identifier.rawValue)
+        try harness.writer.setReconciling(true)
+
+        let answer = domain.item(for: identifier)
+
+        guard case .failure(let failure) = answer else {
+            return XCTFail("a row the walk has not written cannot be answered")
+        }
+        XCTAssertEqual(failure, .serverUnreachable)
+        XCTAssertTrue(harness.agent.calls.contains("item(\(identifier.rawValue))"))
+        XCTAssertEqual(harness.finderListing(), ["keep.txt"], "MQ-011: the file is kept")
+    }
+
     // MARK: H9 - a CLI command is a touch
 
     /// A location watched only from a terminal.
