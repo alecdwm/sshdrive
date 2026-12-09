@@ -113,8 +113,8 @@ OpenSSH's `errno_to_portable` folds errno into SFTP status classes (SQ-028, gotc
 | everything else, including `ENOSPC`, `EDQUOT`, `EEXIST`, `ENOTEMPTY`, `EXDEV` | `FAILURE`, message "Failure" |
 
 The client exposes exactly those classes. Wherever the design needs to know more (a collision, a
-full disk, a directory that is not empty) it asks a second question - an `lstat`, a `statvfs`, a
-`readdir` - rather than reading an errno that is not there.
+full disk, a directory that is not empty, a directory that lists as empty) it asks a second
+question - an `lstat`, a `statvfs`, a `readdir` - rather than reading an errno that is not there.
 
 !!! warning "`SSH2_FXP_SYMLINK` argument order"
     OpenSSH takes the two paths in the opposite order from the draft that defines it: `targetpath`
