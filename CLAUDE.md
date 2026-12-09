@@ -460,6 +460,8 @@ in brackets is a page of `docs/design/`.
 
 175. **A helper removal `set helper off` cannot make is owed, not dropped.** It needs a connection of the location's own, so a location with none saves `helperRemovalOwed` in `config.json` in the same save as `helper: false`, and the end of its next reconnect sequence makes the removal by the same `HelperCleanup` rule and clears the flag whatever that decided; a connection that drops first leaves it to the next. The runtime's copy of the location is the one it started with, so the attempt reads `config.json`, and `set helper on` clears the flag (`change-detection.md`, `cli.md`).
 
+176. **Only a location that runs the helper keeps it on a shared account.** `HelperCleanup` counts the other locations of this Mac that resolve to the same `user@hostname:port` and have the sftp backend, `helper` on and `watchMode` auto or helper (`runsHelper`). A `helper off` location, or one at poll or sweep, never starts the helper, and counting it leaves the binary on the server for good once two such locations have both turned it off: each removal is kept for the other (`change-detection.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

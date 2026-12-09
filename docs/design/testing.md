@@ -850,6 +850,7 @@ is a stub of ours:
 | Q33 | A `remove` that cannot save `config.json` leaves the location, its domain, its helper and its keychain items as they were |
 | Q34 | `set helper off` keeps the helper while another location resolves to the same account, says why with `-v`, and removes it with the last one |
 | Q35 | `set helper off` on a location with no connection saves the removal in `config.json`, and the next connection makes it, once |
+| Q36 | A location with `helper off` or a `watchMode` below tier 2 on the same account keeps neither `set helper off` nor `remove` from taking the helper off the server |
 
 ## What stays a manual check
 

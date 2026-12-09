@@ -141,16 +141,17 @@ sshdrive remove --all
   might use it. A remaining location is resolved only while an item is undecided, so a `remove`
   whose items the remaining locations name, or that leaves no location, resolves none for the
   keychain.
-- On the location's last connection, removes the helper binary and its directory from the
-  server when no other location of this Mac logs in to the same `user@hostname:port`, as `ssh -G`
-  resolves it: an alias and the hostname it stands for are one server. When `ssh -G` fails for
-  the location or for another one, the helper stays, and so it does when the location is not
-  connected, since nothing reaches the server then. A helper that stays is left in the directory
-  its deployment chose ([change detection](change-detection.md#deployment)), usually
-  `~/.cache/sshdrive`. The next location of this Mac on that account uses it if it is the same
-  build and verifies, and otherwise uploads its own; a copy of another version is removed once it
-  is seven days old. Another Mac's helper running from there keeps its inode, and that Mac uploads
-  it again on its next connection.
+- On the location's last connection, removes the helper binary and its directory from the server
+  when no other location of this Mac that runs the helper logs in to the same `user@hostname:port`,
+  as `ssh -G` resolves it: an alias and the hostname it stands for are one server. A location with
+  `helper off`, or with `watchMode` `poll` or `sweep`, never starts the helper, so it does not
+  count; changed back, it uploads its own. When `ssh -G` fails for the location or for another one
+  that runs the helper, the helper stays, and so it does when the location is not connected, since
+  nothing reaches the server then. A helper that stays is left in the directory its deployment chose
+  ([change detection](change-detection.md#deployment)), usually `~/.cache/sshdrive`. The next
+  location of this Mac on that account uses it if it is the same build and verifies, and otherwise
+  uploads its own; a copy of another version is removed once it is seven days old. Another Mac's
+  helper running from there keeps its inode, and that Mac uploads it again on its next connection.
 - Runs `ssh -G` at most once for each command line and each hop, shared by the keychain decision
   and the helper check.
 - Refuses while uploads are pending unless `--force`: an upload the agent has in flight, or a
@@ -162,9 +163,9 @@ sshdrive remove --all
 - `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
   kept in a folder the system chooses.
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
-- `-v` prints the locations removed, the keychain items deleted, each item kept with the reason,
-  the helper files removed, and each location whose helper stays with the reason: another
-  location that logs in to the same account, an `ssh -G` that failed, or no connection.
+- `-v` prints the locations removed, the keychain items deleted, each item kept with the reason, the
+  helper files removed, and each location whose helper stays with the reason: another location that
+  runs the helper and logs in to the same account, an `ssh -G` that failed, or no connection.
 
 Replacing a stored password or passphrase is [`auth`](#auth).
 
@@ -208,7 +209,7 @@ leaves the list as it was changes nothing, and the CLI says so.
 | `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped |
 | `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below. The domain is re-created only when the server or the account moves, as below |
 | `watch-mode` | `auto`, `poll`, `sweep`, `helper` | Change-detection tier ([change detection](change-detection.md)) |
-| `helper` | `on`, `off` | Allow the remote helper (default `on`). `off` stops it and takes the binary and its directory off the server as [`remove`](#remove) does, only when no other location of this Mac logs in to the same `user@hostname:port` as `ssh -G` resolves it: over the location's connection, or, when it has none, over its next one. `config.json` records the removal until it is made (`helperRemovalOwed`), so an agent restart does not lose it, and it is made once. The helper stays when another location logs in there, or when `ssh -G` fails for the location or another one. `-v` prints the files removed, why the helper stays, or that the removal waits for the next connection |
+| `helper` | `on`, `off` | Allow the remote helper (default `on`). `off` stops it and takes the binary and its directory off the server as [`remove`](#remove) does, only when no other location of this Mac that runs the helper logs in to the same `user@hostname:port` as `ssh -G` resolves it: over the location's connection, or, when it has none, over its next one. `config.json` records the removal until it is made (`helperRemovalOwed`), so an agent restart does not lose it, and it is made once. The helper stays when another location that runs it logs in there, or when `ssh -G` fails for the location or for another one that runs it. `-v` prints the files removed, why the helper stays, or that the removal waits for the next connection |
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
 

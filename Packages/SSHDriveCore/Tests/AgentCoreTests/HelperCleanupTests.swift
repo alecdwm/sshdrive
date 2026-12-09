@@ -4,15 +4,18 @@ import XCTest
 import Config
 import Secrets
 
-/// When `sshdrive remove` takes the helper off the server (docs/design/cli.md): only when
-/// no location that stays logs in to the same account, as `ssh -G` resolves it, with the
-/// resolutions a table.
+/// When `sshdrive remove` and `set <name> helper off` take the helper off the server
+/// (docs/design/cli.md): only when no location that stays and runs the helper logs in to
+/// the same account, as `ssh -G` resolves it, with the resolutions a table.
 final class HelperCleanupTests: XCTestCase {
 
     private let nas = SSHDestination(user: "alec", hostname: "nas.example", port: 22)
 
-    private func location(_ name: String, backend: LocationBackend = .sftp) -> Location {
-        Location(nickname: name, host: name, backend: backend)
+    private func location(
+        _ name: String, backend: LocationBackend = .sftp, helper: Bool = true,
+        watchMode: WatchMode = .auto
+    ) -> Location {
+        Location(nickname: name, host: name, watchMode: watchMode, helper: helper, backend: backend)
     }
 
     /// `destination` from a table keyed on the nickname, recording who was asked; a name
@@ -62,6 +65,27 @@ final class HelperCleanupTests: XCTestCase {
         let unknown = await HelperCleanup.decide(
             location("lost"), others: [location("nas")], destination: Table().destination)
         XCTAssertEqual(unknown, .keep("ssh -G failed for lost, so its account is not known"))
+    }
+
+    /// A location on the same account that never starts the helper - `helper off`, or a
+    /// `watchMode` that stops below tier 2 - does not keep it, and is not resolved.
+    func testALocationThatNeverRunsTheHelperDoesNotKeepIt() async {
+        let table = Table()
+        table.entries = ["nas": nas, "off": nas, "poll": nas, "sweep": nas, "helper": nas]
+        let idle = [
+            location("off", helper: false), location("poll", watchMode: .poll),
+            location("sweep", watchMode: .sweep),
+        ]
+        let decision = await HelperCleanup.decide(
+            location("nas"), others: idle, destination: table.destination)
+        XCTAssertEqual(decision, .remove)
+        XCTAssertEqual(table.asked, [], "nothing that stays runs it, so nothing is resolved")
+
+        let kept = await HelperCleanup.decide(
+            location("nas"), others: idle + [location("helper", watchMode: .helper)],
+            destination: table.destination)
+        XCTAssertEqual(kept, .keep("helper logs in to alec@nas.example:22 too"))
+        XCTAssertEqual(table.asked, ["nas", "helper"])
     }
 
     func testNoOtherServerAsksNothing() async {
