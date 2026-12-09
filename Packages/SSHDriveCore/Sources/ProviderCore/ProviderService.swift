@@ -253,7 +253,7 @@ public final class ProviderService {
 
     public func createItem(
         template: ItemTemplate, contents: FileHandle?, transferID: String,
-        _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
+        _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
     ) {
         // With `supportsSyncingTrash = false` the system decides how to handle a trashing
         // operation, and the header does not guarantee what it decides. Whatever it is, it
@@ -265,7 +265,28 @@ public final class ProviderService {
             completion(.failure(.featureUnsupported))
             return
         }
-        agent.createItem(template: template, contents: contents, transferID: transferID, completion)
+        // Contents the extension could not open are not an item without contents: sent
+        // on without them, a file would reach the server empty, and a reimported one the
+        // server does not have would read as dataless and be removed from disk. The
+        // create fails, and the system offers it again.
+        if template.contentsOffered, contents == nil {
+            completion(.failure(.serverUnreachable))
+            return
+        }
+        agent.createItem(template: template, contents: contents, transferID: transferID) {
+            result in
+            // No item makes the system remove the item from disk, a directory with all it
+            // holds, so it is an answer only for an item offered with `mayAlreadyExist`
+            // (docs/design/writes.md#reimported-items). Any other create the agent answers
+            // with nothing fails, and the system offers it again.
+            if case .success(let created) = result, created.item == nil,
+                !template.mayAlreadyExist
+            {
+                completion(.failure(.serverUnreachable))
+                return
+            }
+            completion(result)
+        }
     }
 
     public func modifyItem(

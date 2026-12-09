@@ -149,7 +149,7 @@ final class ProviderCoreTests: XCTestCase {
         XCTAssertEqual(itemFailure, .noSuchItem)
 
         for spelling in [".Trash", ".trash", ".TRASH"] {
-            var createAnswer: Result<ItemView, ProviderFailure>?
+            var createAnswer: Result<CreatedItem, ProviderFailure>?
             service.createItem(
                 template: ItemTemplate(
                     parentIdentifier: .rootContainer, filename: spelling, isDirectory: true,
@@ -163,7 +163,7 @@ final class ProviderCoreTests: XCTestCase {
         }
 
         // And a `.Trash` anywhere else is an ordinary name the server may well have.
-        var elsewhere: Result<ItemView, ProviderFailure>?
+        var elsewhere: Result<CreatedItem, ProviderFailure>?
         service.createItem(
             template: ItemTemplate(
                 parentIdentifier: ProviderItemIdentifier("id-dir"), filename: ".Trash",
@@ -174,6 +174,58 @@ final class ProviderCoreTests: XCTestCase {
             return XCTFail("the agent must have been asked")
         }
         XCTAssertEqual(elsewhereFailure, .cannotSynchronize, "the agent answered, not the refusal")
+    }
+
+    // MARK: Creates
+
+    /// No item makes the system remove the item from disk, so it reaches the system only
+    /// for an item offered with `mayAlreadyExist` (docs/design/writes.md#reimported-items).
+    /// An ordinary create the agent answers with nothing fails `.serverUnreachable`, and
+    /// the system offers it again.
+    func testOnlyAReimportedItemMayBeAnsweredWithNoItem() {
+        let agent = RefusingAgent()
+        agent.createAnswer = .success(CreatedItem(item: nil))
+        let service = ProviderService(
+            domainIdentifier: "d", displayName: "nas", reader: UnusableReader(), agent: agent)
+        for mayAlreadyExist in [false, true] {
+            var answer: Result<CreatedItem, ProviderFailure>?
+            service.createItem(
+                template: ItemTemplate(
+                    parentIdentifier: ProviderItemIdentifier("id-dir"), filename: "gone.txt",
+                    isDirectory: false, isSymlink: false, mayAlreadyExist: mayAlreadyExist),
+                contents: nil, transferID: "t"
+            ) { answer = $0 }
+            XCTAssertEqual(
+                answer,
+                mayAlreadyExist ? .success(CreatedItem(item: nil)) : .failure(.serverUnreachable),
+                "mayAlreadyExist \(mayAlreadyExist)")
+        }
+    }
+
+    /// Contents the extension could not open fail the create `.serverUnreachable` before
+    /// the agent is asked, reimported or not: a file never reaches the server empty, and
+    /// a reimported one never reads as dataless and leaves the disk.
+    func testContentsTheExtensionCouldNotOpenFailTheCreate() {
+        let agent = RefusingAgent()
+        agent.createAnswer = .success(
+            CreatedItem(item: ItemView(snapshot: snapshot(), rootDisplayName: "nas")))
+        let service = ProviderService(
+            domainIdentifier: "d", displayName: "nas", reader: UnusableReader(), agent: agent)
+        for mayAlreadyExist in [false, true] {
+            for contentsOffered in [false, true] {
+                var answer: Result<CreatedItem, ProviderFailure>?
+                service.createItem(
+                    template: ItemTemplate(
+                        parentIdentifier: ProviderItemIdentifier("id-dir"),
+                        filename: "doc.txt", isDirectory: false, isSymlink: false,
+                        contentsOffered: contentsOffered, mayAlreadyExist: mayAlreadyExist),
+                    contents: nil, transferID: "t"
+                ) { answer = $0 }
+                XCTAssertEqual(
+                    answer, contentsOffered ? .failure(.serverUnreachable) : agent.createAnswer,
+                    "mayAlreadyExist \(mayAlreadyExist), contentsOffered \(contentsOffered)")
+            }
+        }
     }
 
     /// The system tearing an instance down shuts the reader down; `close()` is the
@@ -222,6 +274,8 @@ final class UnusableReader: ReaderStoring {
 /// An agent that answers everything with the one failure that leaves an item in place, so
 /// a test can tell "the provider refused it itself" from "the provider asked".
 final class RefusingAgent: AgentChannel {
+    /// What a `createItem` is answered.
+    var createAnswer: Result<CreatedItem, ProviderFailure> = .failure(.cannotSynchronize)
     func indexReady(_ completion: @escaping (Bool?) -> Void) { completion(false) }
     func enumerateItems(
         container: ProviderItemIdentifier, pageToken: ProviderPageToken?,
@@ -253,8 +307,8 @@ final class RefusingAgent: AgentChannel {
     ) { completion(.failure(.cannotSynchronize)) }
     func createItem(
         template: ItemTemplate, contents: FileHandle?, transferID: String,
-        _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
-    ) { completion(.failure(.cannotSynchronize)) }
+        _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
+    ) { completion(createAnswer) }
     func modifyItem(
         identifier: ProviderItemIdentifier, baseVersion: String?,
         changedFields: ProviderItemFields, changes: ItemChanges, contents: FileHandle?,

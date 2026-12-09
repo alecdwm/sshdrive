@@ -568,6 +568,7 @@ fault they apply.
 | D14 | A deleted directory's stuck download is retried |
 | D15 | A helper deletion retries a stuck download |
 | D16 | A refused upload is retried when its cause may have gone |
+| D17 | A reimported item is the server's, and an edit is kept |
 
 ### E - the index
 

@@ -357,6 +357,17 @@ public actor RemoteWriter {
     private func divertToConflictCopy(
         _ temporary: RelativePath, beside path: RelativePath
     ) async throws -> RelativePath {
+        try await placeConflictCopy(beside: path) { candidate in
+            try await self.transport.rename(temporary, to: candidate)
+        }
+    }
+
+    /// Tries the conflict copy's name and then the same name with a counter, until
+    /// `place` takes one. `place` must refuse a name that is taken, with the bare
+    /// `FAILURE` a non-overwriting `rename` or a `symlink` answers.
+    private func placeConflictCopy(
+        beside path: RelativePath, place: (RelativePath) async throws -> Void
+    ) async throws -> RelativePath {
         guard let parent = path.parent else { throw SFTPError.failure("Failure") }
         let filename = String(decoding: path.lastComponent ?? Data(), as: UTF8.self)
         let base = RemoteWriter.conflictCopyName(
@@ -371,7 +382,7 @@ public actor RemoteWriter {
             }
             let candidate = try parent.appending(component: name)
             do {
-                try await transport.rename(temporary, to: candidate)
+                try await place(candidate)
                 Log.agent.notice(
                     "conflict copy \(candidate.description, privacy: .public) kept the local content"
                 )
@@ -382,6 +393,55 @@ public actor RemoteWriter {
             }
         }
         throw SFTPError.failure("Could not name a conflict copy beside \(path.description)")
+    }
+
+    /// Writes bytes from the Mac beside `path` as its conflict copy, through a temp file,
+    /// and leaves `path` alone: a reimported file whose content on disk may be an edit
+    /// the server never saw (docs/design/writes.md). Returns the copy and its `lstat`.
+    public func uploadConflictCopy(
+        beside path: RelativePath,
+        mode: UInt32,
+        modificationDate: Int64?,
+        window: Int,
+        source: @Sendable @escaping () throws -> Data,
+        progress: @escaping @Sendable (Int64) -> Void
+    ) async throws -> (copy: RelativePath, attributes: SFTPFileAttributes) {
+        guard let parent = path.parent else {
+            throw SFTPError.failure("The location root is not a file.")
+        }
+        let temporary = try parent.appending(component: temporaryName())
+        liveTemporaries.insert(temporary.bytes)
+        defer { liveTemporaries.remove(temporary.bytes) }
+        try await transport.writeExclusive(
+            temporary, mode: mode, window: window, source: source, progress: progress)
+        let copy: RelativePath
+        do {
+            copy = try await divertToConflictCopy(temporary, beside: path)
+        } catch {
+            try? await transport.remove(temporary)
+            throw error
+        }
+        try? await transport.setstat(copy, mode: mode, mtime: modificationDate)
+        return (copy, try await transport.lstat(copy))
+    }
+
+    /// A link target from the Mac that the server's link at `path` does not have, kept
+    /// as a link of its own beside it, under the conflict copy's name. The target passes
+    /// the same lexical check as `makeSymlink`.
+    public func symlinkConflictCopy(
+        target: String, beside path: RelativePath, roots: SymlinkPolicy.Roots
+    ) async throws -> (copy: RelativePath, attributes: SFTPFileAttributes) {
+        let checked: String
+        do {
+            checked = try SymlinkPolicy.targetForCreate(
+                target, in: path.parent ?? .root, roots: roots)
+        } catch {
+            throw RemoteWriteError.escapingSymlinkTarget
+        }
+        let copy = try await placeConflictCopy(beside: path) { candidate in
+            try await self.transport.symlink(target: checked, at: candidate)
+        }
+        return (copy, try await transport.lstat(copy))
     }
 
     // MARK: The rename-semantics probe

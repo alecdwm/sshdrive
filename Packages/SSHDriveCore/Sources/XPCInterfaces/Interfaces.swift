@@ -50,7 +50,7 @@ public enum SSHDriveXPCInterface {
             itemClassSet,
             for: #selector(SSHDriveAgentProtocol.fetchPartialContents(domainIdentifier:itemIdentifier:offset:length:into:transferID:reply:)),
             argumentIndex: 0, ofReply: true)
-        let create = #selector(SSHDriveAgentProtocol.createItem(domainIdentifier:parentIdentifier:filename:isDirectory:symlinkTarget:fileSystemFlags:modificationDate:extendedAttributes:tagData:contents:transferID:reply:))
+        let create = #selector(SSHDriveAgentProtocol.createItem(domainIdentifier:parentIdentifier:filename:isDirectory:symlinkTarget:fileSystemFlags:modificationDate:extendedAttributes:tagData:mayAlreadyExist:contents:transferID:reply:))
         interface.setClasses(itemClassSet, for: create, argumentIndex: 0, ofReply: true)
         // extendedAttributes: [String: Data]
         interface.setClasses(plistClassSet, for: create, argumentIndex: 7, ofReply: false)

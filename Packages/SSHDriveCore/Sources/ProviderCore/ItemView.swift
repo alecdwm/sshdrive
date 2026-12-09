@@ -141,6 +141,15 @@ public struct ItemTemplate: Equatable, Sendable {
     public var modificationDate: Double?
     public var extendedAttributes: [String: Data]?
     public var tagData: Data?
+    /// Whether the system passed a contents URL with the create. A reimported file whose
+    /// bytes are on disk comes with one, an empty file included, and a dataless file, a
+    /// directory or a link without (`MQ-089`).
+    public var contentsOffered: Bool
+    /// `NSFileProviderCreateItemMayAlreadyExist`: the system found the item on disk and
+    /// does not know whether the server has it, after `reimportItems(below:)` or when two
+    /// directories merge. The agent answers with the item the server already has at the
+    /// path when it is the same kind (docs/design/writes.md).
+    public var mayAlreadyExist: Bool
 
     public init(
         parentIdentifier: ProviderItemIdentifier,
@@ -151,7 +160,9 @@ public struct ItemTemplate: Equatable, Sendable {
         fileSystemFlags: UInt64? = nil,
         modificationDate: Double? = nil,
         extendedAttributes: [String: Data]? = nil,
-        tagData: Data? = nil
+        tagData: Data? = nil,
+        contentsOffered: Bool = false,
+        mayAlreadyExist: Bool = false
     ) {
         self.parentIdentifier = parentIdentifier
         self.filename = filename
@@ -162,6 +173,24 @@ public struct ItemTemplate: Equatable, Sendable {
         self.modificationDate = modificationDate
         self.extendedAttributes = extendedAttributes
         self.tagData = tagData
+        self.contentsOffered = contentsOffered
+        self.mayAlreadyExist = mayAlreadyExist
+    }
+}
+
+/// What a `createItem` answers (docs/design/writes.md).
+public struct CreatedItem: Equatable, Sendable {
+    /// Nil only for an item offered with `mayAlreadyExist` that has no content on disk and
+    /// nothing at its path on the server: the system then removes it from disk.
+    /// `ProviderService` fails any other create answered with nil.
+    public var item: ItemView?
+    /// The bytes on disk are not the returned item's, so the system is to fetch the
+    /// item's own: a reimported file whose server copy has moved on.
+    public var shouldFetchContent: Bool
+
+    public init(item: ItemView?, shouldFetchContent: Bool = false) {
+        self.item = item
+        self.shouldFetchContent = shouldFetchContent
     }
 }
 
