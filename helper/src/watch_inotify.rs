@@ -322,6 +322,8 @@ mod tests {
     }
     impl Drop for Temp {
         fn drop(&mut self) {
+            // A test that takes a mode away gives it back, unless it failed first.
+            let _ = std::process::Command::new("chmod").arg("-R").arg("u+rwx").arg(&self.0).status();
             let _ = fs::remove_dir_all(&self.0);
         }
     }
@@ -554,6 +556,34 @@ mod tests {
         assert!(seen.contains(&("delete".into(), "a".into())), "{seen:?}");
         assert!(seen.contains(&("rename<-b".into(), "c".into())), "{seen:?}");
         assert!(!seen.iter().any(|(op, _)| op == "root_gone"), "{seen:?}");
+    }
+
+    /// SQ-091: inotify reads no directory to say what changed in it. A watched directory
+    /// that loses read or search permission keeps its watch, and the watch on its parent
+    /// reports the mode change; nothing in it is reported deleted, and a change inside it
+    /// is still reported as the kernel saw it.
+    #[test]
+    fn a_directory_that_loses_read_or_search_permission_reports_nothing_deleted() {
+        use std::os::unix::fs::PermissionsExt;
+        let temp = Temp::new("unreadable");
+        let sub = temp.0.join("docs/sub");
+        fs::create_dir_all(&sub).unwrap();
+        fs::write(sub.join("c.txt"), b"c").unwrap();
+        fs::write(sub.join("d.txt"), b"d").unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.set_roots(RootSet { recursive: vec![b"docs".to_vec()], ..Default::default() }, &mut || {});
+        let chmod = |mode: u32| fs::set_permissions(&sub, fs::Permissions::from_mode(mode)).unwrap();
+        for mode in [0o311, 0o755, 0o644, 0o755] {
+            chmod(mode);
+            let seen = ops(&drain(&mut watcher));
+            assert_eq!(seen, vec![("modify".to_string(), "docs/sub".to_string())], "{mode:o}");
+        }
+        chmod(0o311);
+        drain(&mut watcher);
+        fs::remove_file(sub.join("d.txt")).unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert_eq!(seen, vec![("delete".to_string(), "docs/sub/d.txt".to_string())]);
+        chmod(0o755);
     }
 
     #[test]

@@ -63,6 +63,16 @@ final class HelperEventTests: XCTestCase {
         XCTAssertEqual(events.map(\.path), [Data("work/projects/app".utf8), Data([0x61, 0xff])])
     }
 
+    /// J20: the line `helper/src/proto.rs` writes for a watched directory the helper
+    /// cannot say what changed in (`SQ-091`), in both spellings of a path.
+    func testARescanLineNamesTheDirectory() {
+        let events = decode(
+            #"{"op":"rescan","path":"docs/sub"}"# + "\n"
+                + #"{"op":"rescan","path_b64":"Yf8="}"# + "\n")
+        XCTAssertEqual(events.map(\.kind), [.rescan, .rescan])
+        XCTAssertEqual(events.map(\.path), [Data("docs/sub".utf8), Data([0x61, 0xff])])
+    }
+
     /// A JSON string is UTF-8 by definition and a server filename need not be
     /// (docs/design/names-and-attributes.md), so a name that is not text travels base64
     /// under its own key and comes back as the same bytes the index stores.

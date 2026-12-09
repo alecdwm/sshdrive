@@ -600,7 +600,10 @@ extension LocationRuntime {
     ///
     /// A `root_gone` is not a delete. The root's own watch saw it go, which cannot tell a
     /// deletion from a rename, so the root is listed like a sweep's gone root and the
-    /// deletion goes through the guard.
+    /// deletion goes through the guard. A `rescan` is a directory the helper could not
+    /// read, or has read for the first time since its watch began, and is listed the same
+    /// way: a listing that fails keeps every row, and one that succeeds goes through the
+    /// guard (`SQ-091`).
     public func applyHelperEvents(_ events: [HelperEvent], now: Double = Date().timeIntervalSince1970)
         async -> ChangeApplication
     {
@@ -619,7 +622,7 @@ extension LocationRuntime {
                 // miss changes. The detector reads this back.
                 application.errors.append(
                     "helper overflow: \(event.message ?? "the event queue overflowed")")
-            case .rootGone:
+            case .rootGone, .rescan:
                 guard let raw = event.path, let path = try? RelativePath.fromIndexBytes(raw)
                 else { continue }
                 dirty.insert(path.bytes)

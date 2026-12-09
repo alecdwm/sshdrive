@@ -25,6 +25,8 @@ import SSHProcess
 ///   `FAILURE`.
 /// - `SQ-033` `mkdir`'s attributes go through the server's umask.
 /// - `SQ-034` a plain `rename` overwrites or refuses, by profile.
+/// - `SQ-091` a directory without read permission cannot be opened, and one without
+///   search permission lists empty and refuses every path beneath it.
 public final class FakeSFTPServer: @unchecked Sendable {
 
     public struct Node: Sendable, Equatable {
@@ -100,7 +102,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
     /// (`SQ-032`). The temp-name-and-rename path is what gets past it.
     public var runningExecutables: Set<String> = []
     /// Paths the account may not read or traverse, so `PERMISSION_DENIED` is reachable
-    /// without a real uid.
+    /// without a real uid. A directory's mode is enforced as well (`SQ-091`).
     public var denied: Set<String> = []
     /// Zero means a full filesystem, which the wire reports as a bare `FAILURE` on write
     /// and only `statvfs` can explain (`SQ-028`).
@@ -520,6 +522,29 @@ public final class FakeSFTPServer: @unchecked Sendable {
     /// The node at an absolute path given as bytes.
     public func node(absolute path: Data) -> Node? { lock.withLock { nodes[path] } }
 
+    /// Every node at or under an absolute path given as bytes, in no particular order.
+    public func entries(absolute path: Data) -> [(path: Data, node: Node)] {
+        lock.withLock {
+            var out: [(path: Data, node: Node)] = []
+            if let node = nodes[path] { out.append((path, node)) }
+            for child in descendants(of: path) {
+                if let node = nodes[child] { out.append((child, node)) }
+            }
+            return out
+        }
+    }
+
+    /// The nodes directly under a directory given as absolute bytes, by name.
+    public func children(absolute path: Data) -> [Data: Node] {
+        lock.withLock {
+            var out: [Data: Node] = [:]
+            for child in children(of: path) {
+                if let node = nodes[child] { out[lastComponent(child)] = node }
+            }
+            return out
+        }
+    }
+
     private func statusPacket(id: UInt32, _ status: SFTPWire.Status) -> Data {
         var writer = SFTPWire.Writer(.status, requestID: id)
         writer.writeUInt32(status.rawValue)
@@ -575,6 +600,28 @@ public final class FakeSFTPServer: @unchecked Sendable {
         .map { (text($0), $0) }
         .sorted { $0.0 < $1.0 }
         .map(\.1)
+    }
+
+    /// `SQ-091`: OpenSSH's `sftp-server` makes the system calls a shell would, so a
+    /// directory's mode decides what the account can do in it. The account owns every node
+    /// in this model, so the owner's bits are the ones that count. Without search
+    /// permission on a directory, every path beneath it fails `PERMISSION_DENIED`; the
+    /// directory's own `lstat` still works.
+    private func searchable(_ path: Data) -> Bool {
+        var current = parent(path)
+        while !current.isEmpty {
+            if let node = lookup(current), node.type == .directory, node.mode & 0o100 == 0 {
+                return false
+            }
+            let next = parent(current)
+            if next == current { break }
+            current = next
+        }
+        return true
+    }
+
+    private func requireSearch(_ path: Data) throws {
+        guard searchable(path) else { throw SFTPWire.Status.permissionDenied }
     }
 
     private func formatBits(_ node: Node) -> UInt32 {
@@ -641,9 +688,11 @@ public final class FakeSFTPServer: @unchecked Sendable {
         case .lstat, .stat:
             let path = try reader.readString()
             log("\(type == .lstat ? "lstat" : "stat") \(text(path))")
+            try requireSearch(path)
             // lstat never follows; stat does, which is the only difference the client
             // ever relies on.
             let target = type == .stat ? resolvingForOpendir(path) : path
+            try requireSearch(target)
             guard let node = lookup(target) else { throw SFTPWire.Status.noSuchFile }
             var writer = SFTPWire.Writer(.attrs, requestID: id)
             writeAttributes(node, into: &writer)
@@ -669,6 +718,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
             }
             let attributes = try reader.readAttributes()
             log("setstat \(text(target))")
+            if type == .setstat { try requireSearch(target) }
             let resolved = key(target)
             guard var node = nodes[resolved] else { throw SFTPWire.Status.noSuchFile }
             // A `setstat` is *not* filtered by the umask; that is `mkdir`'s rule alone
@@ -693,6 +743,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
             let attributes = try reader.readAttributes()
             log("open \(text(path))")
             if denied.contains(text(path)) { throw SFTPWire.Status.permissionDenied }
+            try requireSearch(path)
             let wants = flags & (SFTPWire.OpenFlags.write | SFTPWire.OpenFlags.truncate)
             // `SQ-032`: writing over a *running* executable is ETXTBSY, and ETXTBSY has
             // no code of its own on the wire - it is the bare FAILURE of `SQ-028`.
@@ -738,12 +789,21 @@ public final class FakeSFTPServer: @unchecked Sendable {
             let path = try reader.readString()
             log("opendir \(text(path))")
             if denied.contains(text(path)) { throw SFTPWire.Status.permissionDenied }
+            try requireSearch(path)
             // The whole of `SQ-030` is this one line: the link is resolved, not refused.
             let resolved = resolvingForOpendir(path)
-            guard lookup(resolved)?.type == .directory else { throw SFTPWire.Status.noSuchFile }
+            try requireSearch(resolved)
+            guard let directory = lookup(resolved), directory.type == .directory else {
+                throw SFTPWire.Status.noSuchFile
+            }
+            // `SQ-091`: `opendir(3)` needs read permission. Search permission it does not
+            // need, but the server `lstat`s every name `readdir(3)` gives it and leaves out
+            // each one that fails, `.` and `..` with them, so a directory the account
+            // cannot search lists as one with nothing in it.
+            guard directory.mode & 0o400 != 0 else { throw SFTPWire.Status.permissionDenied }
             let handle = makeHandle()
             handles[handle] = key(resolved)
-            let all = children(of: key(resolved))
+            let all = directory.mode & 0o100 == 0 ? [] : children(of: key(resolved))
             var pages: [[Data]] = []
             var index = 0
             while index < all.count {
@@ -842,6 +902,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
             let path = try reader.readString()
             let attributes = try reader.readAttributes()
             log("mkdir \(text(path))")
+            try requireSearch(path)
             guard nodes[key(path)] == nil else { throw SFTPWire.Status.failure }
             guard nodes[parent(path)]?.type == .directory else { throw SFTPWire.Status.noSuchFile }
             // `SQ-033`: the attributes go through the server's **umask**, so an asked-for
@@ -856,6 +917,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
         case .rmdir:
             let path = try reader.readString()
             log("rmdir \(text(path))")
+            try requireSearch(path)
             let resolved = key(path)
             guard nodes[resolved]?.type == .directory else { throw SFTPWire.Status.noSuchFile }
             // ENOTEMPTY: a bare FAILURE, which is why the caller confirms with a readdir.
@@ -867,6 +929,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
         case .remove:
             let path = try reader.readString()
             log("remove \(text(path))")
+            try requireSearch(path)
             let resolved = key(path)
             guard let node = nodes[resolved] else { throw SFTPWire.Status.noSuchFile }
             guard node.type != .directory else { throw SFTPWire.Status.failure }
@@ -878,6 +941,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
             let source = try reader.readString()
             let destination = try reader.readString()
             log("rename \(text(source)) -> \(text(destination))")
+            try requireSearch(source)
+            try requireSearch(destination)
             let from = key(source)
             guard nodes[from] != nil else { throw SFTPWire.Status.noSuchFile }
             // `SQ-034`: some servers refuse an existing name and some overwrite it, and
@@ -891,6 +956,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
         case .readlink:
             let path = try reader.readString()
             log("readlink \(text(path))")
+            try requireSearch(path)
             guard let node = lookup(path), node.type == .symlink, let target = node.target else {
                 throw SFTPWire.Status.noSuchFile
             }
@@ -907,6 +973,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
             let target = try reader.readString()
             let linkPath = try reader.readString()
             log("symlink \(text(linkPath)) -> \(text(target))")
+            try requireSearch(linkPath)
             guard nodes[key(linkPath)] == nil else { throw SFTPWire.Status.failure }
             nodes[linkPath] = Node(type: .symlink, target: target, inode: mintInode())
             record(.create, linkPath)
@@ -934,6 +1001,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
                 let source = try reader.readString()
                 let destination = try reader.readString()
                 log("posix-rename \(text(source)) -> \(text(destination))")
+                try requireSearch(source)
+                try requireSearch(destination)
                 let from = key(source)
                 guard nodes[from] != nil else { throw SFTPWire.Status.noSuchFile }
                 // Always overwrites: that is the point of it.
@@ -945,6 +1014,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
             case "lsetstat@openssh.com":
                 let path = try reader.readString()
                 let attributes = try reader.readAttributes()
+                try requireSearch(path)
                 let resolved = key(path)
                 guard var node = nodes[resolved] else { throw SFTPWire.Status.noSuchFile }
                 if let permissions = attributes.permissions { node.mode = permissions & 0o7777 }

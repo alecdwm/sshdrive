@@ -290,6 +290,59 @@ final class SFTPWireScenarios: XCTestCase {
         XCTAssertEqual(resolved, "note.txt")
     }
 
+    // MARK: - SQ-091: a directory the account cannot read or search
+
+    /// **J20** (`SQ-091`): OpenSSH's `sftp-server` makes the system calls a shell would.
+    /// A directory without read permission cannot be opened, and the listing fails
+    /// `PERMISSION_DENIED`; the files in it can still be `lstat`ed by name. A directory
+    /// without search permission opens, and lists as empty with no error, because the
+    /// server `lstat`s each name it reads and leaves out every one that fails; every path
+    /// beneath it is refused.
+    func testJ20_aDirectoryTheAccountCannotReadOrSearch() async throws {
+        let (server, deb) = try await transport(.debian) { server in
+            server.putDirectory("d")
+            server.put("d/a.txt", contents: Data("a".utf8))
+            server.put("d/b.txt", contents: Data("b".utf8))
+        }
+        let directory = try RelativePath(string: "d")
+        let file = try RelativePath(string: "d/a.txt")
+        let before = try await deb.readdir(directory)
+        XCTAssertEqual(before.count, 2)
+
+        _ = server.changeMode("d", to: 0o311, at: 1_700_000_100)
+        await assertPermissionDenied("opendir without read", try await deb.readdir(directory))
+        let looked = try await deb.lstat(file)
+        XCTAssertEqual(looked.size, 1, "SQ-091: a name can still be looked up")
+
+        _ = server.changeMode("d", to: 0o644, at: 1_700_000_200)
+        let listed = try await deb.readdir(directory)
+        XCTAssertEqual(
+            listed.map(\.name), [], "SQ-091: no search permission lists as empty, with no error")
+        await assertPermissionDenied("lstat beneath", try await deb.lstat(file))
+        let own = try await deb.lstat(directory)
+        XCTAssertEqual(
+            own.type, .directory,
+            "SQ-091: the directory's own lstat needs search permission on its parent only")
+
+        _ = server.changeMode("d", to: 0o755, at: 1_700_000_300)
+        let after = try await deb.readdir(directory)
+        XCTAssertEqual(after.count, 2)
+    }
+
+    private func assertPermissionDenied<T>(
+        _ label: String, _ expression: @autoclosure () async throws -> T,
+        file: StaticString = #filePath, line: UInt = #line
+    ) async {
+        do {
+            _ = try await expression()
+            XCTFail(
+                "\(label): the wire should have answered PERMISSION_DENIED", file: file, line: line)
+        } catch SFTPError.permissionDenied {
+        } catch {
+            XCTFail("\(label): \(error)", file: file, line: line)
+        }
+    }
+
     // MARK: - SQ-028: nine status codes and no errno
 
     /// `SQ-028`: `ENOSPC`, `EEXIST`, `ENOTEMPTY` and `EXDEV` all arrive as a bare

@@ -413,6 +413,11 @@ public struct ServerProfile: Sendable, Equatable {
         SFTPServerExtensionsMirror(names: extensions)
     }
 
+    /// Whether the helper watches with kqueue here: `watch_kqueue.rs` on BSD and macOS,
+    /// `watch_inotify.rs` on Linux (`helper/src`). The two report a directory the account
+    /// cannot read differently (`SQ-091`).
+    public var helperWatchesWithKqueue: Bool { !unameSM.hasPrefix("Linux") }
+
     /// True where an rc file can put bytes in front of the SFTP `VERSION` reply, which
     /// makes `sftp(1)` fail with "Received message too long" and forces our client onto an
     /// exec channel (`SQ-014`).
