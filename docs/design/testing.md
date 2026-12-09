@@ -609,6 +609,8 @@ fault they apply.
 | F15 | An overlapping path change leaves no location without a path |
 | F16 | The attended window ignores the wall clock |
 | F17 | A read's deadline counts the time asleep |
+| F19 | A stop only the user can end disconnects the domain |
+| F20 | The domain reconnects when the location can connect |
 
 ### G - eviction and pinning
 

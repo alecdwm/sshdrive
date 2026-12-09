@@ -262,6 +262,10 @@ public actor ConnectionGate {
     /// value is never sent again. A later refusal replaces it and a connection clears it;
     /// any other failure says nothing about the item and leaves it.
     private var lastRefusedSecret: String?
+    /// Set when the user cleared the last stop (`clearStopAndConnect`) and cleared by the
+    /// next failure, so a stop the user has acted on no longer holds the domain
+    /// disconnected while the attempt it asked for runs.
+    private var stopClearedByUser = false
     /// Counters for `debug breaker`.
     public private(set) var attempts = 0
     public private(set) var failFastCalls = 0
@@ -311,6 +315,10 @@ public actor ConnectionGate {
     /// Called when a connection that was up is dropped, so `status` and the log can say
     /// so straight away rather than at the next call.
     public var onDisconnected: (@Sendable (String, String) async -> Void)?
+    /// Called after every failed attempt and when the user clears a stop, which is when
+    /// `disconnectionReason` can change other than by a connection coming up.
+    /// `DomainManager` disconnects or reconnects the domain from here.
+    public var onStopChanged: (@Sendable (String) async -> Void)?
     /// How the gate reads presence for the re-arm's request trigger. Injected so a unit
     /// test never touches CoreGraphics.
     var presence: @Sendable () -> PresenceReading
@@ -345,6 +353,10 @@ public actor ConnectionGate {
 
     public func setOnDisconnected(_ hook: @escaping @Sendable (String, String) async -> Void) {
         onDisconnected = hook
+    }
+
+    public func setOnStopChanged(_ hook: @escaping @Sendable (String) async -> Void) {
+        onStopChanged = hook
     }
 
     /// Injected by a unit test, so the re-arm can be driven without CoreGraphics.
@@ -644,6 +656,7 @@ public actor ConnectionGate {
         }
         breaker.attemptFailed(classification, now: now, continuousNow: continuousNow)
         rearm.noteStop(classification)
+        stopClearedByUser = false
         scheduleRetry()
         if classification.stopsReconnection {
             Log.ssh.error(
@@ -654,6 +667,30 @@ public actor ConnectionGate {
                 "\(self.location.id, privacy: .public): connection attempt failed (\(classification.rawValue, privacy: .public)); \(self.breaker.description(now: self.now), privacy: .public)"
             )
         }
+        notifyStopChanged()
+    }
+
+    /// Off the actor, as the other hooks are: `DomainManager` answers it with File
+    /// Provider calls.
+    private func notifyStopChanged() {
+        let hook = onStopChanged
+        let id = location.id
+        Task { await hook?(id) }
+    }
+
+    /// The sentence the location's domain is disconnected with, or nil while it should
+    /// be connected (`DomainDisconnection`).
+    ///
+    /// It holds from the failed attempt that stopped the location until a connection
+    /// comes up or the user clears the stop, through any slow retry in between: a retry
+    /// that fails again changes nothing the user can see, and one that succeeds
+    /// reconnects the domain in the reconnect sequence.
+    public var disconnectionReason: String? {
+        guard connection == nil, !stopClearedByUser, let lastClassification else { return nil }
+        return DomainDisconnection.reason(
+            classification: lastClassification, lastError: lastFailureText,
+            unstoredSecrets: lastUnstoredSecrets, locationName: location.displayName,
+            host: location.host, port: location.port)
     }
 
     /// Makes the retry task agree with the breaker: asleep until the backoff ends, or
@@ -917,10 +954,16 @@ public actor ConnectionGate {
     /// the prompts asked for, and `sshdrive debug breaker <name> --connect`. A gate built
     /// anew, by `sshdrive agent restart` or by a `set` that drops the runtime, starts with
     /// no stop at all.
+    ///
+    /// The domain is reconnected straight away rather than when the attempt succeeds: the
+    /// user has acted on what it said. An attempt that meets the same stop disconnects it
+    /// again.
     public func clearStopAndConnect() async {
         breaker.clearStop()
         rearm.clear()
+        stopClearedByUser = true
         await connectInBackground(trigger: "an explicit reconnect")
+        notifyStopChanged()
     }
 
     /// The last thing that happens to a gate: every schedule cancelled, the attempt in

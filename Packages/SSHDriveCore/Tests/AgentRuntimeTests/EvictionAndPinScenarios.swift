@@ -1257,6 +1257,8 @@ extension AgentScenarios {
             case .domains: return "domains"
             case .addDomain: return "addDomain"
             case .removeDomain: return "removeDomain"
+            case .disconnect: return "disconnect"
+            case .reconnect: return "reconnect"
             case .signalEnumerator: return "signalEnumerator"
             case .signalErrorResolved: return "signalErrorResolved"
             case .signalCannotSynchronizeResolved: return "signalCannotSynchronizeResolved"

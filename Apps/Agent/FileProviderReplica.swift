@@ -22,10 +22,11 @@ import XPCProtocols
 struct FileProviderReplica: ReplicaControlling {
 
     /// A manager for the domain as the system has it. The manager keeps the domain
-    /// object it was made from, and a `disconnect(reason:options:)` or `reconnect()`
-    /// through it registers the domain again under that object's `displayName`: one made
-    /// from the identifier alone renames the mount to `SSHDrive-<UUID>`. The system's own
-    /// domain carries the location's nickname (gotcha 28).
+    /// object it was made from, and a `disconnect(reason:options:)` through it registers
+    /// the domain again under that object's `displayName`: one made from the identifier
+    /// alone renames the mount to `SSHDrive-<UUID>`, and a `reconnect()` keeps the new
+    /// name until the next `add(domain)` (`MQ-090`). The system's own domain carries the
+    /// location's nickname (gotcha 28).
     static func manager(_ locationID: String) async throws -> NSFileProviderManager {
         let identifier = NSFileProviderDomainIdentifier(rawValue: locationID)
         guard
@@ -44,7 +45,9 @@ struct FileProviderReplica: ReplicaControlling {
 
     func domains() async throws -> [ReplicaDomain] {
         try await NSFileProviderManager.domains().map {
-            ReplicaDomain(identifier: $0.identifier.rawValue, displayName: $0.displayName)
+            ReplicaDomain(
+                identifier: $0.identifier.rawValue, displayName: $0.displayName,
+                isDisconnected: $0.isDisconnected)
         }
     }
 
@@ -92,6 +95,19 @@ struct FileProviderReplica: ReplicaControlling {
         case .preserveDownloadedUserData: systemMode = .preserveDownloadedUserData
         }
         return try await NSFileProviderManager.remove(system, mode: systemMode)?.path
+    }
+
+    // MARK: Disconnecting
+
+    /// Always `.temporary`. Finder draws a "Delete" button for the domain beside the
+    /// reason of a permanent disconnect, the kind Apple's header keeps for a log-out
+    /// (`MQ-091`).
+    func disconnect(locationID: String, reason: String) async throws {
+        try await Self.manager(locationID).disconnect(reason: reason, options: .temporary)
+    }
+
+    func reconnect(locationID: String) async throws {
+        try await Self.manager(locationID).reconnect()
     }
 
     // MARK: Signals

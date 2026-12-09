@@ -12,14 +12,16 @@ to know: the agent reconnects on its own schedule, because the system barely ret
 | Browse a folder listed before, network down | Served from the system's replica; the refresh request gets `.serverUnreachable` and Finder shows the cached listing. |
 | Browse a never-listed folder, network down | `.serverUnreachable` at once; Finder shows the folder as unavailable. |
 | Save a file, network down | The system stores it locally, marks it "waiting to upload" and calls `modifyItem` again on retry. The agent fails fast until it can connect, then the flush goes through. |
-| Network returns | The agent's `NWPathMonitor` fires, a connection attempt runs, and on success the agent calls `signalErrorResolved(.serverUnreachable)` on every domain, then `signalEnumerator` for the working set, then `reconnect()` if `disconnect(reason:)` had been used. |
+| Network returns | The agent's `NWPathMonitor` fires, a connection attempt runs, and on success the agent calls `reconnect()` on a domain the system holds disconnected, then `signalErrorResolved(.serverUnreachable)`, then `signalEnumerator` for the working set. |
 | Laptop wakes from sleep | Same path as network returns; the masters were already dropped at the will-sleep message ([ssh](ssh.md#dead-connections)). A connection still held on wake - the Mac slept without the message - is checked with one round trip and replaced if it does not answer within 10 s. A dark wake sends no message at all, and the agent's own look at its clocks runs the same path ([A sleep with no power message](#a-sleep-with-no-power-message)). |
 | Agent not running | The domain shows a disconnect message ([extension](extension.md)); everything already cached keeps working. |
 
 !!! warning "`signalErrorResolved` is what flushes the queue"
     It is the only call that makes the system retry pending uploads and fetches (MQ-037,
     gotcha 58). Neither reconnecting on its own nor `signalEnumerator` for the working set wakes the
-    flush. The working-set signal is still sent, for the working set.
+    flush. The working-set signal is still sent, for the working set. A save made while the domain
+    was disconnected is the exception: the system never offered it, and `reconnect()` does
+    ([When `disconnect(reason:)` is used](#when-disconnectreason-is-used)).
 
 ## What the system does while we are down
 
@@ -42,19 +44,50 @@ and both the extension and the agent clear the backoff explicitly.
 ## When `disconnect(reason:)` is used
 
 Network outages do not disconnect the domain: throwing `.serverUnreachable` is enough and keeps it
-writable. The agent calls `disconnect` with a human message only where retrying is pointless until
-the user acts:
+writable. A domain is disconnected only while retrying is pointless until the user acts:
 
-- a refused prompt;
-- a changed host key;
+- the server refused a password the askpass gave it (`passwordRefused`);
+- the server's host key changed;
 - a root that no longer canonicalises to what `add` recorded ([security](security.md));
-- the agent missing.
+- the agent is missing, which the extension handles itself ([extension](extension.md)).
 
-A stop caused by the authentication deadline ([secrets](secrets.md)) does **not** disconnect the
-domain. Requests keep arriving and fail fast with `.serverUnreachable` while the location is
-stopped (MQ-038), and the first one that arrives while the user is present re-arms the attempt, so
-the domain has to stay connected for that trigger to exist. `sshdrive status` carries the
-explanation in that case.
+The agent disconnects with `.temporary` and the sentence `sshdrive status` gives for the same
+stop: the breaker's, or the unstored-secret advice, for a refused password, with the location's
+name quoted as a shell needs it, and for a changed key the `ssh-keygen -R` command followed by
+`sshdrive auth` (`DomainDisconnection`). While the domain is disconnected the system answers
+every request for it itself, failing it `FP -1004` with the sentence attached, and starts no
+extension: a downloaded file still opens, a fetch fails `ETIMEDOUT`, a folder never listed
+fails, and a save or a new file succeeds on the Mac and waits. Finder draws the sentence across
+the top of the mount's window, cut off at the window's width (MQ-091). A disconnect without
+`.temporary`, the kind Apple's header keeps for a log-out, also draws a "Delete “SSH Drive”…"
+button beside it.
+
+A refused key and a host key `known_hosts` does not hold are retried on the slow schedule, so
+their domain stays connected and `status` explains them. A stop caused by the authentication
+deadline ([secrets](secrets.md)) does **not** disconnect the domain either. Requests keep
+arriving and fail fast with `.serverUnreachable` while the location is stopped (MQ-038), and the
+first one that arrives while the user is present re-arms the attempt, so the domain has to stay
+connected for that trigger to exist. `sshdrive status` carries the explanation in that case.
+
+The domain is reconnected by:
+
+- **a connection coming up.** `reconnect()` is a step of the reconnect sequence, ahead of
+  `signalErrorResolved`, and offers the saves the system held while the domain was
+  disconnected at once: the first arrived 0.1 s after it (MQ-091);
+- **the user acting.** `sshdrive auth` and `sshdrive debug breaker <name> --connect` clear the
+  stop and reconnect the domain straight away, and an attempt that meets the same refusal
+  disconnects it again. A `set` and `sshdrive agent restart` build a new gate, which has no
+  stop;
+- **a new runtime.** Whenever the agent starts a runtime, and after every `add(domain)`, which
+  lifts a disconnect on its own (MQ-091), it asks the system for the domain's state and
+  reconnects a domain disconnected by anyone while its gate has no stop: one an agent that was
+  killed left behind, or the extension's;
+- **the agent exiting.** It reconnects every domain it disconnected. A disconnect outlives the
+  agent (MQ-091), and while one lasts no extension runs that could say the agent is missing.
+
+A retry that meets the same stop leaves the disconnect alone. One that meets another stop
+reconnects the domain and disconnects it again with the new sentence, because Finder keeps
+drawing the first sentence a domain was disconnected with until it is reconnected (MQ-091).
 
 ## Failing fast: the gating rules
 

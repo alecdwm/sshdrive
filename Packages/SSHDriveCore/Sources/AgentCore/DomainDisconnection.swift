@@ -1,0 +1,57 @@
+import Foundation
+import SSHProcess
+
+/// The stops that disconnect a location's File Provider domain, and the sentence the
+/// domain shows while one lasts (docs/design/offline.md).
+///
+/// A disconnect is for a stop that only the user can end: the server refused a password
+/// the askpass gave it, or its host key changed. While the domain is disconnected the
+/// system answers every request for it itself, draws the sentence across the top of the
+/// mount's Finder window, serves what is downloaded and queues every write, and the
+/// extension is not started at all (`MQ-091`). Every other stop leaves the domain
+/// connected. A refused key and a host key `known_hosts` does not hold are retried on the
+/// slow schedule. A deadline stop is re-armed by a request that arrives with the user
+/// present, so its requests have to keep arriving (`MQ-038`).
+///
+/// The sentence is the one `sshdrive status` gives for the same stop: the unstored-secret
+/// advice, or the breaker's own sentence, for a refused password, and the host-key advice
+/// with its commands for a changed key. Finder cuts it at the width of the window, so
+/// each starts with what happened.
+public enum DomainDisconnection {
+
+    /// The sentence a stop disconnects the domain with, or nil for a stop that leaves it
+    /// connected.
+    ///
+    /// - Parameters:
+    ///   - lastError: the failed attempt's own text, `ssh`'s stderr included, which is
+    ///     what tells a changed host key from one `known_hosts` does not hold.
+    ///   - unstoredSecrets: the stored-answer accounts the attempt's prompts found
+    ///     nothing under (`UnstoredSecretAdvice`).
+    ///   - host: the location's host, with `port`, for the `ssh-keygen -R` name when
+    ///     `ssh`'s own sentence does not give one (`HostKeyAdvice`).
+    public static func reason(
+        classification: SSHExitClassification, lastError: String?, unstoredSecrets: [String],
+        locationName: String, host: String, port: Int?
+    ) -> String? {
+        switch classification {
+        case .passwordRefused:
+            if let advice = UnstoredSecretAdvice.sentence(
+                classification: classification, unstoredSecrets: unstoredSecrets,
+                locationName: locationName)
+            {
+                return advice
+            }
+            return CircuitBreaker.Reason.stopped(classification).sentence
+                .replacingOccurrences(
+                    of: "<name>", with: UnstoredSecretAdvice.argument(locationName))
+        case .hostKeyFailed:
+            guard let lastError, HostKeyAdvice.isChangedKey(lastError),
+                let advice = HostKeyAdvice.advice(
+                    lastError: lastError, host: host, port: port, locationName: locationName)
+            else { return nil }
+            return advice.problem + " " + advice.commands.joined(separator: ", then ")
+        default:
+            return nil
+        }
+    }
+}

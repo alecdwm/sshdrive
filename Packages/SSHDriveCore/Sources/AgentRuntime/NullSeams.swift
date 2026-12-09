@@ -28,6 +28,8 @@ struct UnconfiguredReplica: ReplicaControlling {
         complain("removeDomain")
         return nil
     }
+    func disconnect(locationID: String, reason: String) async throws { complain("disconnect") }
+    func reconnect(locationID: String) async throws { complain("reconnect") }
     func signalEnumerator(locationID: String, container: ProviderItemIdentifier) async throws {
         complain("signalEnumerator")
     }

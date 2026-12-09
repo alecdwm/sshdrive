@@ -76,6 +76,13 @@ Settings › General › Login Items - the extension calls
 Every call then returns `.serverUnreachable`. The next successful XPC connection reconnects and
 lifts the disconnect. `sshdrive doctor` checks the login item and prints the same instruction.
 
+The agent disconnects a domain too, while its location is stopped on something only the user can
+end, and lifts an extension's disconnect it finds when it starts
+([offline](offline.md#when-disconnectreason-is-used)). The system starts no extension for a
+disconnected domain (MQ-091), so a new instance never meets the agent's disconnect. An instance
+that was already running and gets a reply reconnects the domain, and the agent disconnects it
+again at the next request that reaches it.
+
 A connection that *invalidates* is not the same thing: the system kills idle extension instances
 and the connection invalidates as part of that teardown, so disconnecting from the invalidation
 handler leaves the domain disconnected for good (`MQ-073`).

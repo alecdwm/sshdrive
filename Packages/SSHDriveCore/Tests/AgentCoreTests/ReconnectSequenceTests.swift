@@ -30,6 +30,17 @@ final class ReconnectSequenceTests: XCTestCase {
             ReconnectSequence.indexOf(.signalErrorResolved))
     }
 
+    /// A disconnected domain's requests are answered by the system and never reach the
+    /// extension, so the domain is reconnected before either signal is sent (`MQ-091`).
+    func testTheDomainIsReconnectedBeforeTheSignals() {
+        XCTAssertLessThan(
+            ReconnectSequence.indexOf(.applyConnection),
+            ReconnectSequence.indexOf(.reconnectDomain))
+        XCTAssertLessThan(
+            ReconnectSequence.indexOf(.reconnectDomain),
+            ReconnectSequence.indexOf(.signalErrorResolved))
+    }
+
     /// Every step runs exactly once, and nothing has been left out of the sequence the
     /// agent drives.
     func testEveryStepAppearsExactlyOnce() {

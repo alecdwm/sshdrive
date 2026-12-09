@@ -66,12 +66,10 @@ re-fetched, and a pending upload stays pending and still flushes. So `set nickna
 refused nor cache-dropping ([the CLI](cli.md)).
 
 A manager made with `NSFileProviderManager(for:)` keeps the domain object it was given, and a
-`disconnect(reason:options:)` or `reconnect()` through it registers the domain again under that
-object's `displayName`: through a manager made from the identifier alone, `reconnect()` renamed
-the mount to `SSHDrive-<UUID>`. So the agent makes every manager from the system's own domain, out
-of `NSFileProviderManager.domains()`, which carries the nickname. A temporary disconnect and a
-reconnect through such a manager kept the mount's name, its listing and what was downloaded, and a
-write made afterwards reached the server (macOS 27.2, 2026-12-09).
+`disconnect(reason:options:)` through it registers the domain again under that object's
+`displayName`: one made from the identifier alone renames the mount to `SSHDrive-<UUID>` until the
+next `add(domain)` (MQ-090). So the agent makes every manager from the system's own domain, out of
+`NSFileProviderManager.domains()`, which carries the nickname.
 
 ## Reusing `~/.ssh/config`
 

@@ -19,6 +19,12 @@ public enum ReconnectStep: String, Sendable, Equatable, CaseIterable {
     case applyCapabilities
     /// Tier 2's exec channel, and the full sweep every reconnect owes.
     case reopenHelperStream
+    /// `reconnect()`, for a domain the system holds disconnected: one a refused password
+    /// or a changed host key had disconnected, the extension's when it could not reach the
+    /// agent, or one an agent that has exited left behind. It comes before the signals
+    /// because the system answers every request of a disconnected domain itself, and the
+    /// reconnect is what offers the queued writes again (`MQ-091`).
+    case reconnectDomain
     /// The system's cue to retry the uploads and fetches it queued
     /// (docs/design/offline.md).
     case signalErrorResolved
@@ -42,7 +48,7 @@ public enum ReconnectStep: String, Sendable, Equatable, CaseIterable {
 public enum ReconnectSequence {
     public static let steps: [ReconnectStep] = [
         .applyConnection, .applyCapabilities, .reopenHelperStream,
-        .signalErrorResolved, .signalWorkingSet,
+        .reconnectDomain, .signalErrorResolved, .signalWorkingSet,
     ]
 
     /// Every step runs exactly once, and the helper's stream is re-opened after the
