@@ -27,8 +27,8 @@ swift test
 cd ../../helper && cargo test && cargo clippy -- -D warnings
 ```
 
-No Mac, no VM, no network, no testbed, no `docker compose`. The run is 971 XCTest tests with 41
-skipped, 230 swift-testing tests in sixteen suites, and 69 crate tests for the helper. 39 of the
+No Mac, no VM, no network, no testbed, no `docker compose`. The run is 1095 XCTest tests with 40
+skipped, 348 swift-testing tests in twenty suites, and 85 crate tests for the helper. 39 of the
 skips are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on
 `SSHDRIVE_TESTBED=1`. The testbed answers the build VM and nothing else, so they are inert here.
 The other is the real keychain round trip, which Linux does not have.
@@ -77,9 +77,9 @@ reviewer should be able to read any file there in one sitting and find no branch
 
 | Target | Files | Lines | What is in it |
 |---|---|---|---|
-| `Apps/Agent` | 10 | 2,126 | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
-| `Apps/FileProvider` | 5 | 979 | [the extension](extension.md): `NSFileProviderReplicatedExtension`, the enumerator and observer adapters, `NSFileProviderItem` over an `ItemView`, the `NSXPCConnection` half |
-| `Apps/CLI` | 8 | 2,736 | argument parsing, output formatting, the XPC client |
+| `Apps/Agent` | 10 | 2,178 | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
+| `Apps/FileProvider` | 5 | 1,024 | [the extension](extension.md): `NSFileProviderReplicatedExtension`, the enumerator and observer adapters, `NSFileProviderItem` over an `ItemView`, the `NSXPCConnection` half |
+| `Apps/CLI` | 8 | 2,858 | argument parsing, output formatting, the XPC client |
 | `Apps/Askpass` | 1 | 97 | one prompt relayed to the agent |
 
 A new rule the extension follows belongs in `ProviderCore` with a scenario. A new rule the agent
@@ -464,8 +464,8 @@ probe's ten-second handshake or C3's three seconds, where five-second steps take
 
 ## The quirk catalogue
 
-`docs/quirks/` is the inventory of measured behaviour: [macos.md](../quirks/macos.md) (87 rows)
-and [servers.md](../quirks/servers.md) (84). [The catalog's README](../quirks/README.md) has the
+`docs/quirks/` is the inventory of measured behaviour: [macos.md](../quirks/macos.md) (96 rows)
+and [servers.md](../quirks/servers.md) (90). [The catalog's README](../quirks/README.md) has the
 row format and the steps that turn a measurement into a model rule and a scenario.
 
 `MQ` rows are keyed to a macOS version. `SQ` rows are keyed to a testbed service or a real server,
@@ -516,11 +516,10 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 177 ids in the fifteen families A to Q, and 162 of them are named in `Tests/`. The
-fifteen that are not are the outstanding work: `C3`-`C6`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`, `K8`,
-`L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does not
-name the id. The R family's rows are the resilience suite's, named after the
-fault they apply.
+There are 264 ids in the fifteen families A to Q, and 248 of them are named in `Tests/`. The
+sixteen that are not are the outstanding work: `C3`-`C6`, `D7`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`,
+`K8`, `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does
+not name the id. The R family's rows are the resilience suite's, named after the fault they apply.
 
 | Family | Covers | Design |
 |---|---|---|
