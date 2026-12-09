@@ -336,6 +336,7 @@ enum IndexReconcile {
         permissions: PermissionsMode,
         identity: ServerIdentity,
         replica: any ReplicaControlling,
+        container: GroupContainer,
         deadline: TimeInterval = 300,
         itemCap: Int = 500_000
     ) async -> Report {
@@ -574,7 +575,8 @@ enum IndexReconcile {
             if report.hitLimit != nil { break }
         }
 
-        restorePins(locationID: locationID, writer: writer, report: &report)
+        restorePins(
+            locationID: locationID, container: container, writer: writer, report: &report)
 
         if let limit = report.hitLimit {
             // A walk that stopped early has left paths without rows, and those will be
@@ -706,9 +708,10 @@ enum IndexReconcile {
     /// defensively and does nothing at all if it is missing or unparseable, because an
     /// index rebuilt on an older install may have no sidecar at all.
     private static func restorePins(
-        locationID: String, writer: IndexWriter, report: inout Report
+        locationID: String, container: GroupContainer, writer: IndexWriter,
+        report: inout Report
     ) {
-        guard let url = try? GroupContainer.pinsURL(locationID: locationID),
+        guard let url = try? container.pinsURL(locationID: locationID),
             let data = try? Data(contentsOf: url)
         else { return }
         guard let markers = parsePins(data), !markers.isEmpty else {

@@ -21,8 +21,8 @@ public final class ConfigAccess: @unchecked Sendable {
         self.store = store
     }
 
-    public convenience init() throws {
-        self.init(store: try ConfigStore())
+    public convenience init(container: GroupContainer) throws {
+        self.init(store: try ConfigStore(container: container))
     }
 
     public func load() async throws -> ConfigFile {

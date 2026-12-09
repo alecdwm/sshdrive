@@ -30,19 +30,18 @@ import XPCProtocols
 extension AgentScenarios {
 
     /// `.serialized` is stated here as well as inherited from `AgentScenarios`, because
-    /// two of the things this suite installs are **process-wide** and a second test
-    /// running beside it would silently take them: `SSHProcess.sshBinaryPath`, which
-    /// decides which stub *every* `ssh` in the process is, and
-    /// `Config.GroupContainer.locator`.
+    /// what this suite installs is **process-wide** and a second test running beside it
+    /// would silently take it: `SSHProcess.sshBinaryPath`, which decides which stub
+    /// *every* `ssh` in the process is.
     @Suite(.serialized) struct AddFlowScenarios {
 
         // MARK: - The bed
 
         /// One agent, one `ssh`, one server, one terminal.
         ///
-        /// Three of these are process-wide and must be put back: `SSHProcess.sshBinaryPath`
-        /// (the stub), `Config.GroupContainer.locator` (the harness's own) and the askpass
-        /// mailbox's poller thread. `tearDown()` is what a scenario `defer`s.
+        /// Two of these are process-wide and must be put back: `SSHProcess.sshBinaryPath`
+        /// (the stub) and the askpass mailbox's poller thread. `tearDown()` is what a
+        /// scenario `defer`s.
         final class Bed: @unchecked Sendable {
             let stub: FakeSSH
             let server: FakeSFTPServer
@@ -2152,7 +2151,8 @@ extension AgentScenarios.AddFlowScenarios {
             "Q22: set -v names what was deleted")
         #expect(try bed.store.accounts() == [nas], "Q22: no location names or can use lab's")
 
-        let onDisk = try ConfigStore(url: GroupContainer.configURL()).load().locations
+        let container = bed.harness.environment.container
+        let onDisk = try ConfigStore(url: container.configURL()).load().locations
         #expect(onDisk == [docs], "Q22: config.json is as it was")
         #expect(try await bed.locations == [docs])
         let removedDomain = {
@@ -2178,7 +2178,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(!removedDomain(), "Q22: remote-path's teardown did not run")
         #expect(
             FileManager.default.fileExists(
-                atPath: try GroupContainer.indexURL(locationID: docs.id).path),
+                atPath: try container.indexURL(locationID: docs.id).path),
             "Q22: and the index is where it was")
 
         let again = ScriptedTerminal([

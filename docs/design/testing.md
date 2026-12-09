@@ -151,11 +151,13 @@ Two protocols sit beside the fifteen: `TerminalRelaying` (the CLI as the collect
 it, one note and one prompt; `ScriptedTerminal` off Darwin) and `LiveConnection` (an
 `SFTPTransport` the gate hands out or does not).
 
-`AgentEnvironment` also carries one value, `controlSocketDirectory`: the only directory the orphan
-sweep and the stray-master sweep act on. The agent's is the per-user `$TMPDIR`; `AgentHarness`
-gives each harness a directory inside its own container, because those sweeps kill `ssh`
-processes by the control path on their command line, and the real directory holds the masters of
-an installed agent and of every suite running alongside.
+`AgentEnvironment` also carries two values. `container` is the group container the agent keeps
+`config.json` and every location's files in: the app group's own in the agent, and a temporary
+directory of the harness's own in a scenario. `controlSocketDirectory` is the only directory the
+orphan sweep and the stray-master sweep act on. The agent's is the per-user `$TMPDIR`;
+`AgentHarness` gives each harness a directory inside its own container, because those sweeps kill
+`ssh` processes by the control path on their command line, and the real directory holds the
+masters of an installed agent and of every suite running alongside.
 
 `DomainManager` is also handed the `ConfigAccess` it reads and writes `config.json` through.
 `AgentHarness` gives it a `ConfigStore` whose writer `configWritable` can stop, so a scenario sees
@@ -186,11 +188,12 @@ Details that matter when writing a scenario:
 
 `AgentRuntimeTestSupport` is the in-memory half: the fakes above plus `AgentHarness`, which gives
 a scenario an `AgentEnvironment` it can drive, a `DomainManager` on it, a real SQLite index and a
-temporary directory standing in for the group container. `Config.GroupContainer` is process-wide,
-so each harness installs its locator when it is made and the next one replaces it, and the suites
-that use it are `.serialized`. The container goes when the test that made it ends: a trait on
-`AgentScenarios` runs `AgentHarness.removeContainers()` after every test, because a harness a
-closure or a parked task still holds is never released and `deinit` would never run.
+temporary directory standing in for the group container. The container is one of the seams,
+`AgentEnvironment.container`, so a harness's agent works in its own container and in no other, a
+task a finished test left parked included. The container goes when the test that made it ends: a
+trait on `AgentScenarios` runs `AgentHarness.removeContainers()` after every test, because a
+harness a closure or a parked task still holds is never released and `deinit` would never run. A
+task that outlives its container looks it up, finds none and fails.
 
 ## `SystemModel`
 

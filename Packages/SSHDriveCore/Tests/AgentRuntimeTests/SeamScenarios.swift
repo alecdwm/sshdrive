@@ -214,7 +214,7 @@ extension AgentScenarios {
 
             let transport = try await SSHBackedTransport.establish(
                 master: master, location: location, uploadTag: "t0000000",
-                clock: harness.clock)
+                capabilityCache: harness.capabilityCache, clock: harness.clock)
 
             #expect(await master.sftpOpened == 3, "channel 1, then the probe's two")
             #expect(transport.budget == .unrestricted)
@@ -222,7 +222,7 @@ extension AgentScenarios {
             #expect(await master.execOpened == 1, "one server probe")
             #expect(!transport.probe.hasShellAccess)
             #expect(transport.execMaster != nil)
-            #expect(CapabilityCache.channelBudget(locationID: location.id) == .unrestricted)
+            #expect(harness.capabilityCache.channelBudget(locationID: location.id) == .unrestricted)
             let names = try await transport.readdir(.root).map(\.name)
             #expect(names.contains(Data("hello.txt".utf8)))
             await transport.shutdown()
@@ -244,7 +244,8 @@ extension AgentScenarios {
             let attempt = Task {
                 try await SSHBackedTransport.establish(
                     master: master, location: location, uploadTag: "t0000000",
-                    clock: clock, sftpConfiguration: configuration)
+                    capabilityCache: harness.capabilityCache, clock: clock,
+                    sftpConfiguration: configuration)
             }
             let start = clock.now()
             try await Self.drive(clock) { await master.shutdowns > 0 }
@@ -269,7 +270,8 @@ extension AgentScenarios {
             let attempt = Task {
                 try await SSHBackedTransport.establish(
                     master: master, location: location, uploadTag: "t0000000",
-                    clock: clock, sftpConfiguration: configuration)
+                    capabilityCache: harness.capabilityCache, clock: clock,
+                    sftpConfiguration: configuration)
             }
             let start = clock.continuousTime()
             try await Self.drive(clock) { clock.continuousTime() - start >= 10 }

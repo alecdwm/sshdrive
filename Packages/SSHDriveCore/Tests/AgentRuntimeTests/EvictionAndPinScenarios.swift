@@ -599,7 +599,7 @@ extension AgentScenarios {
             #expect(pins.count == 2, "G11: a marker per *change*, not per kept path")
 
             // The sidecar beside the index holds the same list (docs/design/item-index.md).
-            let sidecarURL = try GroupContainer.pinsURL(locationID: nasID)
+            let sidecarURL = try harness.environment.container.pinsURL(locationID: nasID)
             let sidecar = try #require(
                 try JSONSerialization.jsonObject(with: try Data(contentsOf: sidecarURL))
                     as? [String: Any])
@@ -852,7 +852,8 @@ extension AgentScenarios {
                 !(try await runtime.dumpRoots()).contains { $0.path == path.bytes },
                 "\(what): no stored root at the path")
             let sidecar = try JSONSerialization.jsonObject(
-                with: try Data(contentsOf: try GroupContainer.pinsURL(locationID: id)))
+                with: try Data(
+                    contentsOf: try harness.environment.container.pinsURL(locationID: id)))
             #expect(
                 Self.markerPairs(sidecar as? [String: Any] ?? [:]).isEmpty,
                 "\(what): pins.json was rewritten without it")

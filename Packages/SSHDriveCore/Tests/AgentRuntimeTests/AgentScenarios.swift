@@ -3,9 +3,11 @@ import Testing
 
 /// Every agent-side scenario, in one serialized tree.
 ///
-/// `Config.GroupContainer`'s locator is process-wide - it is the app group container, and
-/// a process has one - so two harnesses cannot be up at the same time. `.serialized` on
-/// the outer suite is recursive, so it covers the nested suites as well.
+/// Each harness's agent works in a group container of its own, but a few things it
+/// installs are process-wide - `AgentRuntimeBootstrap.install`, the log backend a
+/// scenario captures, `SSHProcess.sshBinaryPath` - so two harnesses cannot be up at the
+/// same time. `.serialized` on the outer suite is recursive, so it covers the nested
+/// suites as well.
 ///
 /// `.removesHarnessContainers` is recursive too: every test in the tree ends by removing
 /// the group container of each `AgentHarness` it made, pass or fail, released or not.

@@ -84,7 +84,7 @@ public actor DomainManager {
                 store: environment.secrets,
                 askpassPath: AskpassEnvironment.askpassPath(
                     forExecutableAt: environment.bundle.executableURL))
-        self.config = config ?? (try? ConfigAccess())
+        self.config = config ?? (try? ConfigAccess(container: environment.container))
     }
 
     /// Loads config.json and brings up a runtime, and a domain, for every mounted
@@ -209,7 +209,7 @@ public actor DomainManager {
     /// this pass already sees. Only names that parse as a UUID are touched, because a
     /// location id is one and the container is not ours alone to tidy.
     private func removeStrandedIndexDirectories(_ config: ConfigAccess) async {
-        guard let parent = try? GroupContainer.domainsURL() else { return }
+        guard let parent = try? environment.container.domainsURL() else { return }
         let removed: [String]
         do {
             removed = try await config.withLoaded { file in
@@ -307,7 +307,7 @@ public actor DomainManager {
     }
 
     private func startRuntime(for location: Location) async throws -> LocationRuntime {
-        try GroupContainer.createDomainDirectory(locationID: location.id)
+        try environment.container.createDomainDirectory(locationID: location.id)
         let transport: any SFTPTransport
         // The `<mac8>` in an upload temp file's name: the first eight hex digits of the
         // identifier minted once per install, so every temp file says which Mac made it.
@@ -344,8 +344,8 @@ public actor DomainManager {
         let runtime = try LocationRuntime(
             location: location,
             transport: transport,
-            indexURL: try GroupContainer.indexURL(locationID: location.id),
-            backupURL: try GroupContainer.indexBackupURL(locationID: location.id),
+            indexURL: try environment.container.indexURL(locationID: location.id),
+            backupURL: try environment.container.indexBackupURL(locationID: location.id),
             macID: macID,
             environment: environment)
         try await runtime.start()
@@ -951,7 +951,7 @@ public actor DomainManager {
             if let ssh = live as? SSHBackedTransport {
                 if let answer = await ssh.recheckChannelBudget() {
                     inconclusiveBudgetRechecks[locationID] = nil
-                    CapabilityCache.store(answer, locationID: locationID)
+                    environment.capabilityCache.store(answer, locationID: locationID)
                     left.budget = false
                     switch ReconnectSequence.budgetRecheckAction(
                         current: live.budget.concurrentChannels,
@@ -1001,7 +1001,9 @@ public actor DomainManager {
                     Log.agent.notice(
                         "\(locationID, privacy: .public): the server probe answered on the re-check")
                     await reapplyCapabilities(locationID: locationID, runtime: runtime)
-                } else if CapabilityCache.channelBudgetIsSuspect(locationID: locationID) {
+                } else if environment.capabilityCache.channelBudgetIsSuspect(
+                    locationID: locationID)
+                {
                     // Refused a session: the budget is measured again on the next pass.
                     left.budget = true
                 }

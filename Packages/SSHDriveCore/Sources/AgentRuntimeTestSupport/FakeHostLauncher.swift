@@ -48,7 +48,7 @@ public final class FakeHostLauncher: TransportLauncher, @unchecked Sendable {
 
     public func connect(
         location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
-        uploadTag: String, reprobeChannels: Bool
+        uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
     ) async throws -> any LiveConnection {
         switch host.connect() {
         case .connected(let master):
@@ -56,8 +56,8 @@ public final class FakeHostLauncher: TransportLauncher, @unchecked Sendable {
             lock.withLock { _connectedUptimes.append(now) }
             return try await SSHBackedTransport.establish(
                 master: master, location: location, uploadTag: uploadTag,
-                reprobeChannels: reprobeChannels, clock: clock,
-                sftpConfiguration: sftpConfiguration)
+                reprobeChannels: reprobeChannels, capabilityCache: capabilityCache,
+                clock: clock, sftpConfiguration: sftpConfiguration)
         case let .failed(stderr, status, after):
             if after > 0 { await clock.sleep(seconds: after) }
             throw SSHProcessError.connectionFailed(

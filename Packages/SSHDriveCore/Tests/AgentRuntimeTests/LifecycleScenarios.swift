@@ -545,7 +545,7 @@ extension AgentScenarios {
 
             // Unreadable: the bytes of a config cut short. A fresh store, so nothing cached
             // from the writes above stands in for the file.
-            let configURL = try GroupContainer.configURL()
+            let configURL = try harness.environment.container.configURL()
             let whole = try Data(contentsOf: configURL)
             try whole.prefix(whole.count / 2).write(to: configURL)
             await harness.manager.startLocations(ConfigAccess(store: ConfigStore(url: configURL)))
@@ -570,15 +570,15 @@ extension AgentScenarios {
             try await harness.manager.mutateConfiguration { file in
                 for index in file.locations.indices { file.locations[index].mounted = false }
             }
-            let ownedDirectory = try GroupContainer.createDomainDirectory(locationID: owned.id)
-            let strandedDirectory = try GroupContainer.createDomainDirectory(
+            let ownedDirectory = try harness.environment.container.createDomainDirectory(locationID: owned.id)
+            let strandedDirectory = try harness.environment.container.createDomainDirectory(
                 locationID: UUID().uuidString)
             try Data("index".utf8).write(to: strandedDirectory.appendingPathComponent("index.sqlite"))
-            let foreign = try GroupContainer.domainsURL().appendingPathComponent("notes")
+            let foreign = try harness.environment.container.domainsURL().appendingPathComponent("notes")
             try FileManager.default.createDirectory(at: foreign, withIntermediateDirectories: true)
             func exists(_ url: URL) -> Bool { FileManager.default.fileExists(atPath: url.path) }
 
-            let configURL = try GroupContainer.configURL()
+            let configURL = try harness.environment.container.configURL()
             let whole = try Data(contentsOf: configURL)
             try whole.prefix(whole.count / 2).write(to: configURL)
             await harness.manager.startLocations(ConfigAccess(store: ConfigStore(url: configURL)))

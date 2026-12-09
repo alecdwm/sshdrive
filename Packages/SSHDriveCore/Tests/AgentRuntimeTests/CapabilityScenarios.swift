@@ -122,7 +122,7 @@ extension AgentScenarios {
         @Test func n5TheReportNamesTheServerAndStatesItsFacts() async throws {
             let harness = try AgentHarness()
             let tailscale = try await harness.addLocation(nickname: "ts", host: "ts-node")
-            Self.cacheProbe(of: .tailscaleSSH, locationID: tailscale.id)
+            Self.cacheProbe(of: .tailscaleSSH, locationID: tailscale.id, in: harness.capabilityCache)
 
             let rows = try await harness.control("status", ["name": "ts"])
             let row = try #require((rows["locations"] as? [[String: Any]])?.first)
@@ -155,7 +155,7 @@ extension AgentScenarios {
                 ("deb", ServerProfile.debian), ("owner", ServerProfile.ownerDebian),
             ] {
                 let location = try await harness.addLocation(nickname: nickname, host: nickname)
-                Self.cacheProbe(of: profile, locationID: location.id)
+                Self.cacheProbe(of: profile, locationID: location.id, in: harness.capabilityCache)
                 let rows = try await harness.control("status", ["name": nickname])
                 let row = try #require((rows["locations"] as? [[String: Any]])?.first)
                 let capabilities = try #require(row["capabilities"] as? [String: Any])
@@ -174,7 +174,7 @@ extension AgentScenarios {
             // not identified keeps the report's original wording (docs/design/cli.md),
             // because for all we know it *is* an old OpenSSH that could be upgraded.
             let unknown = try await harness.addLocation(nickname: "mystery", host: "mystery")
-            CapabilityCache.storeProbe(
+            harness.capabilityCache.storeProbe(
                 Self.shellProbe, extensions: [.posixRename],
                 advertised: ["posix-rename@openssh.com"], locationID: unknown.id)
             let mystery = try await harness.control("status", ["name": "mystery"])
@@ -282,7 +282,7 @@ extension AgentScenarios {
             await harness.quiesceConnects()
 
             // Captured by the connection, from `FakeTransport`'s 4 GiB / 2 GiB free.
-            let stored = try #require(CapabilityCache.freeSpace(locationID: location.id))
+            let stored = try #require(harness.capabilityCache.freeSpace(locationID: location.id))
             #expect(stored.totalBytes == 4096 * (1 << 20))
             #expect(stored.freeBytes == 4096 * (1 << 19))
             #expect(stored.capturedAt == harness.clock.now())
@@ -301,7 +301,7 @@ extension AgentScenarios {
             let old = ServerFreeSpace(
                 freeBytes: stored.freeBytes, totalBytes: stored.totalBytes,
                 capturedAt: harness.clock.now() - 2 * 3600)
-            CapabilityCache.storeFreeSpace(old, locationID: location.id)
+            harness.capabilityCache.storeFreeSpace(old, locationID: location.id)
             rows = try await harness.control("status", ["name": "nas"])
             capabilities = try #require(
                 ((rows["locations"] as? [[String: Any]])?.first)?["capabilities"] as? [String: Any])
@@ -312,21 +312,23 @@ extension AgentScenarios {
             // `--probe` is the one command that may ask the server, so it is what refreshes
             // the figure: the stored timestamp moves to now.
             _ = try await harness.control("status", ["name": "nas", "probe": "true"])
-            let refreshed = try #require(CapabilityCache.freeSpace(locationID: location.id))
+            let refreshed = try #require(harness.capabilityCache.freeSpace(locationID: location.id))
             #expect(refreshed.capturedAt == harness.clock.now(), "N7: --probe re-took it")
             #expect(refreshed.freeBytes == stored.freeBytes)
 
             // A `capabilities.json` written before the key existed. It decodes as a probe
             // with no free-space figure, and `status` says so in a word rather than failing.
             let unprobed = try await harness.addLocation(nickname: "old", host: "old")
-            Self.cacheProbe(of: .debian, locationID: unprobed.id)
+            Self.cacheProbe(of: .debian, locationID: unprobed.id, in: harness.capabilityCache)
             let raw = try #require(
-                try? Data(contentsOf: GroupContainer.capabilitiesURL(locationID: unprobed.id)))
+                try? Data(
+                    contentsOf: harness.environment.container.capabilitiesURL(
+                        locationID: unprobed.id)))
             #expect(
                 !String(decoding: raw, as: UTF8.self).contains("freeSpace"),
                 "N7: the fixture really is a file written without the field")
-            #expect(CapabilityCache.probe(locationID: unprobed.id) != nil, "N7: and still decodes")
-            #expect(CapabilityCache.freeSpace(locationID: unprobed.id) == nil)
+            #expect(harness.capabilityCache.probe(locationID: unprobed.id) != nil, "N7: and still decodes")
+            #expect(harness.capabilityCache.freeSpace(locationID: unprobed.id) == nil)
             rows = try await harness.control("status", ["name": "old"])
             capabilities = try #require(
                 ((rows["locations"] as? [[String: Any]])?.first)?["capabilities"] as? [String: Any])
@@ -934,11 +936,13 @@ extension AgentScenarios {
         /// `capabilities.json` as one connection to this server would have left it: the
         /// probe, the extension set it advertised, and the identification string the
         /// collect connection read (`SQ-036`).
-        static func cacheProbe(of profile: ServerProfile, locationID: String) {
-            CapabilityCache.storeProbe(
+        static func cacheProbe(
+            of profile: ServerProfile, locationID: String, in cache: CapabilityCache
+        ) {
+            cache.storeProbe(
                 shellProbe, extensions: SFTPExtensionNames.parse(profile.extensions),
                 advertised: profile.extensions, locationID: locationID)
-            CapabilityCache.storeServerVersion(profile.identificationString, locationID: locationID)
+            cache.storeServerVersion(profile.identificationString, locationID: locationID)
         }
 
         static func feature(_ name: String, in capabilities: [String: Any]) -> [String: Any]? {

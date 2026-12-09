@@ -408,9 +408,11 @@ public protocol LiveConnection: SFTPTransport, Sendable {
 /// `Apps/Agent` is the real one; `ServerModel.FakeSSH` and the in-process doubles stand
 /// in on Linux.
 public protocol TransportLauncher: Sendable {
+    /// `capabilityCache` is the calling agent's `capabilities.json`, which the connection
+    /// reads its cached channel budget from and records what it probed in.
     func connect(
         location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
-        uploadTag: String, reprobeChannels: Bool
+        uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
     ) async throws -> any LiveConnection
 }
 
@@ -510,6 +512,11 @@ public struct AgentEnvironment: Sendable {
     public var keychain: any KeychainDiagnosing
     public var launcher: any TransportLauncher
     public var endpoint: any AgentEndpoint
+    /// The app-group container the agent keeps `config.json` and every location's files
+    /// in. It has no default: the agent's is the app group's own, a scenario's is a
+    /// directory of its own, and anything else would be a container the agent was not
+    /// given.
+    public var container: GroupContainer
     public var clock: any AgentClock
     /// Where the agent's control sockets live, and so the one directory the orphan sweep
     /// and the stray-master sweep may act on. Those two kill processes by what they find
@@ -532,6 +539,7 @@ public struct AgentEnvironment: Sendable {
         keychain: any KeychainDiagnosing,
         launcher: any TransportLauncher,
         endpoint: any AgentEndpoint,
+        container: GroupContainer,
         clock: any AgentClock = SystemAgentClock(),
         controlSocketDirectory: String = ControlSocket.temporaryDirectory()
     ) {
@@ -549,6 +557,7 @@ public struct AgentEnvironment: Sendable {
         self.keychain = keychain
         self.launcher = launcher
         self.endpoint = endpoint
+        self.container = container
         self.clock = clock
         self.controlSocketDirectory = controlSocketDirectory
     }

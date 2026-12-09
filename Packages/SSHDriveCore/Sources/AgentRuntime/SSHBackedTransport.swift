@@ -174,6 +174,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
         askpass: (any AskpassTokenProviding)?,
         uploadTag: String,
         reprobeChannels: Bool = false,
+        capabilityCache: CapabilityCache,
         clock: any AgentClock = SystemAgentClock()
     ) async throws -> SSHBackedTransport {
         let environment = await AgentSSHEnvironment.shared.environment()
@@ -193,12 +194,13 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
         }
         return try await establish(
             master: master, location: location, uploadTag: uploadTag,
-            reprobeChannels: reprobeChannels, clock: clock)
+            reprobeChannels: reprobeChannels, capabilityCache: capabilityCache, clock: clock)
     }
 
     /// Everything after authentication, on a master that is already up: channel 1 and the
     /// canonical root, the channel budget (cached, or probed with the bulk channel as its
-    /// second channel), the server probe on one exec channel, and the capability cache.
+    /// second channel), the server probe on one exec channel, and the capability cache
+    /// (`capabilityCache`).
     ///
     /// The master is shut down when anything here fails. `sftpConfiguration` is the base
     /// every SFTP channel's client is built from; the agent takes the default, and a
@@ -208,6 +210,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
         location: Location,
         uploadTag: String,
         reprobeChannels: Bool = false,
+        capabilityCache: CapabilityCache,
         clock: any AgentClock = SystemAgentClock(),
         sftpConfiguration: SFTPClient.Configuration = SFTPClient.Configuration()
     ) async throws -> SSHBackedTransport {
@@ -238,10 +241,10 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
             // budget is taken on trust, and only as far as the bulk channel actually opening:
             // anything less is asked again on every connect, because two channel opens is
             // all a wrong "MaxSessions 1" would have cost to correct.
-            if reprobeChannels { CapabilityCache.forgetChannelBudget(locationID: location.id) }
+            if reprobeChannels { capabilityCache.forgetChannelBudget(locationID: location.id) }
             var budget: ChannelBudget?
             var bulk: ChannelProbe.Opened?
-            if let cached = CapabilityCache.channelBudget(locationID: location.id),
+            if let cached = capabilityCache.channelBudget(locationID: location.id),
                 cached.hasBulkChannel
             {
                 switch await ChannelProbe.openVerifiedChannel(
@@ -273,7 +276,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
                 guard let measured = probed.budget else { throw SFTPError.connectionLost }
                 budget = measured
                 bulk = probed.bulk
-                CapabilityCache.store(measured, locationID: location.id)
+                capabilityCache.store(measured, locationID: location.id)
             }
             let granted = budget ?? .forConcurrentChannels(1)
             if !granted.note.isEmpty {
@@ -288,7 +291,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
             if granted.allowsExecChannel {
                 probe = await ServerProbe.run(master: master, clock: clock)
                 if probe.sessionRefused {
-                    CapabilityCache.markChannelBudgetSuspect(locationID: location.id)
+                    capabilityCache.markChannelBudgetSuspect(locationID: location.id)
                 }
                 if probe.unanswered, await !master.isRunning {
                     // The connection went during the probe. Handing it out would apply "no
@@ -315,7 +318,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
             Log.sftp.notice(
                 "\(location.id, privacy: .public): SFTP extensions advertised: \(advertised.joined(separator: " "), privacy: .public)"
             )
-            CapabilityCache.storeProbe(
+            capabilityCache.storeProbe(
                 probe, extensions: await transport.extensions, advertised: advertised,
                 locationID: location.id)
 
@@ -535,10 +538,11 @@ public struct SSHTransportLauncher: TransportLauncher {
 
     public func connect(
         location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
-        uploadTag: String, reprobeChannels: Bool
+        uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
     ) async throws -> any LiveConnection {
         try await SSHBackedTransport.connect(
             location: location, askpassPath: askpassPath, askpass: askpass,
-            uploadTag: uploadTag, reprobeChannels: reprobeChannels, clock: clock)
+            uploadTag: uploadTag, reprobeChannels: reprobeChannels,
+            capabilityCache: capabilityCache, clock: clock)
     }
 }

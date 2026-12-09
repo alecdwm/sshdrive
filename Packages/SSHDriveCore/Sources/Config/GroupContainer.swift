@@ -26,7 +26,11 @@ import Logging
 /// write took three (measured 2026-09-04) - and no choice of subdirectory avoids it. So
 /// the blocking I/O runs off the agent's actors (`Apps/Agent/ConfigAccess.swift`) and
 /// every File Provider call is bounded (`Apps/Agent/Deadline.swift`).
-public enum GroupContainer {
+///
+/// A container is a value, and the agent carries the one it was made with
+/// (`AgentEnvironment.container`) to everything it does. A scenario's agent therefore works
+/// in that scenario's container and nowhere else, a task it left parked included.
+public struct GroupContainer: Sendable {
     public static let identifier = "RWGDZAYBM8.org.shirls.sshdrive"
 
     public enum ContainerError: Error, LocalizedError {
@@ -38,9 +42,84 @@ public enum GroupContainer {
         }
     }
 
-    /// How the container is found. On macOS this is the app-group entitlement's own
-    /// answer and nothing else; off Darwin it is `SSHDRIVE_GROUP_CONTAINER`, so the
-    /// package's tests can point it at a temp directory
+    /// How this container is found. On macOS the agent's and the extension's are the app
+    /// group entitlement's own answer and nothing else; a scenario's is a directory of its
+    /// own (`Sources/Config/GroupContainerLocating.swift`).
+    private let locator: any GroupContainerLocating
+
+    public init(locator: any GroupContainerLocating) {
+        self.locator = locator
+    }
+
+    /// A directory standing in for the container, created now and never again
+    /// (`FixedGroupContainerLocator`).
+    public init(directory: URL) {
+        self.init(locator: FixedGroupContainerLocator(directory))
+    }
+
+    /// No container: every path in it throws `ContainerError.unavailable`, which is what a
+    /// process without the app-group entitlement gets.
+    public static let unavailable = GroupContainer(locator: FixedGroupContainerLocator(nil))
+
+    /// The container URL, or nil when there is none.
+    public var url: URL? {
+        locator.containerURL(forGroupIdentifier: Self.identifier)
+    }
+
+    public func requireURL() throws -> URL {
+        guard let url else { throw ContainerError.unavailable }
+        return url
+    }
+
+    public func configURL() throws -> URL {
+        try requireURL().appendingPathComponent("config.json")
+    }
+
+    public func domainsURL() throws -> URL {
+        try requireURL().appendingPathComponent("domains", isDirectory: true)
+    }
+
+    public func domainURL(locationID: String) throws -> URL {
+        try domainsURL().appendingPathComponent(locationID, isDirectory: true)
+    }
+
+    public func indexURL(locationID: String) throws -> URL {
+        try domainURL(locationID: locationID).appendingPathComponent("index.sqlite")
+    }
+
+    public func indexBackupURL(locationID: String) throws -> URL {
+        try domainURL(locationID: locationID).appendingPathComponent("index.sqlite.bak")
+    }
+
+    public func pinsURL(locationID: String) throws -> URL {
+        try domainURL(locationID: locationID).appendingPathComponent("pins.json")
+    }
+
+    /// What the File Provider extension last knew about its own read-only index reader
+    /// (docs/design/extension.md). The one file the extension writes here, and the only
+    /// evidence `sshdrive doctor` has about a process it cannot ask.
+    public func readerStateURL(locationID: String) throws -> URL {
+        try domainURL(locationID: locationID).appendingPathComponent("reader-state.json")
+    }
+
+    public func capabilitiesURL(locationID: String) throws -> URL {
+        try domainURL(locationID: locationID).appendingPathComponent("capabilities.json")
+    }
+
+    /// Creates the per-domain directory. Only the agent calls this; the extension never
+    /// writes anything in the container.
+    @discardableResult
+    public func createDomainDirectory(locationID: String) throws -> URL {
+        let url = try domainURL(locationID: locationID)
+        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+        return url
+    }
+
+    // MARK: The process-wide container
+
+    /// How the process-wide container is found. On macOS this is the app-group
+    /// entitlement's own answer and nothing else; off Darwin it is
+    /// `SSHDRIVE_GROUP_CONTAINER`, so the package's tests can point it at a temp directory
     /// (`Sources/Config/GroupContainerLocating.swift`).
     #if canImport(Darwin)
         public static let defaultLocator: any GroupContainerLocating = SystemGroupContainerLocator()
@@ -60,57 +139,44 @@ public enum GroupContainer {
     /// Restores `defaultLocator`. For tests; nothing in the product replaces the locator.
     public static func resetLocator() { currentLocator = defaultLocator }
 
-    /// The container URL, or nil when the calling process has no app-group entitlement.
-    public static var url: URL? {
-        locator.containerURL(forGroupIdentifier: identifier)
-    }
+    /// The process-wide container, for the File Provider extension. The agent carries its
+    /// own in `AgentEnvironment` and never looks here.
+    public static var current: GroupContainer { GroupContainer(locator: currentLocator) }
 
-    public static func requireURL() throws -> URL {
-        guard let url else { throw ContainerError.unavailable }
-        return url
-    }
+    public static var url: URL? { current.url }
 
-    public static func configURL() throws -> URL {
-        try requireURL().appendingPathComponent("config.json")
-    }
+    public static func requireURL() throws -> URL { try current.requireURL() }
 
-    public static func domainsURL() throws -> URL {
-        try requireURL().appendingPathComponent("domains", isDirectory: true)
-    }
+    public static func configURL() throws -> URL { try current.configURL() }
+
+    public static func domainsURL() throws -> URL { try current.domainsURL() }
 
     public static func domainURL(locationID: String) throws -> URL {
-        try domainsURL().appendingPathComponent(locationID, isDirectory: true)
+        try current.domainURL(locationID: locationID)
     }
 
     public static func indexURL(locationID: String) throws -> URL {
-        try domainURL(locationID: locationID).appendingPathComponent("index.sqlite")
+        try current.indexURL(locationID: locationID)
     }
 
     public static func indexBackupURL(locationID: String) throws -> URL {
-        try domainURL(locationID: locationID).appendingPathComponent("index.sqlite.bak")
+        try current.indexBackupURL(locationID: locationID)
     }
 
     public static func pinsURL(locationID: String) throws -> URL {
-        try domainURL(locationID: locationID).appendingPathComponent("pins.json")
+        try current.pinsURL(locationID: locationID)
     }
 
-    /// What the File Provider extension last knew about its own read-only index reader
-    /// (docs/design/extension.md). The one file the extension writes here, and the only
-    /// evidence `sshdrive doctor` has about a process it cannot ask.
     public static func readerStateURL(locationID: String) throws -> URL {
-        try domainURL(locationID: locationID).appendingPathComponent("reader-state.json")
+        try current.readerStateURL(locationID: locationID)
     }
 
     public static func capabilitiesURL(locationID: String) throws -> URL {
-        try domainURL(locationID: locationID).appendingPathComponent("capabilities.json")
+        try current.capabilitiesURL(locationID: locationID)
     }
 
-    /// Creates the per-domain directory. Only the agent calls this; the extension never
-    /// writes anything in the container.
     @discardableResult
     public static func createDomainDirectory(locationID: String) throws -> URL {
-        let url = try domainURL(locationID: locationID)
-        try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
-        return url
+        try current.createDomainDirectory(locationID: locationID)
     }
 }

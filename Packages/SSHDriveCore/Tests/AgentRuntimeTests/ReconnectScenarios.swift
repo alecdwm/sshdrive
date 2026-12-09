@@ -10,9 +10,6 @@ import XPCProtocols
 
 /// Suite F on the agent's side: the breaker, the reconnect sequence, the ladder's
 /// climb-back and the will-sleep drop (`docs/design/testing.md` section 5).
-///
-/// Serialized because `Config.GroupContainer` is process-wide and each harness installs a
-/// container of its own.
 extension AgentScenarios {
 
     @Suite struct ReconnectScenarios {
@@ -514,7 +511,7 @@ extension AgentScenarios {
 
             func connect(
                 location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
-                uploadTag: String, reprobeChannels: Bool
+                uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
             ) async throws -> any LiveConnection {
                 await withCheckedContinuation { continuation in
                     lock.withLock { waiting = continuation }

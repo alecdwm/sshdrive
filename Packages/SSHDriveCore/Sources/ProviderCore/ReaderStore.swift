@@ -22,6 +22,7 @@ import Logging
 public final class IndexReaderStore: ReaderStoring {
     private let locationID: String
     private let rootDisplayName: String
+    private let container: GroupContainer
     private let clock: ProviderClock
     private var reader: IndexReader?
     private let lock = NSLock()
@@ -35,12 +36,14 @@ public final class IndexReaderStore: ReaderStoring {
     /// The answer is `nil` when the agent could not be reached at all.
     public var askAgent: ((@escaping (Bool?) -> Void) -> Void)?
 
+    /// `container` is the app-group container the agent keeps this location's index in.
     public init(
-        locationID: String, rootDisplayName: String, clock: ProviderClock = SystemProviderClock(),
-        retryInterval: Double = 2
+        locationID: String, rootDisplayName: String, container: GroupContainer = .current,
+        clock: ProviderClock = SystemProviderClock(), retryInterval: Double = 2
     ) {
         self.locationID = locationID
         self.rootDisplayName = rootDisplayName
+        self.container = container
         self.clock = clock
         self.readiness = IndexReaderReadiness(retryInterval: retryInterval)
     }
@@ -124,7 +127,7 @@ public final class IndexReaderStore: ReaderStoring {
 
     private func open() throws -> IndexReader {
         if let reader { return reader }
-        let url = try GroupContainer.indexURL(locationID: locationID)
+        let url = try container.indexURL(locationID: locationID)
         let opened = try IndexReader(path: url.path)
         opened.observeStatements(statementObserver)
         opened.observeCompilations(compileObserver)
@@ -290,7 +293,7 @@ public final class IndexReaderStore: ReaderStoring {
         let payload: [String: Any] = [
             "state": readiness.state.rawValue,
             "useReader": useReader,
-            "path": (try? GroupContainer.indexURL(locationID: locationID))?.path ?? "",
+            "path": (try? container.indexURL(locationID: locationID))?.path ?? "",
             "generation": lastGeneration ?? -1,
             "lastError": readiness.lastError ?? "",
             "at": now,
@@ -298,7 +301,7 @@ public final class IndexReaderStore: ReaderStoring {
         ]
         lock.unlock()
 
-        guard let url = try? GroupContainer.readerStateURL(locationID: locationID),
+        guard let url = try? container.readerStateURL(locationID: locationID),
             let data = try? JSONSerialization.data(withJSONObject: payload, options: [.sortedKeys])
         else { return }
         do {

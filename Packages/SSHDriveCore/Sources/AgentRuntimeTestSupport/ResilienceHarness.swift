@@ -22,8 +22,8 @@ import ServerModel
 /// standstill before the next step. Real time is only a hang guard: a run that does not
 /// finish inside its real-time budget throws `Stuck` with the state it stopped in.
 ///
-/// The group container is process-wide (`AgentHarness`), so scenarios using this are
-/// serialized, and `tearDown()` must be called at the end of each.
+/// `AgentRuntimeBootstrap.install` and the log capture are process-wide, so scenarios using
+/// this are serialized, and `tearDown()` must be called at the end of each.
 public final class ResilienceHarness: @unchecked Sendable {
 
     /// A run that did not reach its virtual end inside its real-time budget.
@@ -35,6 +35,8 @@ public final class ResilienceHarness: @unchecked Sendable {
     public let host: FakeRemoteHost
     public let launcher: FakeHostLauncher
     public var clock: VirtualAgentClock { base.clock }
+    /// `capabilities.json` in this harness's container.
+    public var capabilityCache: CapabilityCache { base.capabilityCache }
     public var replica: FakeReplica { base.replica }
     public var network: ScriptedNetwork { base.network }
     public var power: ScriptedPower { base.power }
@@ -520,7 +522,7 @@ public final class ResilienceHarness: @unchecked Sendable {
 
         // C6
         let budget = expectedBudget
-        if let cached = CapabilityCache.channelBudget(locationID: locationID) {
+        if let cached = capabilityCache.channelBudget(locationID: locationID) {
             if cached != budget {
                 violations.append(
                     "C6: the cached channel budget is \(cached.concurrentChannels) channel(s), the server allows \(budget.concurrentChannels)")
@@ -653,7 +655,7 @@ public final class ResilienceHarness: @unchecked Sendable {
     }
 
     private func checkCachedProbe() -> [String] {
-        guard let cached = CapabilityCache.probe(locationID: location.id)?.probe else {
+        guard let cached = capabilityCache.probe(locationID: location.id)?.probe else {
             return ["C6: capabilities.json holds no probe"]
         }
         let profile = host.profile

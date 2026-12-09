@@ -46,9 +46,9 @@ public struct EnvironmentGroupContainerLocator: GroupContainerLocating {
 /// An explicit directory, for a test that would rather hand one over than set a variable.
 ///
 /// The directory is created when the locator is made, and never again. A test removes its
-/// container when it ends, and the locator is process-wide, so a task the test left behind
-/// can look the container up afterwards: it then gets nil, the answer for a process with
-/// no container, and fails, rather than create the container again and write into it.
+/// container when it ends, and a task the test left behind can still look the container
+/// up afterwards: it then gets nil, the answer for a process with no container, and fails,
+/// rather than create the container again and write into it.
 public struct FixedGroupContainerLocator: GroupContainerLocating {
     private let url: URL?
 

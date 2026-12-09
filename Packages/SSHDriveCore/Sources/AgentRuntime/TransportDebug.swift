@@ -86,7 +86,8 @@ public enum TransportDebug {
         let location = try await AgentCommandContext.manager.location(named: arguments["name"] ?? "")
         // The channel budget is cached per location and re-probed on demand; the agent
         // never sees a server banner, so "on demand" is the only invalidation there is.
-        CapabilityCache.forgetChannelBudget(locationID: location.id)
+        AgentCommandContext.manager.environment.capabilityCache.forgetChannelBudget(
+            locationID: location.id)
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         let runtime = try await AgentCommandContext.manager.runtime(for: location)
         return try ControlCommands.json([

@@ -375,7 +375,9 @@ public actor LocationRuntime {
         if probe.unanswered {
             if let previous = serverProbeResult, !previous.unanswered {
                 applied = previous
-            } else if let cached = CapabilityCache.lastAnsweredProbe(locationID: location.id) {
+            } else if let cached = environment.capabilityCache.lastAnsweredProbe(
+                locationID: location.id)
+            {
                 applied = cached
             }
             if !applied.unanswered { (connection as? SSHBackedTransport)?.adopt(probe: applied) }
@@ -1733,7 +1735,8 @@ public actor LocationRuntime {
         // The recorded set from the last connection, never an empty default: an empty one
         // reads as "this server advertises nothing" and takes four lines of the report
         // down with it.
-        return (cached, CapabilityCache.probe(locationID: location.id)?.extensions ?? [])
+        let extensions = environment.capabilityCache.probe(locationID: location.id)?.extensions
+        return (cached, extensions ?? [])
     }
 
     /// `status --probe` re-runs the server probe instead of using the cached result. The
@@ -1759,8 +1762,10 @@ public actor LocationRuntime {
             return false
         }
         let probe = await ServerProbe.run(master: master, clock: environment.clock)
-        if probe.sessionRefused { CapabilityCache.markChannelBudgetSuspect(locationID: location.id) }
-        CapabilityCache.storeProbe(
+        if probe.sessionRefused {
+            environment.capabilityCache.markChannelBudgetSuspect(locationID: location.id)
+        }
+        environment.capabilityCache.storeProbe(
             probe, extensions: await connection.extensions,
             advertised: await connection.extensionNames, locationID: location.id)
         guard !probe.unanswered else { return false }
@@ -1829,13 +1834,13 @@ public actor LocationRuntime {
             availableBlocks: stats.availableBlocks, blockSize: stats.blockSize,
             totalBlocks: stats.totalBlocks, at: environment.clock.now())
         else { return }
-        CapabilityCache.storeFreeSpace(space, locationID: location.id)
+        environment.capabilityCache.storeFreeSpace(space, locationID: location.id)
     }
 
     /// What the last probe measured, with its age when it is old enough to matter, and
     /// `unknown` when no probe has ever run. No wire call: see `refreshFreeSpace`.
     public func freeSpaceDescription() -> String {
-        guard let space = CapabilityCache.freeSpace(locationID: location.id) else {
+        guard let space = environment.capabilityCache.freeSpace(locationID: location.id) else {
             return ServerFreeSpace.unknownSentence
         }
         return space.sentence(now: environment.clock.now())
@@ -1943,7 +1948,7 @@ public actor LocationRuntime {
         let report = await IndexReconcile.reconcileAgainstReplica(
             locationID: location.id, writer: index,
             permissions: location.permissions, identity: identity,
-            replica: environment.replica)
+            replica: environment.replica, container: environment.container)
         recoveryReport = report.asJSON
         return report.asJSON
     }

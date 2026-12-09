@@ -16,9 +16,9 @@ import XPCProtocols
 /// `~/Library/Group Containers/RWGDZAYBM8.org.shirls.sshdrive/`. Nothing here reaches
 /// macOS, the network, a keychain or a real clock.
 ///
-/// The container is per-harness because `Config.GroupContainer` is process-wide: each
-/// harness installs its own locator when it is made and the next one replaces it, so the
-/// suites that use this are `.serialized`.
+/// The container is the environment's (`AgentEnvironment.container`), so everything this
+/// harness's agent does, a task it left parked included, happens in this harness's
+/// container and in no other.
 ///
 /// The container is removed by `removeContainers()`, which the agent scenarios run when
 /// each test ends, and not when the harness is released: a harness that something still
@@ -54,7 +54,6 @@ public final class AgentHarness: @unchecked Sendable {
         try FileManager.default.createDirectory(
             at: container, withIntermediateDirectories: true)
         Self.unremoved.add(container)
-        GroupContainer.locator = FixedGroupContainerLocator(container)
 
         replica = FakeReplica(mountRoot: container.appendingPathComponent("CloudStorage"))
         secretsStore = InMemorySecretsStore()
@@ -85,6 +84,7 @@ public final class AgentHarness: @unchecked Sendable {
             keychain: InMemoryKeychainDiagnostics(store: secretsStore),
             launcher: launcher,
             endpoint: endpoint,
+            container: GroupContainer(directory: container),
             clock: clock,
             // The stray-master sweep in `shutdownAll()` kills every `ssh` whose argv names
             // a control path in this directory. The real one holds the masters of an
@@ -96,7 +96,7 @@ public final class AgentHarness: @unchecked Sendable {
         let configWrites = ConfigWrites()
         self.configWrites = configWrites
         let config = ConfigAccess(
-            store: ConfigStore(url: try GroupContainer.configURL()) { data, url in
+            store: ConfigStore(url: try environment.container.configURL()) { data, url in
                 try configWrites.check()
                 try ConfigStore.atomicWrite(data, to: url)
             })
@@ -118,6 +118,9 @@ public final class AgentHarness: @unchecked Sendable {
         set { configWrites.writable = newValue }
     }
 
+    /// `capabilities.json` in this harness's container.
+    public var capabilityCache: CapabilityCache { environment.capabilityCache }
+
     /// The containers of the harnesses made since `removeContainers()` last ran.
     private static let unremoved = Containers()
 
@@ -125,12 +128,10 @@ public final class AgentHarness: @unchecked Sendable {
     /// or not. The agent scenarios call it as each test ends (`AgentScenarios`), when no
     /// harness of that test is used again.
     ///
-    /// Deliberately **not** `GroupContainer.resetLocator()`: a task the test left parked
-    /// would then find the default locator, which on a Mac is the real app-group
-    /// container an installed agent uses. The locator stays the last harness's until the
-    /// next `AgentHarness` replaces it, and answers no container once its directory has
-    /// gone (`FixedGroupContainerLocator`), so such a task fails its lookup rather than
-    /// create the container again.
+    /// A task the test left parked still holds its harness's environment, and the
+    /// container in it answers nothing once its directory has gone
+    /// (`FixedGroupContainerLocator`), so such a task fails its lookup rather than create
+    /// the container again.
     public static func removeContainers() {
         for container in unremoved.takeAll() {
             try? FileManager.default.removeItem(at: container)
@@ -165,19 +166,19 @@ public final class AgentHarness: @unchecked Sendable {
     public func makeRuntime(
         location: Location, transport: any SFTPTransport
     ) throws -> LocationRuntime {
-        try GroupContainer.createDomainDirectory(locationID: location.id)
+        try environment.container.createDomainDirectory(locationID: location.id)
         return try LocationRuntime(
             location: location,
             transport: transport,
-            indexURL: try GroupContainer.indexURL(locationID: location.id),
-            backupURL: try GroupContainer.indexBackupURL(locationID: location.id),
+            indexURL: try environment.container.indexURL(locationID: location.id),
+            backupURL: try environment.container.indexBackupURL(locationID: location.id),
             environment: environment)
     }
 
     /// The index for a location, opened directly, for a scenario that seeds rows.
     public func indexWriter(locationID: String) throws -> IndexWriter {
-        try GroupContainer.createDomainDirectory(locationID: locationID)
-        return try IndexWriter(path: GroupContainer.indexURL(locationID: locationID).path)
+        try environment.container.createDomainDirectory(locationID: locationID)
+        return try IndexWriter(path: environment.container.indexURL(locationID: locationID).path)
     }
 
     /// Runs a command through the XPC command layer against **this** agent, which is what

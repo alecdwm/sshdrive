@@ -74,7 +74,9 @@ extension AgentScenarios {
             let items = pages.flatMap(\.items)
 
             // Phase 2: the `item(for:)` storm, through the extension's own reader.
-            let store = IndexReaderStore(locationID: location.id, rootDisplayName: "nas")
+            let store = IndexReaderStore(
+                locationID: location.id, rootDisplayName: "nas",
+                container: harness.environment.container)
             store.markReady(true)
             let readerStatements = ListingScenarios.Statements()
             let readerCompilations = ListingScenarios.Statements()

@@ -55,7 +55,7 @@ extension AgentScenarios {
 
         /// The probe a reconnect after a fault is held to: the server's own answer.
         static func expectShellProbe(_ harness: ResilienceHarness, _ what: String) async {
-            let cached = CapabilityCache.probe(locationID: harness.location.id)?.probe
+            let cached = harness.capabilityCache.probe(locationID: harness.location.id)?.probe
             #expect(cached?.hasShellAccess == true, "\(what): capabilities.json says \(cached?.failure ?? "nothing")")
             #expect(cached?.unanswered == false, "\(what): capabilities.json holds an answer")
             let runtime = try? await harness.currentRuntime()
@@ -420,7 +420,7 @@ extension AgentScenarios {
                 harness.host.extraSessionsHeld = harness.host.maxSessions - 2
                 harness.host.severConnections()
                 let measured = try await harness.run(
-                    until: { CapabilityCache.channelBudget(locationID: id)?.concurrentChannels == 2 },
+                    until: { harness.capabilityCache.channelBudget(locationID: id)?.concurrentChannels == 2 },
                     within: 60)
                 #expect(measured, "the full server's refusal is a verdict for that connection")
                 harness.host.extraSessionsHeld = 0
@@ -428,17 +428,17 @@ extension AgentScenarios {
 
                 harness.host.severConnections()
                 let restored = try await harness.run(
-                    until: { CapabilityCache.channelBudget(locationID: id) == .unrestricted },
+                    until: { harness.capabilityCache.channelBudget(locationID: id) == .unrestricted },
                     within: 60)
                 #expect(restored, "R9: the next connect asked again")
 
                 // A wrong "MaxSessions 1" does not survive an agent restart either.
-                CapabilityCache.store(.forConcurrentChannels(1), locationID: id)
+                harness.capabilityCache.store(.forConcurrentChannels(1), locationID: id)
                 try await harness.restartAgent()
                 let afterRestart = try await harness.run(
                     until: {
                         await Self.isConnected(harness)
-                            && CapabilityCache.channelBudget(locationID: id) == .unrestricted
+                            && harness.capabilityCache.channelBudget(locationID: id) == .unrestricted
                     },
                     within: 60)
                 #expect(afterRestart, "R9: the restart's connect re-probed the low budget")
@@ -480,14 +480,14 @@ extension AgentScenarios {
                 #expect(reduced, "R14: the connection came up on the channels it got")
                 let runtime = try await harness.currentRuntime()
                 #expect(await runtime.channelBudgetValue().concurrentChannels == ordinal - 1)
-                let cached = CapabilityCache.channelBudget(locationID: id)
+                let cached = harness.capabilityCache.channelBudget(locationID: id)
                 #expect(cached == nil || cached == .unrestricted, "R14: no verdict was cached: \(String(describing: cached))")
                 harness.host.stalledSFTPChannelOrdinals = []
 
                 let full = try await harness.run(
                     until: {
                         guard await Self.isConnected(harness),
-                            CapabilityCache.channelBudget(locationID: id) == .unrestricted,
+                            harness.capabilityCache.channelBudget(locationID: id) == .unrestricted,
                             let runtime = try? await harness.currentRuntime()
                         else { return false }
                         return await runtime.channelBudgetValue() == .unrestricted

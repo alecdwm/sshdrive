@@ -334,7 +334,7 @@ public final class FakeTransportLauncher: TransportLauncher, @unchecked Sendable
 
     public func connect(
         location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
-        uploadTag: String, reprobeChannels: Bool
+        uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
     ) async throws -> any LiveConnection {
         lock.lock()
         _attempts += 1
