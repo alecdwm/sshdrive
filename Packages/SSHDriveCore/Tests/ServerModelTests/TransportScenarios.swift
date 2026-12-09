@@ -115,6 +115,68 @@ final class TransportScenarios: XCTestCase {
         XCTAssertTrue(stderr.contains("\r\n"), "SQ-035: ssh's stderr lines end CRLF")
     }
 
+    /// **K1** (`SQ-038`): `ssh` keeps the first value it is given for each keyword, on the
+    /// command line as in a config file, and `-p` and `-l` set the same fields as
+    /// `-o Port=` and `-o User=`. The stub keeps the first of each too, so an option a
+    /// location brings never outweighs the destination the agent writes ahead of it:
+    /// `ssh -G` of a location on port 2201 whose options say `Port=2222` resolves to 2201,
+    /// and a mux client's `BatchMode=yes` holds against a `BatchMode=no` after it.
+    func testK1_eachKeywordKeepsItsFirstValue() throws {
+        let stub = try fakeSSH(.debian)
+        func run(_ arguments: [String]) throws -> (exit: ProcessExit, stdout: Data, stderr: Data) {
+            try Spawn.capture(
+                executable: stub.executablePath, argv: [stub.executablePath] + arguments,
+                environment: ["USER": "alec", "PATH": "/usr/bin:/bin"], timeout: 15)
+        }
+        /// What `ssh -G` prints for each keyword, its first line where there are several.
+        func resolved(_ arguments: [String]) throws -> [String: String] {
+            let result = try run(arguments)
+            XCTAssertEqual(result.exit.status, 0, "\(arguments)")
+            var values: [String: String] = [:]
+            for line in String(decoding: result.stdout, as: UTF8.self).split(separator: "\n") {
+                let pair = line.split(separator: " ", maxSplits: 1).map(String.init)
+                if pair.count == 2, values[pair[0]] == nil { values[pair[0]] = pair[1] }
+            }
+            return values
+        }
+        func value(_ keyword: String, _ options: [String]) throws -> String? {
+            try resolved(["-G"] + options + ["deb"])[keyword]
+        }
+
+        XCTAssertEqual(try value("port", ["-o", "Port=2201", "-o", "Port=2222"]), "2201")
+        XCTAssertEqual(try value("port", ["-p", "2201", "-o", "Port=2222"]), "2201")
+        XCTAssertEqual(try value("port", ["-o", "Port=2222", "-p", "2201"]), "2222")
+        XCTAssertEqual(try value("port", ["-p", "2201", "-p", "2222"]), "2201")
+        XCTAssertEqual(try value("user", ["-o", "User=alec", "-l", "bob"]), "alec")
+        XCTAssertEqual(try value("user", ["-l", "bob", "-o", "User=alec"]), "bob")
+        XCTAssertEqual(try value("user", ["-l", "bob", "-l", "carol"]), "bob")
+        XCTAssertEqual(
+            try value("hostkeyalias", ["-o", "HostKeyAlias=nas-a", "-o", "HostKeyAlias=nas-b"]),
+            "nas-a")
+        XCTAssertEqual(
+            try value(
+                "identityagent", ["-o", "IdentityAgent=none", "-o", "IdentityAgent=/tmp/agent"]),
+            "none")
+
+        let location = SSHCommandBuilder.resolve(
+            target: SSHTarget(
+                host: "deb", user: "alec", port: 2201,
+                sshOptions: ["-o", "Port=2222", "-o", "User=bob"]),
+            ignoringConfigFiles: false)
+        let values = try resolved(location.arguments)
+        XCTAssertEqual(values["port"], "2201", "SQ-038: the agent's Port is written first")
+        XCTAssertEqual(values["user"], "alec")
+
+        // A mux client whose socket is missing fails rather than falling back, because
+        // its `BatchMode=yes` is the first one (SQ-042).
+        let mux = try run([
+            "-F", "/dev/null", "-S", controlPath(stub), "-o", "BatchMode=yes",
+            "-o", "BatchMode=no", "-o", "ProxyCommand=/usr/bin/false", "deb", "true",
+        ])
+        XCTAssertEqual(mux.exit.status, 255)
+        XCTAssertEqual(stub.unsupervisedFallbacks, [], "SQ-042: BatchMode=yes held")
+    }
+
     /// **K11** (`SQ-035`): in Swift `"\r\n"` is one `Character`, so `split(separator:
     /// "\n")` finds no separator in `ssh -v` output at all and the whole transcript is one
     /// "line". The captured version became `Tailscale` followed by a hundred `debug1:`

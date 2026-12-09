@@ -362,10 +362,15 @@ it supplies its own hop, recursively for a multi-hop chain:
   every hop before it as it was written (SQ-090), so a URI reaches the chain builder from any
   position but the last. In a URI the user runs to the first `@`, loses a `;` parameter and is
   percent-decoded, the host is a hostname or an IPv4 address, and a path is refused; in the plain
-  form the user runs to the last `@`, the host to the first `:`, and an empty port is none. A hop
-  `ssh` accepts and the agent cannot read is refused with `Cannot parse the jump host "<hop>"`
-  rather than guessed at: a port given as a service name, or a user that decodes to bytes that are
-  not UTF-8.
+  form the user runs to the last `@`, the host to the first `:`, and an empty port is none. In
+  either form a port is a number or a service name, looked up in the Mac's services database as
+  `ssh` looks it up (`bastion:ssh` is port 22). A hop `ssh` accepts and the agent cannot read is
+  refused with `Cannot parse the jump host "<hop>"` rather than guessed at: a user that decodes to
+  bytes that are not UTF-8.
+- **A decoded `,` splits the last hop.** `ssh -G` prints a last hop written
+  `ssh://a%2Cb@bastion` as `a,b@bastion`, which is also what it prints for the two-hop chain
+  `a,b@bastion`. The agent has only the printed value, cannot tell the two apart, and builds the
+  two hops: `a`, then `b@bastion`.
 - **`<overrides>`** are the master's options with `ControlMaster=no` **and `ControlPath=none`** in
   place of the mux settings, plus the `ForwardAgent=no`, `PermitLocalCommand=no`,
   `ClearAllForwardings=yes` and `RequestTTY=no` that `ssh` itself would have added. `no` alone
