@@ -584,7 +584,9 @@ half-built one (`E12`, `C2`). The system serves the walk from the replica.
   The restore therefore leaves the flag set and the walk clears it (gotcha 76). A mounted
   location whose start at launch failed is started later by a request or a command naming it,
   and it runs the walk as soon as it is up, then signals `.serverUnreachable` resolved for what
-  it refused meanwhile. Its domain is still registered from before.
+  it refused meanwhile. Its domain is still registered from before. `sshdrive mount` starts the
+  location before its domain exists, so when that start owes the walk it adds the domain first
+  and walks after it, without the root listing it otherwise makes, which the stall would refuse.
 - **The walk runs on the location's runtime,** as every change-detection cycle, eviction pass,
   upkeep pass and request does, and so do the health check and the restore at location start.
   They all use the runtime's one connection to the index, which is not safe on two threads at

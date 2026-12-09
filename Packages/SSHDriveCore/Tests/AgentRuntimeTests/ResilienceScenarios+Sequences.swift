@@ -3,6 +3,7 @@ import AgentRuntime
 import AgentRuntimeTestSupport
 import Config
 import Foundation
+import Index
 import ServerModel
 import Testing
 
@@ -219,6 +220,68 @@ extension AgentScenarios.ResilienceScenarios {
                 (up["lastError"] as? String)?.contains("cannot open this location's index")
                     != true,
                 "R40: the failed start is no longer the last error")
+        }
+    }
+
+    /// **R40**, `sshdrive mount` over an index that owes the walk: the location is
+    /// unmounted, its index damaged while it is out of Finder, and mounted again. The start
+    /// recovers the index and owes the walk, which reads the replica and so needs the
+    /// domain, and every listing is refused until it has run: `mount` adds the domain first
+    /// and the walk runs after it.
+    @Test func r40AMountOverAnIndexThatOwesTheWalk() async throws {
+        await Self.scenario { harness in
+            try await harness.run(for: 10)
+            let locationID = harness.location.id
+            let name = harness.location.displayName
+            let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
+            let manager = harness.manager
+            try await harness.perform("sshdrive unmount") {
+                try await AgentCommandContext.with(manager) {
+                    _ = try await ControlCommands.run(
+                        command: "unmount", arguments: ["name": name])
+                }
+            }
+            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
+            let before = harness.replica.calls.count
+            try await harness.perform("sshdrive mount") {
+                try await AgentCommandContext.with(manager) {
+                    _ = try await ControlCommands.run(command: "mount", arguments: ["name": name])
+                }
+            }
+
+            let runtime = try await harness.currentRuntime()
+            let walked = try await harness.run(
+                until: { !(await runtime.isReconciling) }, within: 120)
+            #expect(walked, "R40: the walk ran after the mount")
+            let calls = Array(harness.replica.calls.dropFirst(before))
+            let added = calls.firstIndex {
+                if case .addDomain(let identifier, _, _) = $0 { return identifier == locationID }
+                return false
+            }
+            let walk = calls.firstIndex {
+                if case .userVisibleURL(let location, let identifier) = $0 {
+                    return location == locationID && identifier == IndexWriter.rootIdentifier
+                }
+                return false
+            }
+            #expect(
+                added != nil && walk != nil && added! < walk!,
+                "R40: the domain went in before the walk asked for its root: \(calls)")
+            let report = await runtime.recoveryReport
+            #expect(
+                ["restored", "rebuilt"].contains(report["state"] as? String ?? ""),
+                "R40: the start recovered the index: \(report)")
+            // Finder lists the root of a domain added again, as it lists a new mount's, so
+            // the location has its root whether or not the restored backup held it.
+            try await harness.perform("Finder lists the mounted root") {
+                manager.noteFileProviderRequest(
+                    domainIdentifier: locationID, method: "enumerateItems")
+                _ = try await runtime.enumerateItems(
+                    container: IndexWriter.rootIdentifier, pageToken: nil)
+            }
+            Self.changeTheServer(harness)
+            try await harness.run(for: Self.quiet)
+            await Self.expectConverged(harness)
         }
     }
 

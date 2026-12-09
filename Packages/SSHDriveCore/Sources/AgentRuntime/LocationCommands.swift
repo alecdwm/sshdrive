@@ -1177,10 +1177,19 @@ public enum LocationCommands {
                 file.locations[index] = saved
             }
         }
-        let runtime = try await AgentCommandContext.manager.runtime(for: saved)
-        await AgentCommandContext.manager.noteUserAtTerminal(locationID: saved.id)
-        _ = try await runtime.enumerateItems(container: IndexWriter.rootIdentifier, pageToken: nil)
-        try await AgentCommandContext.manager.addDomain(for: saved)
+        let manager = AgentCommandContext.manager
+        // A start that left the replica walk owed refuses every listing until the walk has
+        // run, and the walk reads the replica, which needs the domain: the domain goes in
+        // first and the walk runs after it, as at the launch.
+        let runtime = try await manager.runtime(for: saved, walksOwedReconcile: false)
+        await manager.noteUserAtTerminal(locationID: saved.id)
+        let owesTheWalk = await runtime.isReconciling
+        if !owesTheWalk {
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+        }
+        try await manager.addDomain(for: saved)
+        if owesTheWalk { await manager.finishReconcileLater(runtime, locationID: saved.id) }
         return try ControlCommands.json([
             "mounted": saved.displayName,
             "mount": "~/Library/CloudStorage/SSHDrive-\(saved.displayName)",
