@@ -29,8 +29,9 @@ public actor RealSFTPTransport: SFTPTransport {
         self.uploadTag = uploadTag
     }
 
-    /// Handshakes on `stream` and canonicalises `root` with SFTP `realpath`, which
-    /// happens at `add` time and on every connection (docs/design/security.md).
+    /// Handshakes on `stream` and canonicalises `root` with SFTP `realpath`. The agent
+    /// compares what every connection resolves with the root recorded for the location
+    /// (`RootCheck`, docs/design/security.md).
     public static func connect(
         stream: any ByteStream,
         root: String,
@@ -47,17 +48,6 @@ public actor RealSFTPTransport: SFTPTransport {
     /// with its own `<mac8>` (docs/design/writes.md).
     public static var defaultUploadTag: String {
         String(format: "%08x", UInt32.random(in: 0...UInt32.max))
-    }
-
-    /// On every connection the root is resolved again and the location refuses to
-    /// operate if it moved (docs/design/security.md). Throws `.noSuchFile` when the root
-    /// is gone and `.failure` when it resolves somewhere else.
-    public func verifyRoot() async throws {
-        let resolved = try await client.realpath(SFTPServerPath(bytes: rootBytes))
-        guard resolved == rootBytes else {
-            throw SFTPError.failure(
-                "The location root now resolves to \(String(decoding: resolved, as: UTF8.self))")
-        }
     }
 
     public func shutdown() async {

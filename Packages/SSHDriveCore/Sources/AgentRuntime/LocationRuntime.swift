@@ -453,6 +453,18 @@ public actor LocationRuntime {
         try await transport.realpath(.root)
     }
 
+    /// The canonical-root check every connection makes before it is used (`RootCheck`):
+    /// records `resolved` in `meta.remote_root` when the index holds no root, and answers
+    /// whether the root still resolves where it was recorded. An index that cannot be
+    /// read or written fails the attempt, which the breaker retries: a record that cannot
+    /// be read proves nothing either way.
+    public func checkRoot(_ resolved: String) throws -> RootCheck.Verdict {
+        let verdict = RootCheck.verdict(
+            recorded: try index.meta(IndexSchema.MetaKey.remoteRoot), resolved: resolved)
+        if verdict == .record { try index.setMeta(IndexSchema.MetaKey.remoteRoot, resolved) }
+        return verdict
+    }
+
     /// The live `SSHBackedTransport`, when there is one. A location's transport is a
     /// `ReconnectingTransport` and the connection behind it comes and goes, so everything
     /// that wants the connection itself asks here rather than casting the transport, and

@@ -186,7 +186,9 @@ final class SFTPIntegrationTests: XCTestCase {
         // statvfs, and realpath of the root
         let stats = try await transport.statvfs(.root)
         XCTAssertGreaterThan(stats.totalBlocks, 0)
-        try await transport.verifyRoot()
+        let resolved = try await transport.realpath(.root)
+        let root = await transport.root
+        XCTAssertEqual(resolved, root, "\(alias): the root resolves to itself")
 
         // delete
         try await transport.remove(link)

@@ -206,7 +206,7 @@ leaves the list as it was changes nothing, and the CLI says so.
 |---|---|---|
 | `nickname` | text | Renames the domain in place: one `add(domain)` on the identifier the system already holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps every cached file and leaves a pending upload pending (gotcha 28). Never refused, drops nothing |
 | `cache-ttl` | as for `add` | The eviction TTL ([eviction](eviction.md)) |
-| `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped. The index and `pins.json` go with it, pins included |
+| `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index, and the new index records the root at the first connection. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped. The index and `pins.json` go with it, pins included. While the location is stopped because its root resolves somewhere other than the path recorded for it (`rootChanged`), the path it already has counts as a change, which is how the root is taken as it now resolves ([security](security.md#the-root-is-canonical-and-verified)) |
 | `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below. The domain is re-created only when the server or the account moves, as below, and the pins are kept |
 | `watch-mode` | `auto`, `poll`, `sweep`, `helper` | Change-detection tier ([change detection](change-detection.md)) |
 | `helper` | `on`, `off` | Allow the remote helper (default `on`). `off` stops it and takes the binary and its directory off the server as [`remove`](#remove) does, only when no other location of this Mac that runs the helper logs in to the same `user@hostname:port` as `ssh -G` resolves it: over the location's connection, or, when it has none, over its next one. `config.json` records the removal until it is made (`helperRemovalOwed`), so an agent restart does not lose it, and it is made once. The helper stays when another location that runs it logs in there, or when `ssh -G` fails for the location or for another one that runs it. `-v` prints the files removed, why the helper stays, or that the removal waits for the next connection |
@@ -486,8 +486,9 @@ for. See [free space](#server-free-space) for where the figure comes from. The `
 The reason is the breaker's own sentence: `no network path`, `backing off for 8 s after 3
 failure(s)`, or for a stopped location the classification and, where a slow retry is due, when -
 `stopped: authenticationFailed; next attempt in 5 min` ([offline](offline.md) rule 6). A deadline
-stop and a refused password have no next attempt and say only `stopped: authenticationDeadline`
-or `stopped: passwordRefused`. `debug breaker` prints the same as `nextAttemptSeconds`.
+stop, a refused password and a moved root have no next attempt and say only
+`stopped: authenticationDeadline`, `stopped: passwordRefused` or `stopped: rootChanged`.
+`debug breaker` prints the same as `nextAttemptSeconds`.
 
 ### Layout
 

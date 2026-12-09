@@ -355,6 +355,7 @@ public actor DomainManager {
         // The `<mac8>` in an upload temp file's name: the first eight hex digits of the
         // identifier minted once per install, so every temp file says which Mac made it.
         let macID = String(((try? await config?.load())??.macID ?? "00000000").prefix(8))
+        var connectionGate: ConnectionGate?
         switch location.backend {
         case .fake:
             transport = FakeTransport(root: location.remotePath ?? "/srv/fake")
@@ -387,6 +388,7 @@ public actor DomainManager {
                 await self?.settleDomainConnection(locationID: id)
             }
             transport = ReconnectingTransport(gate: gate, locationID: location.id)
+            connectionGate = gate
         }
         let runtime: LocationRuntime
         do {
@@ -397,6 +399,13 @@ public actor DomainManager {
                 backupURL: try environment.container.indexBackupURL(locationID: location.id),
                 macID: macID,
                 environment: environment)
+            // Before the first attempt, which `start()` makes: the root is checked against
+            // the index's record on every connection, and recorded by the first
+            // (`RootCheck`).
+            await connectionGate?.setRootCheck { [weak runtime] resolved in
+                guard let runtime else { throw SFTPError.noConnection }
+                return try await runtime.checkRoot(resolved)
+            }
             try await runtime.start()
         } catch {
             // A location that did not start leaves no gate behind to answer a wake or a
@@ -606,6 +615,27 @@ public actor DomainManager {
     /// Every gate that is up, for a caller that has to ask all of them something -
     /// whether any location is still running the reconnect sequence, say.
     public func startedGates() -> [ConnectionGate] { Array(gates.values) }
+
+    /// Forgets the canonical root recorded for a location whose runtime is not running, so
+    /// its next connection records the root anew (`RootCheck`). `set` calls it when a
+    /// change points the location at another server or account and keeps its index: the
+    /// same path can resolve somewhere else there. A failure is logged, and the next
+    /// connection then stops on the old record, which `set <name> remote-path` clears.
+    public func forgetRecordedRoot(locationID: String) {
+        guard runtimes[locationID] == nil,
+            let url = try? environment.container.indexURL(locationID: locationID),
+            FileManager.default.fileExists(atPath: url.path)
+        else { return }
+        let clock = environment.clock
+        do {
+            let index = try IndexWriter(path: url.path, clock: { clock.storedTime() })
+            try index.setMeta(IndexSchema.MetaKey.remoteRoot, "")
+        } catch {
+            Log.agent.error(
+                "\(locationID, privacy: .public): could not forget the recorded root: \(error, privacy: .public)"
+            )
+        }
+    }
 
     public func dropRuntime(locationID: String) async {
         startFailures[locationID] = nil

@@ -48,13 +48,15 @@ writable. A domain is disconnected only while retrying is pointless until the us
 
 - the server refused a password the askpass gave it (`passwordRefused`);
 - the server's host key changed;
-- a root that no longer canonicalises to what `add` recorded ([security](security.md));
+- the location's root resolves somewhere other than the path recorded for it (`rootChanged`,
+  [security](security.md#the-root-is-canonical-and-verified));
 - the agent is missing, which the extension handles itself ([extension](extension.md)).
 
 The agent disconnects with `.temporary` and the sentence `sshdrive status` gives for the same
 stop: the breaker's, or the unstored-secret advice, for a refused password, with the location's
-name quoted as a shell needs it, and for a changed key the `ssh-keygen -R` command followed by
-`sshdrive auth` (`DomainDisconnection`). While the domain is disconnected the system answers
+name quoted as a shell needs it, for a changed key the `ssh-keygen -R` command followed by
+`sshdrive auth`, and for a moved root both paths and the two commands that end the stop
+(`DomainDisconnection`). While the domain is disconnected the system answers
 every request for it itself, failing it `FP -1004` with the sentence attached, and starts no
 extension: a downloaded file still opens, a fetch fails `ETIMEDOUT`, a folder never listed
 fails, and a save or a new file succeeds on the Mac and waits. Finder draws the sentence across
@@ -75,7 +77,7 @@ The domain is reconnected by:
   `signalErrorResolved`, and offers the saves the system held while the domain was
   disconnected at once: the first arrived 0.1 s after it (MQ-091);
 - **the user acting.** `sshdrive auth` and `sshdrive debug breaker <name> --connect` clear the
-  stop and reconnect the domain straight away, and an attempt that meets the same refusal
+  stop and reconnect the domain straight away, and an attempt that meets the same stop
   disconnects it again. A `set` and `sshdrive agent restart` build a new gate, which has no
   stop;
 - **a new runtime.** Whenever the agent starts a runtime, and after every `add(domain)`, which

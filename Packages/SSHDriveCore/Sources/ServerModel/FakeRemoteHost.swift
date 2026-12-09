@@ -140,6 +140,7 @@ public final class FakeRemoteHost: @unchecked Sendable {
         self._maxSessions = profile.maxSessions
         self._serverClockOffset = profile.clockOffset
         sftp.realpathRequiresExistence = true
+        sftp.realpathResolvesLinks = true
         sftp.accountUID = uid
         sftp.accountGroups = [gid]
         // Every directory above the root, so `mkdir` of the helper's cache directory

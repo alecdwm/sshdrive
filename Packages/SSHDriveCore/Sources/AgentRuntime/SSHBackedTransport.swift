@@ -227,14 +227,13 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
 
         do {
             // Channel 1, the metadata channel, and the canonical root every other channel
-            // is opened against. The root is resolved again on every connection and the
-            // location refuses to operate if it moved.
+            // is opened against. The gate compares the root with the one recorded for the
+            // location before the connection is used (`RootCheck`).
             let transport = try await RealSFTPTransport.connect(
                 stream: channel.stream,
                 root: location.remotePath ?? ".",
                 uploadTag: uploadTag,
                 configuration: sftpConfiguration)
-            try await transport.verifyRoot()
             let root = await transport.root
             Log.sftp.notice(
                 "location \(location.id, privacy: .public) rooted at \(root, privacy: .public)")
