@@ -112,6 +112,41 @@ enum IndexReconcile {
         }
     }
 
+    /// The `index` line of `status`: what the location's start did to the index and what
+    /// the walk after it did, for as long as the runtime lives. Nil for a start that found
+    /// the index sound and owed no walk, which is every ordinary one.
+    static func statusLine(start: Report?, walk: Report?) -> String? {
+        var parts: [String] = []
+        switch (start?.state, start?.restoredFromBackup) {
+        case ("restored", _):
+            parts.append("restored from its backup when the location started")
+        case ("rebuilt", true):
+            parts.append("emptied and restored from its backup when the location started")
+        case ("rebuilt", _):
+            parts.append("emptied when the location started, with no backup it could restore")
+        case ("failed", _):
+            parts.append(
+                "could not be recovered when the location started"
+                    + (start?.errors.first.map { ": \($0)" } ?? ""))
+        default:
+            break
+        }
+        if let walk {
+            if walk.state == "reconciled" {
+                parts.append(
+                    "reconciled against the replica: \(walk.walked) entries walked, "
+                        + "\(walk.rowsCreated) rows created, "
+                        + "\(walk.identifiersAdopted) identifiers adopted"
+                        + (walk.hitLimit.map { ", stopped at its \($0)" } ?? ""))
+            } else {
+                parts.append(
+                    "the walk against the replica did not finish"
+                        + (walk.errors.first.map { ": \($0)" } ?? ""))
+            }
+        }
+        return parts.isEmpty ? nil : parts.joined(separator: "; ")
+    }
+
     /// How long the agent waits for the extension to close its reader before truncating.
     /// It must not wait for ever: an extension that is not running cannot be waiting on
     /// anything, and there is no reply from a process that does not exist.

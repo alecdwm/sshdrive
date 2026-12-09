@@ -159,11 +159,21 @@ public actor LocationRuntime {
     /// that has gone can never be mistaken for a new one at the same address.
     private weak var appliedConnection: AnyObject?
 
-    /// Index recovery: what `IndexReconcile` found and did at start, and whether the
-    /// replica walk is still owed. The walk needs the File Provider domain to exist, so it
-    /// runs after `add(domain)` rather than inside `start()`.
-    public private(set) var recoveryReport: [String: Any] = [:]
+    /// Index recovery: what `IndexReconcile` found and did at start, what the replica walk
+    /// after it did, and whether that walk is still owed. The walk needs the File Provider
+    /// domain to exist, so it runs after `add(domain)` rather than inside `start()`. Its
+    /// report is kept beside the start's and never over it: the start's is the one that
+    /// says the index was restored or rebuilt.
+    private var startRecovery: IndexReconcile.Report?
+    private var walkRecovery: IndexReconcile.Report?
     private var reconcileOwed = false
+
+    /// The start's report, with the last walk's under `walk`.
+    public var recoveryReport: [String: Any] {
+        var report = startRecovery?.asJSON ?? [:]
+        if let walkRecovery { report["walk"] = walkRecovery.asJSON }
+        return report
+    }
 
     /// The index's upkeep loop, and when it last pruned the anchors, on the clock that
     /// counts sleep (`LocationRuntime+IndexUpkeep.swift`).
@@ -263,7 +273,8 @@ public actor LocationRuntime {
                 try IndexWriter(path: indexPath, clock: { clock.storedTime() })
             })
         if let restored = recovery.writer { index = restored }
-        recoveryReport = recovery.report.asJSON
+        startRecovery = recovery.report
+        walkRecovery = nil
         // `recoverIfNeeded` never clears the flag; the walk is the only thing that does,
         // and the walk needs the domain to exist so the replica can be read. So it runs
         // from `DomainManager` after `add(domain)`, through `finishReconcileIfOwed`.
@@ -1713,8 +1724,8 @@ public actor LocationRuntime {
     /// The rest of the row comes from `statusIndex`, which is off this actor entirely. This
     /// is what is left: the channel budget, the probe's identity, the transfer scheduler's
     /// counters, the last error, the hidden-name sentences the row builder recorded, the
-    /// last change-detection cycle, and the pin re-assert counter. None of it touches the
-    /// index and none of it touches the wire.
+    /// last change-detection cycle, the pin re-assert counter, and what the start and the
+    /// walk did to the index. None of it touches the index and none of it touches the wire.
     ///
     /// One call rather than eight because each is a hop onto this actor, and this actor is
     /// where a directory listing's synchronous write transaction runs: eighteen hops per
@@ -1735,6 +1746,10 @@ public actor LocationRuntime {
         public var channelBudget: ChannelBudget = .unrestricted
         /// The paths the last cycle found awaiting an upload (`pendingPaths`).
         public var pendingPaths: Set<Data> = []
+        /// What this start did to the index and the walk after it, as a sentence and as
+        /// `recoveryReport`; nil after a start that found the index sound and owed no walk.
+        public var recoveryLine: String?
+        public var recovery: [String: Any] = [:]
 
         public init() {}
     }
@@ -1757,6 +1772,8 @@ public actor LocationRuntime {
         facts.lastWatchCycle = lastWatchCycle
         facts.keptEvictedOutside = keptEvictedOutside
         facts.pendingPaths = pendingPaths
+        facts.recoveryLine = IndexReconcile.statusLine(start: startRecovery, walk: walkRecovery)
+        if facts.recoveryLine != nil { facts.recovery = recoveryReport }
         return facts
     }
 
@@ -1988,7 +2005,7 @@ public actor LocationRuntime {
             locationID: location.id, writer: index,
             permissions: location.permissions, identity: identity,
             replica: environment.replica, container: environment.container)
-        recoveryReport = report.asJSON
+        walkRecovery = report
         // The walk is what brought a restored or rebuilt index up to the replica, so the
         // backup that follows it is the one worth restoring next time.
         await backupIndex(reason: "reconcile")

@@ -396,7 +396,8 @@ extension AgentScenarios {
         /// The backup goes into the live database, under the same inode, with the rows it
         /// held under their identifiers; every anchor the system can hold is answered
         /// `.syncAnchorExpired`; the reconcile walk runs, clears the flag and is backed up;
-        /// and the first full sweep lists the file the backup never had.
+        /// `status` still says the index was restored once it has; and the first full sweep
+        /// lists the file the backup never had.
         @Test func e12ACorruptIndexIsRestoredFromItsBackup() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
@@ -428,6 +429,20 @@ extension AgentScenarios {
                 #expect(
                     await Self.backups(runtime)["reconcile"] == 1,
                     "E12: the walk ran, cleared the flag, and was backed up")
+                let row = try await harness.statusRow()
+                let recovery = row["indexRecoveryReport"] as? [String: Any] ?? [:]
+                #expect(
+                    recovery["state"] as? String == "restored"
+                        && recovery["restoredFromBackup"] as? Bool == true,
+                    "E12: the walk's report did not take the place of the start's")
+                #expect(
+                    (recovery["walk"] as? [String: Any])?["state"] as? String == "reconciled",
+                    "E12: the walk's report is kept beside it")
+                #expect(
+                    (row["indexRecovery"] as? String)?.hasPrefix(
+                        "restored from its backup when the location started; "
+                            + "reconciled against the replica") == true,
+                    "E12: status says the index was restored: \(row["indexRecovery"] ?? "nothing")")
                 let back = try await harness.run(
                     until: { await harness.indexRow("e12.txt") != nil }, within: 120)
                 #expect(back, "E12: the full sweep listed the file the backup never had")
@@ -435,6 +450,49 @@ extension AgentScenarios {
                 Issue.record(error)
             }
             await harness.tearDown()
+        }
+
+        /// **E12** - the `index` line `status` prints names what the location's start did
+        /// and what the walk after it did, and nothing after an ordinary start.
+        @Test func e12StatusNamesWhatTheStartAndTheWalkDid() {
+            typealias Report = IndexReconcile.Report
+            func report(
+                _ state: String, fromBackup: Bool = false, error: String? = nil,
+                limit: String? = nil
+            ) -> Report {
+                var report = Report()
+                report.state = state
+                report.restoredFromBackup = fromBackup
+                report.walked = 7
+                report.rowsCreated = 2
+                report.identifiersAdopted = 1
+                report.hitLimit = limit
+                if let error { report.errors = [error] }
+                return report
+            }
+            let walked = "reconciled against the replica: 7 entries walked, 2 rows created, "
+                + "1 identifiers adopted"
+            let line = IndexReconcile.statusLine
+            #expect(line(report("healthy"), nil) == nil)
+            #expect(line(nil, nil) == nil)
+            #expect(
+                line(report("restored", fromBackup: true), report("reconciled"))
+                    == "restored from its backup when the location started; " + walked)
+            #expect(
+                line(report("rebuilt", fromBackup: true), nil)
+                    == "emptied and restored from its backup when the location started")
+            #expect(
+                line(report("rebuilt"), report("reconciled", limit: "deadline"))
+                    == "emptied when the location started, with no backup it could restore; "
+                    + walked + ", stopped at its deadline")
+            #expect(
+                line(report("failed", error: "the index could not be emptied"), nil)
+                    == "could not be recovered when the location started: "
+                    + "the index could not be emptied")
+            #expect(
+                line(report("healthy"), report("failed", error: "no mount"))
+                    == "the walk against the replica did not finish: no mount")
+            #expect(line(report("healthy"), report("reconciled")) == walked)
         }
 
         /// **E12** - the walk holds the runtime. Every change-detection cycle, eviction

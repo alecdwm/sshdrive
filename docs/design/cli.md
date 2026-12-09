@@ -437,6 +437,11 @@ the free-space figure.
 
 - While `meta.reconciling` is set the row says the index is being rebuilt and prints the rest,
   rather than zeroes that read as facts about the server.
+- After a start that restored the index or emptied it, and after a reconcile walk, an `index` line
+  says what was done, until the location next starts: `restored from its backup when the location
+  started; reconciled against the replica: 412 entries walked, 3 rows created, 0 identifiers
+  adopted`. The walk's report sits beside the start's, so the restore is still named once the walk
+  has cleared the flag ([the index](item-index.md#restore)).
 - A location that has never started has no index file. That is the same kind of answer, not an
   error.
 

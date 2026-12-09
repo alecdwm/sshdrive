@@ -414,6 +414,16 @@ public final class ResilienceHarness: @unchecked Sendable {
         await manager.detector(locationID: location.id)?.status() ?? [:]
     }
 
+    /// The location's row of `sshdrive status`, built by this agent's command layer.
+    public func statusRow() async throws -> [String: Any] {
+        let name = location.displayName
+        let data = try await AgentCommandContext.with(manager) {
+            try await ControlCommands.run(command: "status", arguments: ["name": name])
+        }
+        let reply = (try JSONSerialization.jsonObject(with: data) as? [String: Any]) ?? [:]
+        return (reply["locations"] as? [[String: Any]])?.first ?? [:]
+    }
+
     public func gateReport() async -> [String: Any] {
         await manager.gate(locationID: location.id)?.report() ?? [:]
     }

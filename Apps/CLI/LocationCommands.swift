@@ -506,10 +506,14 @@ struct Status: ParsableCommand {
                 + "   TTL \(row["cacheTTL"] as? String ?? "")")
             // A location whose section ran out of its 20 s deadline, and an index that is
             // being rebuilt (docs/design/item-index.md). Both say so rather than printing
-            // zeroes that read as facts about the server.
+            // zeroes that read as facts about the server. The second `index` line is what
+            // the location's start and the walk after it did to the index.
             if let note = row["note"] as? String { print("       \(note)") }
             if let unavailable = row["indexUnavailable"] as? String {
                 print("       index  \(unavailable)")
+            }
+            if let recovery = row["indexRecovery"] as? String {
+                print("       index  \(recovery)")
             }
             if let transfers = row["transfers"] as? [String: Any] {
                 print("       transfers \(transfers["running"] as? Int ?? 0) running, "

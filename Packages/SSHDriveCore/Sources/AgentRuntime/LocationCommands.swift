@@ -1387,6 +1387,12 @@ public enum LocationCommands {
             // rather than printing zeroes that read as facts about the server.
             row.fields["indexUnavailable"] = unavailable
         }
+        if let recovery = facts.recoveryLine {
+            // A restore or a rebuild at start, and the walk after it. Once the walk has
+            // cleared `meta.reconciling` nothing else on the row shows that either happened.
+            row.fields["indexRecovery"] = recovery
+            row.fields["indexRecoveryReport"] = facts.recovery
+        }
 
         // The tier in use, the cadence, the last sweep and where the location
         // sits on the fallback ladder. The detector is the authority where there is one,
