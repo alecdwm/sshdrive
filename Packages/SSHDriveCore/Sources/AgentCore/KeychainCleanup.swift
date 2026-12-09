@@ -16,10 +16,12 @@ import SSHProcess
 /// `auth` stored the item. So an item a removed location named is deleted only when no
 /// remaining location names it **and** none can be answered from it, read off `ssh -G` of
 /// the location and of each hop it reaches its server through. When that cannot be read
-/// for a remaining location, every item still in question is kept. The items a location
-/// named before a `set` are decided the same way, with that location, under its new
-/// settings, among the remaining ones, and so are the items the collect connection of an
-/// `add` that failed used, against the locations there were before it.
+/// for a remaining location, every item still in question is kept, since that location
+/// might use any of them. A kept item no remaining location names is recorded on the one
+/// that can or might use it, so it goes with the last of them. The items a location named
+/// before a `set` are decided the same way, with that location, under its new settings,
+/// among the remaining ones, and so are the items the collect connection of an `add` that
+/// failed used, against the locations there were before it.
 public enum KeychainCleanup {
 
     /// What one remaining location can be answered from.
@@ -36,9 +38,11 @@ public enum KeychainCleanup {
         public var deletions: [String] = []
         /// The items that stay, each with the sentence `-v` prints for it.
         public var kept: [Kept] = []
-        /// By location id, the kept items a remaining location can be answered from and
-        /// does not name. They go into its `secrets`, so each item is deleted with the
-        /// last location that uses it instead of outliving it.
+        /// By location id, the kept items a remaining location might be answered from and
+        /// does not name: the ones its resolution spells out or an identity file's tokens
+        /// could expand to, and, when its resolution cannot be read, every item still in
+        /// question. They go into its `secrets`, so each item is deleted with the last
+        /// location that might use it instead of outliving it.
         public var records: [String: [String]] = [:]
 
         public struct Kept: Equatable, Sendable {
@@ -82,7 +86,10 @@ public enum KeychainCleanup {
         for location in remaining where !undecided.isEmpty {
             switch await reach(location) {
             case .unknown(let why):
-                for account in undecided { kept[account] = why }
+                for account in undecided.sorted() {
+                    kept[account] = why
+                    records[location.id, default: []].append(account)
+                }
                 undecided.removeAll()
             case .known(let reachable):
                 for account in undecided.sorted() {
@@ -91,12 +98,7 @@ public enum KeychainCleanup {
                     }
                     kept[account] = "\(location.displayName) can use it"
                     undecided.remove(account)
-                    // Only an item the resolution spells out: one kept because an identity
-                    // file's tokens could expand to its path is not known to be this
-                    // location's.
-                    if reachable.keys.contains(key) {
-                        records[location.id, default: []].append(account)
-                    }
+                    records[location.id, default: []].append(account)
                 }
             }
         }

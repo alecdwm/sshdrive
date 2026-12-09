@@ -73,29 +73,34 @@ final class KeychainCleanupTests: XCTestCase {
         XCTAssertEqual(plan.records, [docs.id: [nasPassword]])
     }
 
-    func testAPassphraseATokenCouldNameIsKeptButNotRecorded() async {
+    /// An item a pattern could name is recorded too: the location might use it, and
+    /// nothing else would delete it once that location goes.
+    func testAPassphraseATokenCouldNameIsKeptAndRecorded() async {
         let item = "passphrase:/Users/alec/.ssh/alec@nas.example"
-        let plan = await KeychainCleanup.plan(
-            named: [item], remaining: [location("den", host: "den")]
-        ) { _ in self.reachable("alec", "den.example", files: ["/Users/alec/.ssh/%r@%h"]) }
+        let den = location("den", host: "den")
+        let plan = await KeychainCleanup.plan(named: [item], remaining: [den]) { _ in
+            self.reachable("alec", "den.example", files: ["/Users/alec/.ssh/%r@%h"])
+        }
         XCTAssertEqual(plan.deletions, [])
         XCTAssertEqual(plan.kept, [.init(item: item, reason: "den can use it")])
-        XCTAssertEqual(plan.records, [:], "a pattern is not a key this location is known to use")
+        XCTAssertEqual(plan.records, [den.id: [item]])
     }
 
+    /// What is still in question is recorded on the location that cannot be read, which
+    /// might use any of it.
     func testALocationThatCannotBeResolvedKeepsEverythingStillInQuestion() async {
         var asked: [String] = []
+        let den = location("den", host: "den")
+        let broken = location("broken", host: "broken")
+        let unknown = "ssh -G failed for broken, so what it uses is not known"
         let plan = await KeychainCleanup.plan(
-            named: [nasPassword, denPassword],
-            remaining: [
-                location("den", host: "den"), location("broken", host: "broken"),
-                location("after", host: "after"),
-            ]
+            named: [nasPassword, denPassword, bastionPassword],
+            remaining: [den, broken, location("after", host: "after")]
         ) { location in
             asked.append(location.displayName)
             switch location.displayName {
             case "den": return self.reachable("alec", "den.example")
-            default: return .unknown("ssh -G failed for broken, so what it uses is not known")
+            default: return .unknown(unknown)
             }
         }
         XCTAssertEqual(plan.deletions, [])
@@ -103,10 +108,11 @@ final class KeychainCleanupTests: XCTestCase {
             plan.kept,
             [
                 .init(item: denPassword, reason: "den can use it"),
-                .init(
-                    item: nasPassword,
-                    reason: "ssh -G failed for broken, so what it uses is not known"),
+                .init(item: nasPassword, reason: unknown),
+                .init(item: bastionPassword, reason: unknown),
             ])
+        XCTAssertEqual(
+            plan.records, [den.id: [denPassword], broken.id: [nasPassword, bastionPassword]])
         XCTAssertEqual(asked, ["den", "broken"], "nothing is left to ask the third about")
     }
 

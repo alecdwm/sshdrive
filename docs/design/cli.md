@@ -122,15 +122,16 @@ sshdrive remove --all
   ([secrets](secrets.md#keychain-keys)), and a location can use an item it does not name. So an
   item is kept when a remaining location names it, and also when `ssh -G` of a remaining
   location, or of a hop it reaches its server through, resolves to the item's account or to the
-  key file the item is the passphrase of. A kept item of the second kind is added to that
-  location's `secrets`, so it goes with the last location that uses it. An identity file whose
-  `%` tokens or `${…}` variables could expand to the item's path keeps it without adding it:
-  `ssh -G` prints the file before `ssh` expands it.
+  key file the item is the passphrase of, or when an identity file of its resolution has `%`
+  tokens or `${…}` variables that could expand to the item's path: `ssh -G` prints the file
+  before `ssh` expands it. A kept item of the second kind is added to that location's `secrets`,
+  so it goes with the last location that might use it.
 - Keeps every item still in question when `ssh -G` fails for a remaining location or one of its
   hops, or when a remaining location reaches its server through a hand-written `ProxyCommand`
-  that runs `ssh`. `ssh -G` runs at most once for each remaining location and each hop, and stops
-  once every item is decided, so a `remove` whose items the remaining locations name, or that
-  leaves no location, runs none.
+  that runs `ssh`, and adds those items to that location's `secrets`, since it might use any of
+  them. `ssh -G` runs at most once for each remaining location and each hop, and stops once every
+  item is decided, so a `remove` whose items the remaining locations name, or that leaves no
+  location, runs none.
 - On the location's last connection, removes the helper binary and its directory from the
   server when no other location of this Mac on the same `user@hostname:port` uses them. Another
   Mac's helper running from there keeps its inode and re-uploads on its next connection.
