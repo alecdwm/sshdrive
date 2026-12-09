@@ -488,6 +488,10 @@ extension AgentScenarios {
                     == "emptied when the location started, with no backup it could restore; "
                     + walked + ", stopped at its deadline")
             #expect(
+                line(report("resumed"), report("reconciled"))
+                    == "a recovery an earlier start began had not finished when the location "
+                    + "started; " + walked)
+            #expect(
                 line(report("failed", error: "the index could not be emptied"), nil)
                     == "could not be recovered when the location started: "
                     + "the index could not be emptied")
@@ -617,6 +621,164 @@ extension AgentScenarios {
                 #expect(!ranBeside, "E12: a call used the index while the walk's statement ran")
                 #expect(report != nil, "the walk ran to its end")
                 #expect(answered.isSet, "the call was answered once the walk went on")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        // MARK: R40 - The walk a recovery owes outlives the start that took it on
+
+        /// A directory of its own, for a test that drives `recoverIfNeeded` directly.
+        private static func scratchDirectory(_ name: String) throws -> URL {
+            let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("sshdrive-\(name)-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            return directory
+        }
+
+        /// An index that has handed out a few anchors, damaged so that it opens and fails
+        /// its check with its sequence still readable. Answers the sequence.
+        private static func damagedIndex(at url: URL) throws -> Int64 {
+            let writer = try IndexWriter(path: url.path)
+            _ = try writer.ensureRoot()
+            for name in ["a", "b", "c"] { _ = try writer.appendAnchor(identifier: name, kind: .modified) }
+            let issued = try writer.issuedAnchorSequence()
+            writer.close()
+            try damage(url)
+            return issued
+        }
+
+        private static func size(of url: URL) -> Int {
+            let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
+            return (attributes?[.size] as? NSNumber)?.intValue ?? -1
+        }
+
+        /// **R40**, a start that empties the index and cannot open it again. It leaves the
+        /// marker beside the index, holding the sequence the emptied file replaced, and the
+        /// reader shut. The next start opens the emptied file as a new database, which passes
+        /// its check; it owes the walk all the same, starts the sequence past the replaced
+        /// one, lets the reader back in only once the flag is set, and takes the marker off.
+        @Test func r40AnEmptiedIndexTheStartCouldNotOpenStillOwesTheWalk() async throws {
+            struct Refused: Error {}
+            let directory = try Self.scratchDirectory("r40-resume")
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let indexURL = directory.appendingPathComponent("index.sqlite")
+            let backupURL = directory.appendingPathComponent("index.sqlite.bak")
+            let path = indexURL.path
+            let marker = IndexReconcile.reconcilingMarkerURL(for: indexURL)
+            let held = try Self.damagedIndex(at: indexURL)
+            let readers = ReaderCalls(path: path)
+
+            let first = try IndexWriter(path: path)
+            let failed = await IndexReconcile.recoverIfNeeded(
+                locationID: "r40", indexURL: indexURL, backupURL: backupURL, writer: first,
+                wasReconciling: false, closeReader: { readers.close() },
+                reopenReader: { readers.reopen() }, reopen: { throw Refused() })
+            #expect(failed.writer == nil && failed.report.state == "failed")
+            #expect(!first.isOpen)
+            #expect(Self.size(of: indexURL) == 0, "the file was emptied")
+            #expect(
+                FileManager.default.contents(atPath: marker.path) == Data(String(held).utf8),
+                "R40: the marker holds the walk and the sequence the file replaced")
+            #expect(readers.calls == ["close"], "R40: the reader stays shut over the emptied file")
+
+            let second = try IndexWriter(path: path)
+            #expect(IndexReconcile.health(of: second) == .healthy, "an emptied file opens as new")
+            let resumed = await IndexReconcile.recoverIfNeeded(
+                locationID: "r40", indexURL: indexURL, backupURL: backupURL, writer: second,
+                wasReconciling: second.isReconciling, closeReader: { readers.close() },
+                reopenReader: { readers.reopen() }, reopen: { try IndexWriter(path: path) })
+            #expect(resumed.writer === second)
+            #expect(resumed.report.state == "resumed", "\(resumed.report.asJSON)")
+            #expect(second.isReconciling, "R40: the next start owes the walk")
+            #expect(
+                !FileManager.default.fileExists(atPath: marker.path),
+                "R40: the flag holds the debt once it is set")
+            #expect(
+                readers.calls == ["close", "reopen after the flag"],
+                "R40: the reader comes back once the flag is set, and not before")
+            #expect(try second.issuedAnchorSequence() > held)
+            try second.setReconciling(false)
+            #expect(throws: IndexError.syncAnchorExpired, "R40: the anchor the system holds expires") {
+                try second.changes(since: held)
+            }
+        }
+
+        /// **R40**, a marker that cannot be written: the directory takes no new file, though
+        /// the index in it can still be written. The recovery stops before it touches the
+        /// database. The file is as it was, the reader was never shut, and the next start
+        /// finds the same damage and tries again.
+        @Test(.enabled(if: getuid() != 0, "root writes through the directory's mode"))
+        func r40ARecoveryThatCannotRecordItsDebtLeavesTheIndexAlone() async throws {
+            let directory = try Self.scratchDirectory("r40-marker")
+            let files = FileManager.default
+            defer {
+                try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+                try? files.removeItem(at: directory)
+            }
+            let indexURL = directory.appendingPathComponent("index.sqlite")
+            let path = indexURL.path
+            _ = try Self.damagedIndex(at: indexURL)
+            let readers = ReaderCalls(path: path)
+            let writer = try IndexWriter(path: path)
+            try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
+            let result = await IndexReconcile.recoverIfNeeded(
+                locationID: "r40", indexURL: indexURL,
+                backupURL: directory.appendingPathComponent("index.sqlite.bak"), writer: writer,
+                wasReconciling: false, closeReader: { readers.close() },
+                reopenReader: { readers.reopen() }, reopen: { try IndexWriter(path: path) })
+            try files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
+
+            #expect(result.writer == nil && result.report.state == "failed")
+            #expect(!writer.isOpen)
+            #expect(readers.calls.isEmpty, "R40: the reader was never shut")
+            #expect(Self.size(of: indexURL) > 0, "R40: the index was not emptied")
+            let again = try IndexWriter(path: path)
+            #expect(
+                IndexReconcile.health(of: again) == .corrupt,
+                "R40: the next start finds the same damage")
+        }
+
+        /// **R40**, the next start: an earlier one wrote the marker and did not live to set
+        /// the flag, leaving an index that opens and passes its check, so nothing but the
+        /// marker says a walk is owed. The start that finds it starts the anchor sequence
+        /// past the number in it, sets the flag and only then lets the reader back in; the
+        /// walk runs, and `status` says what happened.
+        @Test func r40AStartFinishesTheRecoveryAnEarlierOneBegan() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let indexURL = try harness.base.environment.container.indexURL(
+                    locationID: harness.location.id)
+                let marker = IndexReconcile.reconcilingMarkerURL(for: indexURL)
+                let held = try await harness.currentRuntime().currentSequence()
+                // The number the earlier start read off the database it replaced.
+                let replaced = held + 1_000
+                #expect(
+                    FileManager.default.createFile(
+                        atPath: marker.path, contents: Data(String(replaced).utf8)))
+                try await harness.restartAgent()
+                let runtime = try await harness.currentRuntime()
+
+                #expect(await runtime.isReconciling == false, "R40: the walk ran and cleared the flag")
+                #expect(!FileManager.default.fileExists(atPath: marker.path))
+                #expect(try await runtime.currentSequence() > replaced)
+                #expect(
+                    await Self.isExpired(held, harness),
+                    "R40: the anchor the system holds is answered syncAnchorExpired")
+                #expect(
+                    harness.base.readerPeers.calls == [.reopen],
+                    "R40: the reader an earlier start shut is let back in")
+                #expect(
+                    await Self.backups(runtime)["reconcile"] == 1,
+                    "R40: the walk ran and was backed up")
+                let row = try await harness.statusRow()
+                #expect(
+                    (row["indexRecovery"] as? String)?.hasPrefix(
+                        "a recovery an earlier start began had not finished when the location "
+                            + "started; reconciled against the replica") == true,
+                    "R40: \(row["indexRecovery"] ?? "nothing")")
             } catch {
                 Issue.record(error)
             }
@@ -1081,6 +1243,25 @@ private final class StatementGate: @unchecked Sendable {
             try? await Task.sleep(nanoseconds: 1_000_000)
         }
         return lock.withLock { holding }
+    }
+}
+
+/// The reader callbacks one recovery made, in order. A reopen records whether the flag was
+/// set when it came, read through a connection of its own as the extension's reader reads it.
+private final class ReaderCalls: @unchecked Sendable {
+    private let lock = NSLock()
+    private var list: [String] = []
+    private let path: String
+
+    init(path: String) { self.path = path }
+
+    var calls: [String] { lock.withLock { list } }
+
+    func close() { lock.withLock { list.append("close") } }
+
+    func reopen() {
+        let flag = (try? IndexReader(path: path).isReconciling()) ?? false
+        lock.withLock { list.append(flag ? "reopen after the flag" : "reopen before the flag") }
     }
 }
 

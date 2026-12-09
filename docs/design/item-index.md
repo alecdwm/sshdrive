@@ -435,7 +435,8 @@ it**.
        truncate; it is never skipped.
     4. Open the emptied file. If the truncate or the open fails, the location does not start:
        every request for it is answered `.serverUnreachable`, and the next request or command
-       naming it starts it again from the top.
+       naming it starts it again from the top. The extension's reader stays closed: let back in
+       on an emptied file, it would read what the next start creates there before the flag.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection
    as destination) in one write transaction, apply the schema again as an open does - a backup
    written by an earlier version brings that version's schema back with it - and bump
@@ -452,10 +453,22 @@ it**.
    or 2^40 past 0, with one fresh row.
 3. **Set `meta.reconciling`** and leave it set; the [reconcile walk](#reconcile-against-the-replica)
    clears it.
-4. If the extension was closed in step 1, ask it to reopen.
+4. If the extension was closed in step 1, ask it to reopen, and never before step 3.
 
-`sshdrive status` names the restore, or the emptied index, and what the walk after it did, until
-the location next starts ([the CLI](cli.md#how-status-is-built)).
+The walk is owed from the moment anything is copied in or emptied, and the database holds that
+debt only from step 3. Before either, the agent writes `index.sqlite.reconciling` beside the index,
+holding the replaced database's anchor sequence when it was read, and removes it once
+`meta.reconciling` is set. A start that finds the file owes the walk whatever the index says: it
+starts the anchor sequence past the number in it, or 2^40 past its own, expires the anchors as step
+2 does, sets the flag and then asks the extension to reopen. A start that emptied the file and could
+not open it again, or that died before step 3, leaves an index that opens, passes its check and
+holds none of the rows the replica has, and served without the flag every one of them would be
+answered `.noSuchItem` (`R40`). A marker that cannot be written stops the recovery before it touches
+the database, and the location does not start.
+
+`sshdrive status` names the restore, the emptied index, or a recovery an earlier start had not
+finished, and what the walk after it did, until the location next starts
+([the CLI](cli.md#how-status-is-built)).
 
 Replacing the file at the path is wrong twice over: the `-wal` and `-shm` sidecars belong to the old
 inode, so a stale WAL would be replayed into the new file on first open; and the extension's

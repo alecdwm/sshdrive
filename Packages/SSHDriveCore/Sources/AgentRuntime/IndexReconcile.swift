@@ -79,7 +79,9 @@ enum IndexReconcile {
     /// What one recovery did, for the log line, for `sshdrive status` and for
     /// `sshdrive debug reconcile --json`.
     struct Report: Sendable {
-        /// "healthy" | "restored" | "rebuilt" | "reconciled" | "failed".
+        /// "healthy" | "restored" | "rebuilt" | "resumed" | "reconciled" | "failed".
+        /// "resumed" is a start that found the debt of a walk an earlier start's
+        /// recovery wrote down and did not take off (`reconcilingMarkerURL`).
         var state: String = "failed"
         var restoredFromBackup: Bool = false
         /// Replica entries visited.
@@ -127,6 +129,9 @@ enum IndexReconcile {
             parts.append("emptied and restored from its backup when the location started")
         case ("rebuilt", _):
             parts.append("emptied when the location started, with no backup it could restore")
+        case ("resumed", _):
+            parts.append(
+                "a recovery an earlier start began had not finished when the location started")
         case ("failed", _):
             parts.append(
                 "could not be recovered when the location started"
@@ -168,9 +173,20 @@ enum IndexReconcile {
     /// the returned writer reports `isReconciling`**: this call sets that flag whenever a
     /// walk is owed and never clears it.
     ///
-    /// The truncate path closes `writer` before it empties the file. A nil writer back
-    /// from that path means the file could not be emptied and opened again, and the
-    /// writer passed in is closed by then: the caller has no index to serve from.
+    /// A nil writer back means the location must not be served: the file could not be
+    /// emptied and opened again, or the walk could not be recorded as owed. The writer
+    /// passed in is closed by then, and the caller has no index to serve from. A reader
+    /// closed for the truncate stays closed until a start sets the flag.
+    ///
+    /// The debt of a walk is written down beside the index (`reconcilingMarkerURL`) before
+    /// a restore or a truncate touches the database, and taken off only once
+    /// `meta.reconciling` is set in what the recovery leaves. A start that finds it owes
+    /// the walk whatever the database says: one that emptied the file and could not open
+    /// it again, or that died before setting the flag, leaves an empty index that passes
+    /// its check, and served without the flag every row missing from it would be answered
+    /// `.noSuchItem`. The marker holds the replaced database's anchor sequence, so the
+    /// start that finds it can still start the sequence past every anchor the system may
+    /// hold.
     ///
     /// It runs on the caller's actor (`isolation`), as the walk does, which in the
     /// agent is the location's runtime: the health check, the restore and the truncate
@@ -194,11 +210,21 @@ enum IndexReconcile {
         var live = writer
         let files = FileManager.default
         let haveBackup = files.fileExists(atPath: backupURL.path)
+        let marker = reconcilingMarkerURL(for: indexURL)
+        let markerOwed = files.fileExists(atPath: marker.path)
         let state = health(of: live)
 
         if state == .healthy {
             report.state = "healthy"
-            if wasReconciling {
+            if markerOwed {
+                // A recovery an earlier start began and did not finish. What it left opens
+                // and passes its check - an emptied file opens as a new database - and may
+                // hold none of the rows the replica has, so the walk is owed all the same.
+                Log.agent.error(
+                    "\(locationID, privacy: .public): a recovery an earlier start began did not finish; the walk runs before anything is served"
+                )
+                report.state = "resumed"
+            } else if wasReconciling {
                 // The flag outlives a crash: an agent that starts and finds
                 // it set redoes the walk before serving anything, because the extension is
                 // stalled on that flag and nothing else will clear it. The index itself is
@@ -206,8 +232,27 @@ enum IndexReconcile {
                 Log.agent.notice(
                     "\(locationID, privacy: .public): the index is sound but a reconcile was left unfinished; the walk runs again before anything is served"
                 )
-                owe(theWalkOn: live, locationID: locationID, report: &report)
             }
+            if markerOwed, let sound = live {
+                // What the earlier start did to the anchors is not known, so the sequence
+                // starts again past the one it replaced, as a rebuild's does.
+                startSequenceAgain(
+                    in: sound, afterReplacing: owedSequence(in: marker), locationID: locationID,
+                    report: &report)
+            }
+            if markerOwed || wasReconciling {
+                guard let sound = live,
+                    oweTheWalk(on: sound, marker: marker, locationID: locationID, report: &report)
+                else {
+                    live?.close()
+                    report.state = "failed"
+                    report.seconds = BootClocks.uptime() - began
+                    return (nil, report)
+                }
+            }
+            // A reader the earlier start shut for its truncate comes back now that the flag
+            // is set, and reads the flag first.
+            if markerOwed { reopenReader() }
             report.seconds = BootClocks.uptime() - began
             return (live, report)
         }
@@ -218,8 +263,31 @@ enum IndexReconcile {
 
         // The system may hold any anchor this database handed out, so whatever replaces it
         // starts its sequence past the highest number it issued. Read here, before a
-        // restore copies over it or a truncate empties it; nil when it cannot be read.
-        let replacedSequence = live.flatMap { try? $0.issuedAnchorSequence() }
+        // restore copies over it or a truncate empties it; nil when it cannot be read. A
+        // marker an earlier start left holds the number it read off the same database,
+        // before anything of that start's could have damaged it further.
+        let replacedSequence = [
+            live.flatMap { try? $0.issuedAnchorSequence() },
+            markerOwed ? owedSequence(in: marker) : nil,
+        ].compactMap { $0 }.max()
+
+        // The debt goes down beside the index before anything touches the database. A
+        // marker that cannot be written stops the recovery here, with the database as it
+        // was: the next start finds it corrupt and tries again.
+        guard
+            files.createFile(
+                atPath: marker.path, contents: replacedSequence.map { Data(String($0).utf8) })
+        else {
+            report.errors.append(
+                "\(marker.lastPathComponent) could not be written, so the index was left as it was")
+            Log.agent.error(
+                "\(locationID, privacy: .public): \(marker.lastPathComponent, privacy: .public) could not be written beside the index; the recovery waits for the next start"
+            )
+            live?.close()
+            report.state = "failed"
+            report.seconds = BootClocks.uptime() - began
+            return (nil, report)
+        }
 
         // Openable and corrupt: the backup goes in through SQLite's online backup API,
         // into the live database and never over the file, so the inode is stable and the
@@ -236,7 +304,15 @@ enum IndexReconcile {
                 // Then, and also when there is no backup at all, the index is reconciled
                 // against the replica before anything is re-enumerated. A backup is a
                 // point in the past, so even a clean restore owes the walk.
-                owe(theWalkOn: live, locationID: locationID, report: &report)
+                guard
+                    oweTheWalk(
+                        on: openable, marker: marker, locationID: locationID, report: &report)
+                else {
+                    openable.close()
+                    report.state = "failed"
+                    report.seconds = BootClocks.uptime() - began
+                    return (nil, report)
+                }
                 report.seconds = BootClocks.uptime() - began
                 return (live, report)
             }
@@ -264,10 +340,13 @@ enum IndexReconcile {
             Log.agent.error(
                 "\(locationID, privacy: .public): the index could not be emptied and reopened: \(error.localizedDescription, privacy: .public)"
             )
-            reopenReader()
+            // The reader stays shut. Let back in on an emptied file, it would read what the
+            // next start creates there before that start sets the flag, and answer
+            // `.noSuchItem` for every row the replica has; the start that finishes the
+            // recovery lets it back in.
             report.state = "failed"
             report.seconds = BootClocks.uptime() - began
-            return (live, report)
+            return (nil, report)
         }
 
         var restored = false
@@ -291,10 +370,9 @@ enum IndexReconcile {
                     report.errors.append(
                         "the index could not be emptied after a bad backup: \(error.localizedDescription)"
                     )
-                    reopenReader()
                     report.state = "failed"
                     report.seconds = BootClocks.uptime() - began
-                    return (live, report)
+                    return (nil, report)
                 }
             }
         }
@@ -303,25 +381,81 @@ enum IndexReconcile {
             // An emptied file starts its sequence again at 0, and the walk and the first
             // sweep write their anchors from there; so it starts past the replaced one as
             // a restore does, with one fresh row beyond every anchor the system can hold.
-            do {
-                let start = try empty.startSequence(afterReplacing: replacedSequence)
-                try empty.expireAnchors()
-                logSequenceStart(start, locationID: locationID)
-            } catch {
-                report.errors.append(
-                    "the anchor sequence could not be started past the replaced index's: \(error.localizedDescription)"
-                )
-            }
+            startSequenceAgain(
+                in: empty, afterReplacing: replacedSequence, locationID: locationID,
+                report: &report)
         }
 
         report.state = "rebuilt"
         // Set before the reader is let back in, so that the first thing it reads off the
         // rebuilt database is the flag that tells it to answer `.serverUnreachable`
         // rather than rows that are not there yet.
-        owe(theWalkOn: live, locationID: locationID, report: &report)
+        guard let rebuilt = live,
+            oweTheWalk(on: rebuilt, marker: marker, locationID: locationID, report: &report)
+        else {
+            live?.close()
+            report.state = "failed"
+            report.seconds = BootClocks.uptime() - began
+            return (nil, report)
+        }
         reopenReader()
         report.seconds = BootClocks.uptime() - began
         return (live, report)
+    }
+
+    /// `index.sqlite.reconciling` beside the index: the debt of a walk while the database
+    /// cannot hold it (`recoverIfNeeded`). It holds the replaced database's anchor
+    /// sequence in decimal, or nothing when that could not be read.
+    static func reconcilingMarkerURL(for indexURL: URL) -> URL {
+        URL(fileURLWithPath: indexURL.path + ".reconciling")
+    }
+
+    /// The anchor sequence a marker holds; nil when it holds none or cannot be read.
+    private static func owedSequence(in marker: URL) -> Int64? {
+        guard let data = FileManager.default.contents(atPath: marker.path),
+            let text = String(data: data, encoding: .utf8)
+        else { return nil }
+        return Int64(text.trimmingCharacters(in: .whitespacesAndNewlines))
+    }
+
+    /// Starts the anchor sequence past `replaced`, or past the margin when that is nil,
+    /// and expires every anchor, so that the fresh row is beyond each one the system can
+    /// hold. A failure is reported and the recovery goes on: the walk is still owed.
+    private static func startSequenceAgain(
+        in writer: IndexWriter, afterReplacing replaced: Int64?, locationID: String,
+        report: inout Report
+    ) {
+        do {
+            let start = try writer.startSequence(afterReplacing: replaced)
+            try writer.expireAnchors()
+            logSequenceStart(start, locationID: locationID)
+        } catch {
+            report.errors.append(
+                "the anchor sequence could not be started past the replaced index's: \(error.localizedDescription)"
+            )
+        }
+    }
+
+    /// Records the walk as owed in the database and then takes the marker off, the flag
+    /// now holding the debt. False when the flag is not set afterwards, which leaves the
+    /// marker for the next start.
+    private static func oweTheWalk(
+        on writer: IndexWriter, marker: URL, locationID: String, report: inout Report
+    ) -> Bool {
+        owe(theWalkOn: writer, locationID: locationID, report: &report)
+        guard writer.isReconciling else { return false }
+        if FileManager.default.fileExists(atPath: marker.path) {
+            do {
+                try FileManager.default.removeItem(at: marker)
+            } catch {
+                // Left behind, it costs the next start one more walk and an expiry of the
+                // anchors, and nothing else.
+                Log.agent.notice(
+                    "\(locationID, privacy: .public): \(marker.lastPathComponent, privacy: .public) could not be removed: \(error.localizedDescription, privacy: .public)"
+                )
+            }
+        }
+        return true
     }
 
     /// Copies the backup in and expires the anchors it brought with it. False when the
