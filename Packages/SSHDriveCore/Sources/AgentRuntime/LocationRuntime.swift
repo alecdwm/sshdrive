@@ -648,12 +648,16 @@ public actor LocationRuntime {
 
     /// The target of every link in one listing, keyed by the link's own path bytes.
     ///
-    /// A link whose `readlink` failed is absent, and so is a name that cannot be joined
-    /// to the directory at all; both are what the symlink policy hides. Non-throwing by
-    /// construction: no single link may fail the listing it was found in.
+    /// A link whose `readlink` the server refused is absent - it went, or stopped being a
+    /// link, between the `readdir` and the `readlink` - and so is a name that cannot be
+    /// joined to the directory at all. Both are what the symlink policy hides, and neither
+    /// fails the listing. A `readlink` the connection failed (`isConnectionFailure`)
+    /// throws instead, mapped as the `readdir`'s failure would be, and the listing fails
+    /// with it: the failure says nothing about the link, and a row built without its
+    /// target would hide the link and anchor the change.
     private func readlinks(
         in directory: RelativePath, entries: [SFTPDirectoryEntry]
-    ) async -> [Data: String] {
+    ) async throws -> [Data: String] {
         let paths: [RelativePath] = entries.compactMap { entry in
             guard entry.attributes.type == .symlink, entry.attributes.symlinkTarget == nil
             else { return nil }
@@ -663,17 +667,32 @@ public actor LocationRuntime {
         // Hoisted out of the actor so the child tasks call the transport directly rather
         // than hopping back through `self` for each one, which would serialise them again.
         let transport = self.transport
-        return await withTaskGroup(of: (Data, String?).self) { group in
+        return try await withThrowingTaskGroup(of: (Data, String?).self) { group in
             var targets: [Data: String] = [:]
             targets.reserveCapacity(paths.count)
             var next = 0
-            func issue(into group: inout TaskGroup<(Data, String?)>) {
+            func issue(into group: inout ThrowingTaskGroup<(Data, String?), Error>) {
                 let path = paths[next]
                 next += 1
-                group.addTask { (path.bytes, try? await transport.readlink(path)) }
+                group.addTask {
+                    do {
+                        return (path.bytes, try await transport.readlink(path))
+                    } catch let error as SFTPError {
+                        let mapped = LocationRuntime.mapped(error)
+                        if LocationRuntime.isConnectionFailure(mapped) { throw mapped }
+                        return (path.bytes, nil)
+                    } catch is CancellationError {
+                        throw LocationRuntime.mapped(.cancelled)
+                    } catch {
+                        if LocationRuntime.isConnectionFailure(error) { throw error }
+                        return (path.bytes, nil)
+                    }
+                }
             }
             while next < min(LocationRuntime.readlinkWindow, paths.count) { issue(into: &group) }
-            while let (bytes, target) = await group.next() {
+            // A connection failure leaves the group by throwing, which cancels the
+            // `readlink`s still in flight.
+            while let (bytes, target) = try await group.next() {
                 if let target { targets[bytes] = target }
                 if next < paths.count { issue(into: &group) }
             }
@@ -743,9 +762,10 @@ public actor LocationRuntime {
         // One at a time, a directory of a thousand links is a thousand serial round trips
         // - a listing costing the link count times the link latency. Nothing about the
         // result depends on the order they come back in: each answer is filed under its
-        // own path, and a link whose `readlink` failed is simply absent from the map,
-        // which becomes an omitted row. One failure cannot fail the listing.
-        let targets = await readlinks(in: directory, entries: entries)
+        // own path, and a link whose `readlink` the server refused is absent from the
+        // map, which becomes an omitted row. A `readlink` the connection failed fails the
+        // listing here, before any row is written, as a failed `readdir` does.
+        let targets = try await readlinks(in: directory, entries: entries)
 
         var result = ReconcileResult()
         result.directoryIdentifier = listedRow.identifier

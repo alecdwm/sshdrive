@@ -761,6 +761,7 @@ fault they apply.
 | M2 | A `readlink` per link |
 | M3 | A refused `ln -s` is a sync error |
 | M4 | A real link, and a dangling one |
+| M5 | A `readlink` the connection fails fails the listing, and every row stays |
 
 ### N - the capability report and probes
 

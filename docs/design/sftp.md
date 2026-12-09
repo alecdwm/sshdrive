@@ -46,8 +46,8 @@ directory of sixteen pages or fewer.
   fifteen extra requests per listing, each answered with an EOF status and dropped.
 
 A listing reads its links' targets through the window too: every symlink costs a `readlink`
-([symlinks](symlinks.md#reading-targets)), those go out sixteen in flight, and a `readlink` that
-fails costs only its own link.
+([symlinks](symlinks.md#reading-targets)), those go out sixteen in flight, and a `readlink` the
+server refuses costs only its own link. One the connection fails fails the listing.
 
 !!! note "Unmeasured: pipelined `readdir` on Go `pkg/sftp`"
     OpenSSH's `sftp-server` reads requests one at a time, so sixteen outstanding `readdir`s on one
