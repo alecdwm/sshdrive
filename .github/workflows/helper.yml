@@ -5,7 +5,12 @@
 #   Resources/helper/sshdrive-helper-<version>-<os>-<arch>
 #   Resources/helper/manifest.json          version + sha256 + size for each binary
 #
-# A Linux job feeds a macOS job. The Linux and FreeBSD targets are cross-compiled on a
+# The crate's tests and clippy run first, on a Linux and a macOS runner: the inotify build
+# (`watch_inotify.rs`) compiles and runs only on Linux, and the kqueue build
+# (`watch_kqueue.rs`) only on macOS and the BSDs, so neither runner alone sees both. A
+# failure on either holds back the builds, and so a release.
+#
+# A Linux build job feeds a macOS one. The Linux and FreeBSD targets are cross-compiled on a
 # Linux runner, because `cross` needs Docker and GitHub's macOS runners do not provide it;
 # the macOS job builds `darwin/arm64` natively with `cargo`, ad-hoc signs it (arm64 macOS
 # refuses to run unsigned code even over ssh), collects the Linux job's artifacts, and
@@ -50,8 +55,12 @@ permissions:
 
 jobs:
   test:
-    name: cargo test
-    runs-on: ubuntu-latest
+    name: cargo test (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-26]
+    runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
       - name: Install the toolchain

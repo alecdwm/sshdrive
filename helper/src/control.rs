@@ -159,11 +159,14 @@ mod tests {
         assert!(!control.expired());
     }
 
+    /// The timeout is long enough that a runner stalled between two statements does not
+    /// expire the stream where the test expects it live.
     #[test]
     fn silence_past_the_timeout_expires() {
-        let control = Control::new(Duration::from_millis(20));
+        let timeout = Duration::from_millis(500);
+        let control = Control::new(timeout);
         assert!(!control.expired());
-        std::thread::sleep(Duration::from_millis(40));
+        std::thread::sleep(timeout * 2);
         assert!(control.expired());
         control.accept(b".\n");
         assert!(!control.expired());
@@ -195,15 +198,22 @@ mod tests {
         // Two control lines in one write, and one split across two writes.
         writer.write_all(br#"{"op":"roots","shallow":["a"]}"#).unwrap();
         writer.write_all(b"\n.\n{\"op\":\"roots\",\"shallow\"").unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(control.take_roots().map(|r| r.shallow), Some(vec![b"a".to_vec()]));
+        assert_eq!(next_roots(&control), Some(vec![b"a".to_vec()]));
         writer.write_all(b":[\"b\",\"c\"]}\n").unwrap();
-        std::thread::sleep(Duration::from_millis(50));
-        assert_eq!(
-            control.take_roots().map(|r| r.shallow),
-            Some(vec![b"b".to_vec(), b"c".to_vec()])
-        );
+        assert_eq!(next_roots(&control), Some(vec![b"b".to_vec(), b"c".to_vec()]));
         drop(writer);
+    }
+
+    /// The shallow roots of the next root set the reader thread takes in, waiting up to
+    /// two seconds for it.
+    fn next_roots(control: &Control) -> Option<Vec<Vec<u8>>> {
+        for _ in 0..200 {
+            if let Some(roots) = control.take_roots() {
+                return Some(roots.shallow);
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        None
     }
 
     fn pipe() -> (std::fs::File, std::fs::File) {

@@ -67,6 +67,8 @@ cannot; no ordinary run needs it. `testbed/README.md` has the account table, the
 stanzas and the per-service smoke tests.
 
 `.github/workflows/helper.yml` builds and tests the Rust crate and cross-compiles its targets.
+The tests run on a Linux and a macOS runner, since the inotify watcher builds only on Linux and
+the kqueue watcher only on macOS and the BSDs.
 
 ## No decision under `Apps/`
 
