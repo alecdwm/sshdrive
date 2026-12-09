@@ -484,6 +484,8 @@ in brackets is a page of `docs/design/`.
 
 187. **The server probe leaves nothing on the server.** It tests the helper's directory by running a program written there only for a location that runs the helper (`HelperCleanup.runsHelper`, passed as the script's `check` argument), and removes the program, the directory and every parent it made for the test. Any other location's probe names the directory and writes nothing. The deployment makes the directory, missing parents included (`helperMkdir`), so `~/.cache/sshdrive` exists only on an account the helper has been deployed to, and a removal reads the directory a probe named (`knownHelperDirectory`), not only one it tested (`change-detection.md`, `cli.md`).
 
+188. **`pins` counts nothing for a marker that waits for its path.** A waiting row keeps its type and the old server's size, so `StatusIndexReader.pinEntry` skips every waiting row in its counts and reports a marker whose own row waits as `awaitingPath`, which `pins` prints as "(waiting for its path on the server)". `debug policy` finds the row as `pin` does: a row the index holds, waiting or not, is changed as it is, and only a missing one is listed for (`cli.md`, `pinning.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

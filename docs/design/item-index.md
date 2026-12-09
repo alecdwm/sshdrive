@@ -263,7 +263,7 @@ marker and nothing else of the old server's, and waits for its path (`hidden = 4
 - Until then nothing lists it, watches it or reports it: no listing deletes it and no deletion the
   helper reports takes it, the root set reads only the markers in force
   ([pinning](pinning.md#where-markers-live)), and no anchor names it, so the system never hears of
-  it. `status` lists it under "not shown".
+  it. `status` lists it under "not shown", and `pins` shows its marker as waiting.
 - A path the new server does not have keeps its row waiting for as long as that lasts. A marker
   change that clears the marker takes the row, and so does an item created or moved to the path from
   the Mac.

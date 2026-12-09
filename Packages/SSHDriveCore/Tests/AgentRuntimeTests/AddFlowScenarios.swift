@@ -3683,6 +3683,104 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q44: what `pins` and `debug policy` say of a marker that waits
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q44** - `pins` says a marker waits for its path, and `debug policy` changes one.
+    ///
+    /// `docs` on `nas` pins `projects`, the 4 KB file `big.bin` and `keep`, and excludes
+    /// `projects/skip`. All three pinned paths are taken off the server, and `set docs host
+    /// alec@lab:2201` moves the location. `pins` then reports each of the four markers as
+    /// `awaitingPath` with no file and no byte, though `big.bin`'s row still carries the
+    /// old server's size, and `status --json` carries the same entries. `debug policy`
+    /// writes `lazy` on `keep` and `inherit` on `big.bin`, which takes that row as `unpin`
+    /// would, and says of both that they wait. A pin below the waiting `projects` is
+    /// refused with a sentence that says its marker waits.
+    @Test func q44PinsSaysAMarkerWaitsForItsPath() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { server in
+            server.put("notes.txt")
+            server.putDirectory("projects")
+            server.put("projects/a.txt")
+            server.putDirectory("projects/skip")
+            server.put("big.bin", contents: Data(repeating: 7, count: 4096))
+            server.putDirectory("keep")
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let harness = bed.harness
+        for path in ["projects", "big.bin", "keep"] {
+            _ = try await harness.control("pin", ["name": "docs", "path": path])
+        }
+        _ = try await harness.control("unpin", ["name": "docs", "path": "projects/skip"])
+        // Its cycles would see the three go from the server and take their rows first.
+        await harness.manager.detector(locationID: docs.id)?.stop()
+        for name in ["projects", "big.bin", "keep"] {
+            bed.server.removeTree(name, at: 1_700_000_100)
+        }
+
+        _ = try await Self.setKey(
+            bed, "host", "alec@lab:2201",
+            ScriptedTerminal([.init(match: "alec@lab's password: ", answer: "lab-password")]))
+        let runtime = try #require(await harness.manager.startedRuntime(locationID: docs.id))
+        let big = try await runtime.identifier(forPath: "big.bin").row
+        #expect(
+            big.hidden == RowBuilder.hiddenAwaitingPath && big.size == 4096,
+            "Q44: the waiting row still carries the old server's size")
+
+        func entries(_ list: Any?) -> [String: [String: Any]] {
+            var out: [String: [String: Any]] = [:]
+            for entry in list as? [[String: Any]] ?? [] {
+                out[entry["path"] as? String ?? ""] = entry
+            }
+            return out
+        }
+        let pins = entries(try await harness.control("pins", ["name": "docs"])["pins"])
+        #expect(pins.keys.sorted() == ["big.bin", "keep", "projects", "projects/skip"])
+        for (path, entry) in pins {
+            #expect(entry["awaitingPath"] as? Bool == true, "Q44: pins says \(path) waits")
+            #expect(
+                entry["files"] as? Int == 0 && entry["bytes"] as? Int64 == 0,
+                "Q44: and counts nothing for \(path): \(entry)")
+        }
+        let status = try await harness.control("status", ["name": "docs"])
+        let statusRow = try #require((status["locations"] as? [[String: Any]])?.first)
+        let statusPins = entries(statusRow["pins"])
+        #expect(
+            statusPins.keys.sorted() == pins.keys.sorted()
+                && statusPins.values.allSatisfy { $0["awaitingPath"] as? Bool == true },
+            "Q44: status --json carries the same entries")
+
+        let lazy = try await harness.control(
+            "debug.policy", ["name": "docs", "path": "keep", "policy": "lazy"])
+        #expect(lazy["awaitingPath"] as? Bool == true, "Q44: debug policy says keep waits")
+        let keep = try await runtime.identifier(forPath: "keep").row
+        #expect(keep.hidden == RowBuilder.hiddenAwaitingPath && keep.pinState == -1)
+        let cleared = try await harness.control(
+            "debug.policy", ["name": "docs", "path": "big.bin", "policy": "inherit"])
+        #expect(cleared["awaitingPath"] as? Bool == true)
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.identifier(forPath: "big.bin")
+        }
+
+        var message = ""
+        do {
+            _ = try await harness.control("pin", ["name": "docs", "path": "projects/a.txt"])
+            Issue.record("Q44: a pin below a waiting folder must be refused")
+        } catch {
+            message = error.localizedDescription
+        }
+        #expect(
+            message == "projects is not on the server; its pin marker is waiting for it.",
+            "Q44: \(message)")
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

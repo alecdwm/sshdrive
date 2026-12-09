@@ -1089,7 +1089,14 @@ enum PinCommands {
         if let created = report["ancestorRowsCreated"] as? Int, created > 0 {
             global.detail("  \(created) folder(s) on the way to it were listed for the first time.")
         }
-        if command == "pin" {
+        if report["awaitingPath"] as? Bool == true {
+            // A marker kept through a move to another server, for a path this server has
+            // not been seen to have: nothing is downloaded for it (docs/design/pinning.md).
+            if command == "pin" {
+                global.detail("  The path is not on the server yet; the download starts when a "
+                    + "listing finds it there.")
+            }
+        } else if command == "pin" {
             global.detail("  The download starts within about a minute and runs in the background; "
                 + "watch it with: sshdrive pins \(name)")
         } else {
@@ -1160,9 +1167,16 @@ struct Pins: ParsableCommand {
             let bytes = entry["bytes"] as? Int64 ?? 0
             let downloadedFiles = entry["downloadedFiles"] as? Int ?? 0
             let downloadedBytes = entry["downloadedBytes"] as? Int64 ?? 0
-            let detail = state == "pinned"
-                ? "\(SizeRendering.bytes(downloadedBytes)), \(downloadedFiles) of \(files) file(s) downloaded"
-                : "(\(SizeRendering.bytes(bytes)) on the server, \(downloadedFiles) file(s) downloaded)"
+            let detail: String
+            if entry["awaitingPath"] as? Bool == true {
+                // A marker kept through a move to another server, for a path this server
+                // has not been seen to have (docs/design/pinning.md).
+                detail = "(waiting for its path on the server)"
+            } else if state == "pinned" {
+                detail = "\(SizeRendering.bytes(downloadedBytes)), \(downloadedFiles) of \(files) file(s) downloaded"
+            } else {
+                detail = "(\(SizeRendering.bytes(bytes)) on the server, \(downloadedFiles) file(s) downloaded)"
+            }
             print("\(name.padding(toLength: max(32, name.count), withPad: " ", startingAt: 0)) "
                 + "\(state.padding(toLength: 9, withPad: " ", startingAt: 0)) \(detail)")
         }

@@ -279,6 +279,10 @@ public actor StatusIndexReader {
     }
 
     /// One row of `sshdrive pins`, from rows either connection can produce.
+    ///
+    /// A row that waits for its path after a server move (`hidden = 4`) counts no file
+    /// and no byte: the size it still carries is the old server's. A marker whose own row
+    /// waits is reported as `awaitingPath`, which `pins` prints in place of the sizes.
     public static func pinEntry(
         path: Data, marker: PinPolicy.Marker, rows: [IndexItem], markers: PinMarkerSet,
         materialized: Set<String>?
@@ -287,7 +291,13 @@ public actor StatusIndexReader {
         var bytes: Int64 = 0
         var downloadedFiles = 0
         var downloadedBytes: Int64 = 0
-        for row in rows where row.type != "directory" {
+        var awaitingPath = false
+        for row in rows {
+            if row.hidden == RowBuilder.hiddenAwaitingPath {
+                if row.path == path { awaitingPath = true }
+                continue
+            }
+            guard row.type != "directory" else { continue }
             files += 1
             bytes += row.size
             let isDownloaded =
@@ -305,6 +315,7 @@ public actor StatusIndexReader {
             "bytes": bytes,
             "downloadedFiles": downloadedFiles,
             "downloadedBytes": downloadedBytes,
+            "awaitingPath": awaitingPath,
             // The depth is what the CLI indents by: an exclusion inside a pin is drawn
             // under it.
             "depth": markers.ancestorMarkerDepth(of: path),
