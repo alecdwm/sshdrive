@@ -19,7 +19,7 @@ on the first that starts successfully. For the helper that means its `ready` lin
 | Situation | What happens |
 |---|---|
 | `watchMode` set to one tier | No ladder, except the fall to `poll`, which always works |
-| `helper off` on the location | Tier 2 is skipped. `set <name> helper off` removes the binary over the connection that is up, unless another location of this Mac logs in to the same account ([cli](cli.md#set)) |
+| `helper off` on the location | Tier 2 is skipped. `set <name> helper off` removes the binary over the connection that is up, or on the location's next connection when it has none, unless another location of this Mac logs in to the same account ([cli](cli.md#set)) |
 | A tier fails with a **permanent** reason | The location drops one tier for the rest of the connection, and for at most 30 minutes on a connection that stays up |
 | A tier fails with any other reason | The location drops one tier for a backoff of 2 s doubling to 60 s, then climbs back |
 | A sweep fails for any reason but no shell | That cycle falls back to a poll; the tier is unchanged and the next cycle sweeps again |
@@ -786,10 +786,11 @@ a watch refused with `ENOSPC` is tried again the same way.
   report, so it cannot disagree with a `status` a moment later. A deployment still in flight is
   reported as `deploying`, not as a server that cannot run the helper ([cli](cli.md)).
 - `status` shows the exact remote path and version.
-- `helper off` stops it and, over the connection that is up, removes the binary and its
-  directory by `remove`'s rule: not while another location of this Mac logs in to the same
-  `user@hostname:port` or an `ssh -G` fails, and not when the location is not connected
-  ([cli](cli.md#set)). `helper on` re-enables it.
+- `helper off` stops it and removes the binary and its directory by `remove`'s rule: not while
+  another location of this Mac logs in to the same `user@hostname:port` or an `ssh -G` fails
+  ([cli](cli.md#set)). The removal is made over the connection that is up, and for a location
+  with none on its next connection, which `config.json` records so that an agent restart does
+  not lose it. It is made once, whatever it decides. `helper on` re-enables the helper.
 - A deployment failure is never fatal: the location continues at the next tier and `status` says
   why. A transient one is retried on the ladder's backoff; a permanent one on the next connection
   or after 30 minutes, whichever is first.

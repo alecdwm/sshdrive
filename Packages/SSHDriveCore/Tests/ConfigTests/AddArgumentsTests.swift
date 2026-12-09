@@ -154,6 +154,28 @@ final class AddArgumentsTests: XCTestCase {
         XCTAssertEqual(location.displayName, "homelab")
     }
 
+    /// Turning the helper off owes its removal from the server, which the agent makes
+    /// over a connection and then clears (docs/design/cli.md); turning it on again owes
+    /// nothing. A location already off, or on the fake backend, owes nothing new.
+    func testHelperOffOwesTheRemovalAndHelperOnClearsIt() throws {
+        var location = self.location()
+        try LocationSettingKey.helper.apply("off", to: &location)
+        XCTAssertTrue(location.helperRemovalOwed)
+
+        location.helperRemovalOwed = false
+        try LocationSettingKey.helper.apply("off", to: &location)
+        XCTAssertFalse(location.helperRemovalOwed, "already off: nothing new is owed")
+
+        location.helperRemovalOwed = true
+        try LocationSettingKey.helper.apply("on", to: &location)
+        XCTAssertTrue(location.helper)
+        XCTAssertFalse(location.helperRemovalOwed, "the binary is wanted again")
+
+        var fake = Location(host: "fake", backend: .fake)
+        try LocationSettingKey.helper.apply("off", to: &fake)
+        XCTAssertFalse(fake.helperRemovalOwed, "a fake location has no server")
+    }
+
     func testIdentityAlsoWritesIdentitiesOnly() throws {
         // `--identity` means the override *plus* `IdentitiesOnly=yes`
         // (docs/design/locations.md), so a touch-required FIDO key sitting in `~/.ssh`

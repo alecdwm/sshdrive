@@ -99,6 +99,7 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertEqual(location.watchMode, .auto)
         XCTAssertEqual(location.backend, .sftp)
         XCTAssertTrue(location.helper)
+        XCTAssertFalse(location.helperRemovalOwed)
         XCTAssertFalse(location.mounted)
         XCTAssertEqual(location.secretsInQuestion, [])
     }

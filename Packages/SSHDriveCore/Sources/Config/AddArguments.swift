@@ -229,8 +229,16 @@ extension LocationSettingKey {
 
         case .helper:
             switch value.lowercased() {
-            case "on", "true", "yes": location.helper = true
-            case "off", "false", "no": location.helper = false
+            case "on", "true", "yes":
+                location.helper = true
+                location.helperRemovalOwed = false
+            case "off", "false", "no":
+                // Turning it off owes the removal of the binary from the server, which the
+                // agent makes over the location's connection (docs/design/cli.md).
+                if location.helper, location.backend == .sftp {
+                    location.helperRemovalOwed = true
+                }
+                location.helper = false
             default:
                 throw LocationSettingError.badValue(
                     key: rawValue, value: value, expected: "on|off")

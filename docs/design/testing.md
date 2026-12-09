@@ -849,6 +849,7 @@ is a stub of ours:
 | Q32 | An `unmount` that cannot save `config.json` leaves the location mounted, with its domain and its runtime; `debug fake remove` saves first too |
 | Q33 | A `remove` that cannot save `config.json` leaves the location, its domain, its helper and its keychain items as they were |
 | Q34 | `set helper off` keeps the helper while another location resolves to the same account, says why with `-v`, and removes it with the last one |
+| Q35 | `set helper off` on a location with no connection saves the removal in `config.json`, and the next connection makes it, once |
 
 ## What stays a manual check
 
