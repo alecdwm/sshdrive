@@ -127,7 +127,7 @@ extension FakeRemoteHost {
         let hasTool = profile.hasSHA256Sum
         var digest = ""
         if hasTool, let node = sftp.node(path), node.type == .file {
-            digest = SHA256Digest.hex(node.contents)
+            digest = sha256(of: node.contents)
         }
         var out = Data()
         out.append(Self.record(hasTool ? "sha256sum" : "none"))

@@ -445,7 +445,9 @@ The harness advances the clock to each next deadline and lets the agent's tasks 
 between, with real time only as a hang guard. "Settled" includes the agent's log and SQL
 activity, and the group container lives in `/dev/shm` where there is one: on a slow disk an
 atomic write takes long enough that virtual time would run ahead of work still in flight and fire
-deadlines the agent never really missed.
+deadlines the agent never really missed. The fake host computes each file's SHA-256 once for the
+same reason: the hash is pure Swift, takes milliseconds in a debug build and more on a loaded
+machine, and every restart of the helper asks for three.
 
 ## The quirk catalogue
 
