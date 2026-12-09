@@ -746,8 +746,10 @@ public final class FakeSSH: @unchecked Sendable {
           printf 'port %s\\n' "$port"
           printf 'user %s\\n' "${session_user:-${USER:-alec}}"
           # A path may contain a space, so the accumulator is \\001-separated and never
-          # word-split (the remote-command quoting rule, applied to our own harness).
-          printf '%s' "$identity_files" | tr '\\001' '\\n' | while IFS= read -r __f; do
+          # word-split (the remote-command quoting rule, applied to our own harness). The
+          # trailing newline is what lets the loop see the last path: on a line without one
+          # `read` returns non-zero, and the body never runs for it.
+          printf '%s\\n' "$identity_files" | tr '\\001' '\\n' | while IFS= read -r __f; do
             [ -n "$__f" ] && printf 'identityfile %s\\n' "$__f"
           done
           printf 'proxyjump %s\\n' "${proxy_jump:-none}"

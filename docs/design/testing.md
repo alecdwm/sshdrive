@@ -765,6 +765,7 @@ is a stub of ours:
 | Q17 | `remove` reads `ssh -G` of each remaining location and its hops, and keeps what they use |
 | Q18 | `set host` settles the items the old account used: deletes what no location can use, keeps the rest |
 | Q19 | A failed `add` settles the items its collect connection used: deletes what no location can use, keeps the rest |
+| Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, on that location |
 
 ## What stays a manual check
 

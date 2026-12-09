@@ -1886,6 +1886,75 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q20: what `remove` records when it cannot tell
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q20** - `remove` records an item an identity file's `%` token could name on the
+    /// location with that identity file.
+    ///
+    /// `ssh -G` prints an identity file before `ssh` expands its tokens, so `two`'s
+    /// `%d/.ssh/id_shared` could be the key whose passphrase `one` names, and `remove` of
+    /// `one` keeps the item. It is recorded on `two`, so `remove` of `two`, the last
+    /// location that might use it, deletes it rather than leaving an item no location
+    /// names.
+    @Test func q20RemoveRecordsAnItemAnIdentityFilePatternCouldName() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        let item = SecretKey.passphrase(path: "/Users/alec/.ssh/id_shared").account
+        try bed.store.setSecret("spike-passphrase", forKey: item)
+        let one = Location(
+            nickname: "one", host: "nas", user: "alec", port: 2201, secrets: [item])
+        let two = Location(
+            nickname: "two", host: "lab", user: "alec", port: 2201,
+            sshOptions: ["-o", "IdentityFile=%d/.ssh/id_shared"])
+        try await bed.harness.manager.mutateConfiguration { $0.locations += [one, two] }
+
+        let first = try await bed.harness.control("remove", ["name": "one"])
+        #expect(first["secretsRemoved"] as? [String] == [])
+        #expect(
+            first["secretsKept"] as? [[String: String]]
+                == [["item": item, "reason": "two can use it"]])
+        #expect(try await bed.locations.map(\.secrets) == [[item]], "Q20: recorded on two")
+
+        let last = try await bed.harness.control("remove", ["name": "two"])
+        #expect(last["secretsRemoved"] as? [String] == [item], "Q20: it goes with two")
+        #expect(try bed.store.accounts().isEmpty)
+    }
+
+    /// **Q20** - `remove` records what it keeps on a location it cannot resolve on that
+    /// location.
+    ///
+    /// `far`'s `ProxyJump` names a hop with an empty user name, which the agent cannot
+    /// read, so `far` might use any item and `remove` of `one` keeps the password `one`
+    /// stored. It is recorded on `far`, so `remove` of `far` deletes it.
+    @Test func q20RemoveRecordsWhatALocationItCannotResolveMightUse() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "one")
+        let nas = SecretKey.password(
+            SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
+        let far = Location(
+            nickname: "far", host: "far", user: "alec", port: 2201,
+            sshOptions: ["-o", "ProxyJump=@bastion"])
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(far) }
+
+        let first = try await bed.harness.control("remove", ["name": "one"])
+        #expect(first["secretsRemoved"] as? [String] == [])
+        #expect(
+            first["secretsKept"] as? [[String: String]]
+                == [["item": nas, "reason": "the ProxyJump of far cannot be read"]])
+        #expect(try await bed.locations.map(\.secrets) == [[nas]], "Q20: recorded on far")
+
+        let last = try await bed.harness.control("remove", ["name": "far"])
+        #expect(last["secretsRemoved"] as? [String] == [nas], "Q20: it goes with far")
+        #expect(try bed.store.accounts().isEmpty)
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {
