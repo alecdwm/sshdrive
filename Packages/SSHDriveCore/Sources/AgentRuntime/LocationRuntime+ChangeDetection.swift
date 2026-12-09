@@ -21,11 +21,12 @@ extension LocationRuntime {
         public var deleted = 0
         public var held = 0
         public var released = 0
-        /// The directories the cycle listed. One it could not list is among its `errors`
-        /// instead.
+        /// The directories the cycle listed. One it could not list is not counted.
         public var listedDirectories = 0
-        /// Everything the cycle could not do, in the order it met it: a directory it could
-        /// not list, an error the helper reported, an event it could not apply.
+        /// Everything the cycle could not do, in the order it met it: a listing the
+        /// connection failed, an error the helper reported, an event it could not apply.
+        /// A directory that could not be listed for a reason of its own is not here: the
+        /// index keeps its error until it lists (`listOne`).
         public var errors: [String] = []
         /// The rows changed or deleted, by identifier, and the directories they sit in: a
         /// change to what a directory holds is a change to the directory. What the retry
@@ -51,7 +52,7 @@ extension LocationRuntime {
             held += result.held.count
             released += result.released.count
             if let failure = result.failure {
-                errors.append(failure)
+                if !result.failureIsKept { errors.append(failure) }
             } else {
                 listedDirectories += 1
             }
@@ -327,6 +328,19 @@ extension LocationRuntime {
                 from: try index.rootRows(), markers: markers,
                 isDirectory: { try self.isDirectoryRow($0) })
         }
+
+        // A listing error is kept for a directory the set watches. One the set no longer
+        // watches would never be listed again, so its error would stay for ever; one whose
+        // path is no longer a directory has no listing left to fail. The set is whole only
+        // when this refresh rebuilt the `materialized` reason: without the system's
+        // answer, a directory holding a cached file that a pin covered until a moment ago
+        // has no `roots` row yet and reads as unwatched.
+        if materializedIdentifiers != nil, !suppressMaterializedRefresh {
+            for row in (try? index.listingErrorRows()) ?? []
+            where !set.watches(row.path) || (try? isDirectoryRow(row.path)) != true {
+                try? index.forgetListingError(path: row.path)
+            }
+        }
         return set
     }
 
@@ -451,7 +465,11 @@ extension LocationRuntime {
     /// One directory, listed and diffed - or, when the server no longer has it, the
     /// nearest ancestor it does have (`reconcileNearest`). Every failure is contained:
     /// one unreadable directory must not abandon the rest of a cycle. A failure comes back
-    /// as the result's `failure`, which the cycle reports among its errors.
+    /// as the result's `failure`. One the connection caused is among the cycle's errors;
+    /// any other is the directory's own, and the index keeps it, with the time the
+    /// directory's listing first failed, until a listing of it succeeds, its row goes or
+    /// the root set no longer watches it (`refreshRootSet`). A connection failure leaves a
+    /// kept error as it was: it says nothing about the directory.
     public func listOne(_ pathBytes: Data) async -> ReconcileResult {
         var read: Set<Data> = []
         return await listOne(pathBytes, read: &read)
@@ -462,8 +480,8 @@ extension LocationRuntime {
     /// them stops there rather than reading it again: the pass lists a parent before its
     /// children, and that listing has already recorded whatever a child's absence means.
     func listOne(_ pathBytes: Data, read: inout Set<Data>) async -> ReconcileResult {
+        guard let directory = listingDirectory(for: pathBytes) else { return ReconcileResult() }
         do {
-            guard let directory = listingDirectory(for: pathBytes) else { return ReconcileResult() }
             return try await reconcileNearest(directory, read: &read)
         } catch {
             Log.agent.debug(
@@ -473,8 +491,36 @@ extension LocationRuntime {
                 ? "the location root" : String(decoding: pathBytes, as: UTF8.self)
             var result = ReconcileResult()
             result.failure = "could not list \(name): \(error.localizedDescription)"
+            if !LocationRuntime.isConnectionFailure(error) {
+                do {
+                    try index.noteListingError(
+                        path: directory, error: error.localizedDescription,
+                        at: environment.clock.storedTime())
+                    result.failureIsKept = true
+                } catch let failure {
+                    Log.agent.error(
+                        "\(self.location.id, privacy: .public): could not keep the listing error of \(LocationRuntime.named(directory), privacy: .public): \(failure, privacy: .public)"
+                    )
+                }
+            }
             return result
         }
+    }
+
+    /// Whether a listing failed for want of a connection - the gate's `noConnection`, a
+    /// channel that went, a request past its deadline, an account that could not
+    /// authenticate - rather than for something about the directory.
+    static func isConnectionFailure(_ error: Error) -> Bool {
+        switch (error as NSError).sshDriveAgentError {
+        case .serverUnreachable, .notAuthenticated: return true
+        default: return false
+        }
+    }
+
+    /// The directories whose last listing failed for a reason of their own, in path order
+    /// (`listOne`).
+    public func listingErrors() -> [IndexWriter.ListingErrorRow] {
+        (try? index.listingErrorRows()) ?? []
     }
 
     /// Lists `directory`, or, when the server no longer has it, the nearest ancestor it

@@ -502,9 +502,10 @@ public final class IndexWriter {
 
     /// Deleted rows are deleted: no tombstones. The row goes in the same transaction that
     /// writes the deletion anchor, and its pin marker and xattrs go with it, and so do
-    /// the `roots` rows and the `unreadable` entry at its path: a root-set reason names a
-    /// directory to watch, an entry a directory to list, and there is no longer one
-    /// there. A marker that goes is noted for `takeDeletedMarkers`.
+    /// the `roots` rows, the `unreadable` entry and the listing error at its path: a
+    /// root-set reason names a directory to watch, an entry a directory to list, an
+    /// error a directory that could not be listed, and there is no longer one there. A
+    /// marker that goes is noted for `takeDeletedMarkers`.
     public func delete(identifier: String) throws {
         try connection.transaction {
             let select = try connection.prepare(
@@ -518,7 +519,7 @@ public final class IndexWriter {
             statement.bind(1, identifier)
             try statement.run()
             if let gone {
-                for table in ["roots", "unreadable"] {
+                for table in ["roots", "unreadable", "listing_errors"] {
                     let statement = try connection.prepare("DELETE FROM \(table) WHERE path = ?1")
                     statement.bind(1, gone.path)
                     try statement.run()
@@ -542,8 +543,9 @@ public final class IndexWriter {
     }
 
     /// Moving a directory rewrites `path` on every descendant row, and on the matching rows
-    /// of `roots`, `held` and `unreadable`, in one transaction. `parent` is kept alongside
-    /// `path` so the rewrite walks by identifier rather than by string prefix.
+    /// of `roots`, `held`, `unreadable` and `listing_errors`, in one transaction. `parent`
+    /// is kept alongside `path` so the rewrite walks by identifier rather than by string
+    /// prefix.
     public func rewritePaths(from oldPath: Data, to newPath: Data) throws {
         try connection.transaction {
             let prefix = oldPath.isEmpty ? Data() : oldPath + Data([0x2F])
@@ -570,7 +572,7 @@ public final class IndexWriter {
                 try appendAnchorLocked(identifier: identifier, kind: .modified)
             }
 
-            for table in ["roots", "held", "unreadable"] {
+            for table in ["roots", "held", "unreadable", "listing_errors"] {
                 let rows = try connection.prepare("SELECT rowid, path FROM \(table)")
                 var moves: [(Int64, Data)] = []
                 while try rows.step() {
@@ -582,9 +584,11 @@ public final class IndexWriter {
                     }
                 }
                 rows.reset()
-                // An `unreadable` entry already at the new path names a directory the
-                // move has replaced, so it gives way rather than failing the move.
-                let verb = table == "unreadable" ? "UPDATE OR REPLACE" : "UPDATE"
+                // An `unreadable` entry or a listing error already at the new path names
+                // a directory the move has replaced, so it gives way rather than failing
+                // the move.
+                let verb = ["unreadable", "listing_errors"].contains(table)
+                    ? "UPDATE OR REPLACE" : "UPDATE"
                 let move = try connection.prepare("\(verb) \(table) SET path = ?2 WHERE rowid = ?1")
                 for (rowid, path) in moves {
                     move.bind(1, rowid)
@@ -1206,6 +1210,73 @@ public final class IndexWriter {
         let statement = try connection.prepare("DELETE FROM unreadable WHERE path = ?1")
         statement.bind(1, path)
         try statement.run()
+    }
+
+    // MARK: listing_errors
+
+    /// A directory whose last listing failed for a reason of its own rather than the
+    /// connection's (docs/design/change-detection.md). It stays, across agent restarts,
+    /// until a listing of it succeeds, its row goes, or the root set no longer watches it.
+    public struct ListingErrorRow: Equatable, Sendable {
+        public var path: Data
+        /// What the last failed listing met.
+        public var error: String
+        /// When a listing of it first failed.
+        public var firstFailed: StoredTime
+
+        public init(path: Data, error: String, firstFailed: StoredTime) {
+            self.path = path
+            self.error = error
+            self.firstFailed = firstFailed
+        }
+    }
+
+    /// Records a failed listing. A directory already recorded keeps the time its listing
+    /// first failed and takes the newest error.
+    public func noteListingError(path: Data, error: String, at time: StoredTime) throws {
+        let statement = try connection.prepare("""
+            INSERT INTO listing_errors (
+                path, error, first_failed, first_failed_continuous, first_failed_boot)
+            VALUES (?1, ?2, ?3, ?4, ?5)
+            ON CONFLICT(path) DO UPDATE SET error = excluded.error
+            """)
+        statement.bind(1, path)
+        statement.bind(2, error)
+        statement.bind(3, time.wall)
+        statement.bind(4, time.continuous)
+        statement.bind(5, time.boot)
+        try statement.run()
+    }
+
+    /// Every listing error, in path order.
+    public func listingErrorRows() throws -> [ListingErrorRow] {
+        let statement = try connection.prepare(Self.listingErrorQuery)
+        defer { statement.reset() }
+        var out: [ListingErrorRow] = []
+        while try statement.step() { out.append(Self.decodeListingError(statement)) }
+        return out
+    }
+
+    public func forgetListingError(path: Data) throws {
+        let statement = try connection.prepare("DELETE FROM listing_errors WHERE path = ?1")
+        statement.bind(1, path)
+        try statement.run()
+    }
+
+    /// The query and the decoding the read-only `IndexReader` shares for `status`.
+    static let listingErrorQuery = """
+        SELECT path, error, first_failed, first_failed_continuous, first_failed_boot
+        FROM listing_errors ORDER BY path
+        """
+
+    static func decodeListingError(_ statement: SQLiteStatement) -> ListingErrorRow {
+        ListingErrorRow(
+            path: statement.data(0) ?? Data(),
+            error: statement.string(1) ?? "",
+            firstFailed: StoredTime(
+                wall: statement.double(2),
+                continuous: statement.doubleOrNil(3),
+                boot: statement.string(4)))
     }
 
     static let heldColumns =

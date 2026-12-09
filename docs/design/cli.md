@@ -484,7 +484,8 @@ form. The first line is name, destination, mounted, state word and cache TTL. Be
 3. channel budget
 4. the identity the probe found
 5. names not shown
-6. change-detection tier with cadence, cycle and root counts, and its last cycle
+6. change-detection tier with cadence, cycle and root counts, its last cycle, and the directories
+   it cannot list
 7. cache and the next eviction pass
 8. pins
 9. held deletions
@@ -521,8 +522,8 @@ could not run and the listing stood in for it, or sweeps have timed out and the 
 until their backoff ends ([change detection](change-detection.md#tiers-and-the-ladder)):
 `note: 2 sweep(s) in a row timed out; polling for another 240 s`.
 
-What the cycle could not do follows, one `error:` line each: a directory it could not list and
-why, an error the helper reported, a helper event it could not apply
+What the cycle could not do follows, one `error:` line each: a listing the connection failed, an
+error the helper reported, a helper event it could not apply
 ([change detection](change-detection.md#what-every-tier-produces)). A directory that could not be
 listed is not counted in `listed`. The agent keeps the first three errors in the order the cycle
 met them, and a last line counts the rest. `status --json` carries the three as the cycle's
@@ -535,6 +536,22 @@ error is reported like a cycle, so the error is not lost behind it.
            error: could not list Media/Photos: The server is unreachable.
            error: could not list Media/Video: The server is unreachable.
            and 6 more error(s)
+```
+
+A directory whose listing failed for a reason of its own - permission denied, a failure status -
+is not one of the cycle's errors. It has a `cannot list` line of its own, with how long ago its
+listing first failed and what the last failed listing met, and keeps it, across cycles and agent
+restarts, until a listing of it succeeds, it is deleted, or the root set no longer watches it
+([change detection](change-detection.md#what-every-tier-produces)). The agent sends the first five
+in path order, and a last line counts the rest. `status --json` carries them as
+`watch.listingErrors`, each with its `path`, its `error` and `firstFailed`, a time of day, and the
+total as `watch.listingErrorCount`.
+
+```
+         last cycle 12s ago: 0 changed, 0 deleted, 0 held, 41 listed, 0.48s
+         cannot list Media/private (first failed 3h ago): Permission denied.
+         cannot list Media/private/2023 (first failed 3h ago): Permission denied.
+         cannot list Projects/old (first failed 2d ago): Failure
 ```
 
 ```

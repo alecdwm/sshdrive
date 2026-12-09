@@ -154,6 +154,17 @@ public enum IndexSchema {
             first_seen_boot TEXT                -- the boot that reading belongs to
         );
 
+        -- Directories whose last listing failed for a reason of their own rather than the
+        -- connection's (docs/design/change-detection.md), each kept until a listing of it
+        -- succeeds, its row goes, or the root set no longer watches it.
+        CREATE TABLE IF NOT EXISTS listing_errors (
+            path BLOB PRIMARY KEY,
+            error TEXT NOT NULL,                -- what the last failed listing met
+            first_failed REAL NOT NULL,         -- the wall clock
+            first_failed_continuous REAL,       -- the clock that counts sleep
+            first_failed_boot TEXT              -- the boot that reading belongs to
+        );
+
         CREATE TABLE IF NOT EXISTS meta (
             key TEXT PRIMARY KEY,
             value TEXT NOT NULL

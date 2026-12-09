@@ -45,7 +45,8 @@ public actor StatusIndexReader {
         public var heldLines: [[String: Any]] = []
         /// The watch bookkeeping, as `LocationRuntime.watchReport` reported it
         /// from the writer: the stored tier, the sweep's server clock, the last full
-        /// sweep, and the root set's size and rotation period.
+        /// sweep, and the root set's size and rotation period. Then the directories whose
+        /// listing failed for a reason of their own (`listingErrors`).
         public var watch: [String: Any] = [:]
         /// The TTL candidates behind the identifiers the system says it holds content
         /// for.
@@ -113,8 +114,8 @@ public actor StatusIndexReader {
     ///     download counts rather than reporting them as zero.
     ///   - pending: the paths the last cycle found awaiting an upload, which the guard
     ///     holds a deletion for whatever its re-checks find.
-    ///   - now: what the held deletions' next steps are measured against, and placed on
-    ///     the wall clock from.
+    ///   - now: what the held deletions' next steps are measured against, and what they
+    ///     and the listing errors are placed on the wall clock from.
     public func report(
         hiddenReasons: [Data: String], materialized: [String]?, pending: Set<Data>,
         now: StoredTime
@@ -151,7 +152,7 @@ public actor StatusIndexReader {
             }
             report.heldCount = held.count
             report.heldLines = StatusIndexReader.heldLines(held, pending: pending, now: now)
-            report.watch = try StatusIndexReader.watchFields(index)
+            report.watch = try StatusIndexReader.watchFields(index, now: now)
             if let materialized {
                 report.cacheCandidates = try materialized.compactMap {
                     try index.itemIfPresent(identifier: $0)
@@ -310,10 +311,21 @@ public actor StatusIndexReader {
         return entry
     }
 
+    /// How many of the directories that cannot be listed `status` names, in path order.
+    /// The rest are counted: a directory that cannot be searched fails the listing of
+    /// every directory under it a pin watches, and a pinned tree can hold thousands.
+    public static let directoriesReported = 5
+
     /// The index half of the watch line in `status`. The live half - the tier the
     /// detector is actually running and the last cycle's outcome - is merged over this by
     /// the caller, the way `status` merges the detector's answer over the runtime's.
-    static func watchFields(_ index: IndexReader) throws -> [String: Any] {
+    ///
+    /// With it, each directory whose listing failed for a reason of its own
+    /// (`listingErrors`, the first `directoriesReported` in path order): its path, what
+    /// its last failed listing met, and `firstFailed`, when its listing first failed, as
+    /// a time of day on the wall clock as `now` reads it. `listingErrorCount` counts them
+    /// all.
+    static func watchFields(_ index: IndexReader, now: StoredTime) throws -> [String: Any] {
         var out: [String: Any] = [:]
         if let tier = try index.metaString(IndexSchema.MetaKey.watchTier) { out["tier"] = tier }
         if let stamp = (try index.metaString(IndexSchema.MetaKey.sweepServerTime)).flatMap(
@@ -332,6 +344,17 @@ public actor StatusIndexReader {
             })
         out["roots"] = set.entries.count
         out["rotationPeriod"] = set.rotationPeriod()
+        let failures = try index.listingErrorRows()
+        if !failures.isEmpty {
+            out["listingErrors"] = failures.prefix(directoriesReported).map {
+                [
+                    "path": String(decoding: $0.path, as: UTF8.self),
+                    "error": $0.error,
+                    "firstFailed": now.wallClockTime(of: $0.firstFailed),
+                ] as [String: Any]
+            }
+            out["listingErrorCount"] = failures.count
+        }
         return out
     }
 }

@@ -625,6 +625,10 @@ public actor LocationRuntime {
         /// Why the directory could not be listed, when it could not. Only `listOne` sets
         /// it: it contains every failure, so the cycle carries on and reports this instead.
         public var failure: String?
+        /// The failure was the directory's own rather than the connection's, and the index
+        /// keeps it until the directory lists (`IndexWriter.noteListingError`), so it is
+        /// not one of the cycle's errors as well.
+        public var failureIsKept = false
 
         public init() {}
     }
@@ -927,6 +931,8 @@ public actor LocationRuntime {
         try applyGuardedDeletions(
             directory: directory, missing: missing, knownNonHidden: knownNonHidden,
             seenPaths: seenPaths, into: &result)
+        // The directory has listed, so an error kept for it has gone, whoever listed it.
+        try? index.forgetListingError(path: directory.bytes)
         }
 
         return result

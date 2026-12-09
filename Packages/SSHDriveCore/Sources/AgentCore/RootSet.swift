@@ -238,6 +238,18 @@ public struct RootSet: Sendable {
         return RootSet.isCovered(path, recursive: recursive, exclusions: exclusions)
     }
 
+    /// True when a change to the directory at `path` can still get it listed: it is an
+    /// entry, a recursive pin watch covers it, or it sits directly in a shallow root,
+    /// whose one-level watch sees its own entry change. A directory's listing error is
+    /// kept only while this holds (docs/design/change-detection.md). A directory directly
+    /// in a pinned root is the pin's to watch, so one an exclusion prunes is not watched.
+    public func watches(_ path: Data) -> Bool {
+        if entries.contains(where: { $0.path == path }) || isUnderPinRoot(path) { return true }
+        guard !path.isEmpty else { return false }
+        let parent = RootSet.parent(of: path)
+        return entries.contains { $0.path == parent && !$0.reasons.contains(.pinned) }
+    }
+
     /// The rule behind `isUnderPinRoot`, over a list of recursive roots the caller has
     /// already picked out, so that a pass over the whole set does not pick them out again
     /// for every entry.
