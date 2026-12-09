@@ -1199,11 +1199,22 @@ public enum LocationCommands {
         ])
     }
 
+    /// The domain goes in the system's remove-all mode (`DomainRemovalMode`), and the
+    /// replica with it: every cached file, and every change not uploaded yet. So, as for
+    /// `remote-path`, `unmount` is refused while the location has such changes, unless
+    /// `--force`, and a forced one warns how many it lost (docs/design/cli.md).
+    ///
     /// Saved before the domain goes, which cannot be put back: a save that fails leaves the
     /// location mounted, with its domain, its cache and its connection. A domain that
     /// outlives a saved `unmount` is one the next `unmount` removes.
     private static func unmount(_ arguments: [String: String]) async throws -> Data {
         let location = try await resolve(arguments)
+        let unsent = await unsentChanges(of: location)
+        if unsent > 0, arguments["force"] != "true" {
+            throw SSHDriveAgentError.notImplemented.asNSError(
+                "\(location.displayName) has changes that are not uploaded yet, which "
+                    + "unmounting it would drop. Wait, or pass --force.")
+        }
         var updated = location
         updated.mounted = false
         let saved = updated
@@ -1214,7 +1225,12 @@ public enum LocationCommands {
         }
         try await AgentCommandContext.manager.removeDomain(for: location)
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
-        return try ControlCommands.json(["unmounted": saved.displayName])
+        // What the CLI prints with no `-v`: the changes `--force` let go.
+        let warnings = unsent > 0
+            ? ["unmount removes the File Provider domain, and \(unsent) change(s) not uploaded "
+                + "yet are lost."]
+            : []
+        return try ControlCommands.json(["unmounted": saved.displayName, "warnings": warnings])
     }
 
     // MARK: status

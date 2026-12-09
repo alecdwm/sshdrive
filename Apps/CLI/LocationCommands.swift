@@ -460,13 +460,23 @@ struct Mount: ParsableCommand {
 
 struct Unmount: ParsableCommand {
     static let configuration = CommandConfiguration(
-        abstract: "Remove the File Provider domain without forgetting the location.")
+        abstract: "Remove the File Provider domain without forgetting the location.",
+        discussion: """
+            The domain goes with its cache and with any change not uploaded yet, so unmount
+            is refused while uploads are pending, unless --force.
+            """)
     @Argument var name: String
+    @Flag(help: "Unmount even while uploads are pending.")
+    var force = false
     @OptionGroup var global: GlobalOptions
     func run() throws {
+        var arguments = ["name": name]
+        if force { arguments["force"] = "true" }
         let report = AgentClient.object(
-            try AgentClient.send(command: "unmount", arguments: ["name": name], timeout: 120))
+            try AgentClient.send(command: "unmount", arguments: arguments, timeout: 120))
         global.detail("Unmounted \(report["unmounted"] as? String ?? name)")
+        // What a forced unmount lost, printed whatever the flag says.
+        for warning in report["warnings"] as? [String] ?? [] { global.warn(warning) }
     }
 }
 
