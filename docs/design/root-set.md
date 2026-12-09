@@ -119,3 +119,6 @@ The timers count on the clock that counts sleep, as the change-detection schedul
 of the wall clock neither stalls a pass nor runs one early (`R31`). The TTL itself compares
 wall-clock times: the last fetch the index stores and the replica's mtime are wall-clock times,
 and they outlive the agent.
+
+The index's upkeep runs on a timer of its own, on the same clock: the anchors are pruned when a
+location starts and once a day after that ([item index](item-index.md#pruning-and-expiry)).
