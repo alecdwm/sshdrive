@@ -129,9 +129,9 @@ extension QuirkTable {
         Quirk(
             id: .disconnectWorksFromTheExtension,
             statement:
-                "disconnect(reason:) works from inside the extension: the domain goes "
-                + "permanently disconnected, the replica listing and a queued write survive, and "
-                + "re-launching the app lifts it.",
+                "disconnect(reason:options:) works from inside the extension: the domain goes "
+                + "disconnected, permanently without .temporary, the replica listing and a "
+                + "queued write survive, and re-launching the app lifts it.",
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),

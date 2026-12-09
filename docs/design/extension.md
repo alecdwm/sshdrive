@@ -69,9 +69,14 @@ already running.
 
 If the connection cannot be made - in practice, the user disabled the login item in System
 Settings › General › Login Items - the extension calls
-`NSFileProviderManager.disconnect(reason:)` on its domain with:
+`NSFileProviderManager.disconnect(reason:options:)` on its domain, `.temporary` as the agent's
+own disconnect is, with:
 
 > SSH Drive's background agent is not running. Enable it in Login Items or run `sshdrive doctor`.
+
+A disconnect without `.temporary` is the kind Apple's header keeps for a log-out: `fileproviderctl
+dump` calls it `permanently disconnected`, and Finder draws a "Delete “SSH Drive”…" button beside
+its reason (MQ-091).
 
 Every call then returns `.serverUnreachable`. The next successful XPC connection reconnects and
 lifts the disconnect. `sshdrive doctor` checks the login item and prints the same instruction.

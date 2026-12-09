@@ -103,9 +103,12 @@ final class ManagerSignalling: ProviderDomainSignalling {
         }
     }
 
+    /// `.temporary`, as the agent's own disconnect is. A missing agent is not a log-out,
+    /// which a disconnect without it is for, and Finder draws a "Delete “SSH Drive”…"
+    /// button beside the reason of one without it (`MQ-091`).
     func disconnect(reason: String) {
         guard let manager else { return }
-        manager.disconnect(reason: reason, options: []) {
+        manager.disconnect(reason: reason, options: .temporary) {
             [domainIdentifier = self.domainIdentifier] error in
             if let error {
                 Log.extensionLog.error(

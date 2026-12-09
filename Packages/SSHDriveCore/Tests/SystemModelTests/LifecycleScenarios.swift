@@ -56,7 +56,7 @@ final class LifecycleScenarios: XCTestCase {
         domain.provider?.noteAgentUnreachable()
         domain.killIdleInstance()
 
-        XCTAssertTrue(domain.isDisconnected, "MQ-040: state 4, from inside the extension")
+        XCTAssertTrue(domain.isDisconnected, "MQ-040: disconnected from inside the extension")
         XCTAssertEqual(
             harness.finderListing(), ["a.txt"], "MQ-041: and the listing survives, so it looks fine")
         XCTAssertEqual(
