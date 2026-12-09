@@ -541,6 +541,7 @@ the next listing, re-download the whole cache, and turn every pending edit into 
 | Backup row's identifier differs from the replica's (deleted and re-created after the backup) | The replica's identifier wins, since the user's file is keyed by it. The old row's pin marker and xattrs go with the old identifier, as for any deletion. |
 | Item created since the backup | Keeps its identifier and its cache instead of coming back as delete + create. |
 | Item the replica has never seen | Minted fresh on its next enumeration. |
+| File the system holds the content of (`enumeratorForMaterializedItems()`) | A row the walk writes for it takes the walk's time as its last fetch, since the index has no record of the real one: the [eviction](eviction.md) TTL then counts from the walk, and the file stays one more TTL instead of going at the first pass when its mtime is old. Only these, because `status` reads a last fetch as content held when the system has not answered (`E19`). |
 | Every row | The metadata version moves (mode, owner and the xattr hash are not in the replica): a metadata re-read, not a transfer. |
 
 The walk cannot recover what only the index held: pin markers come back from `pins.json`, local

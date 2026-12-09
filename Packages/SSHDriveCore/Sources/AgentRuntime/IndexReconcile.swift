@@ -93,6 +93,9 @@ enum IndexReconcile {
         /// re-created after the backup was taken.
         var identifiersAdopted: Int = 0
         var pendingLeftUnversioned: Int = 0
+        /// Rows written for files the system holds the content of, which take the walk's
+        /// time as their last fetch.
+        var downloadedRows: Int = 0
         var pinsRestored: Int = 0
         /// Directories the walk put back in the `viewed` set (`refillViewedRoots`).
         var viewedRestored: Int = 0
@@ -109,6 +112,7 @@ enum IndexReconcile {
                 "rowsCreated": rowsCreated,
                 "identifiersAdopted": identifiersAdopted,
                 "pendingLeftUnversioned": pendingLeftUnversioned,
+                "downloadedRows": downloadedRows,
                 "pinsRestored": pinsRestored,
                 "viewedRestored": viewedRestored,
                 "seconds": seconds,
@@ -604,6 +608,9 @@ enum IndexReconcile {
     /// async function runs on the global executor whoever calls it, so without the
     /// parameter the walk would use the writer beside them. With it, nothing else on the
     /// runtime runs between the walk's own waits for the system (`E12`).
+    ///
+    /// `now` is the wall-clock time a row written for a file the system holds the content
+    /// of takes as its last fetch.
     static func reconcileAgainstReplica(
         locationID: String,
         writer: IndexWriter,
@@ -611,6 +618,7 @@ enum IndexReconcile {
         identity: ServerIdentity,
         replica: any ReplicaControlling,
         container: GroupContainer,
+        now: Double,
         deadline: TimeInterval = 300,
         itemCap: Int = 500_000,
         isolation: isolated (any Actor)? = #isolation
@@ -657,6 +665,14 @@ enum IndexReconcile {
         let pending = Set(
             (await replica.pendingItems(locationID: locationID) ?? [])
                 .filter(\.awaitsUpload).map(\.identifier))
+
+        // The files the system holds the content of. The index has no record of when each
+        // was fetched, and a row without a last fetch is measured from its mtime alone, so
+        // an old file would go at the first eviction pass after the walk: each takes the
+        // walk's time instead and stays one more TTL (`E19`). Only these, because `status`
+        // reads a last fetch as content held when the system has not answered. A nil
+        // answer gives none of them one.
+        let downloaded = Set(await replica.materializedIdentifiers(locationID: locationID) ?? [])
 
         let rootRow: IndexItem
         do {
@@ -832,6 +848,12 @@ enum IndexReconcile {
                                 RowBuilder.restamp(&row)
                                 report.pendingLeftUnversioned += 1
                             }
+                            if item.attributes.type == .file,
+                                downloaded.contains(item.identifier)
+                            {
+                                row.lastFetch = now
+                                report.downloadedRows += 1
+                            }
 
                             try writer.upsert(row)
                             // The walk's rows travel through the working set once the
@@ -883,7 +905,7 @@ enum IndexReconcile {
 
         report.seconds = BootClocks.uptime() - began
         Log.agent.notice(
-            "\(locationID, privacy: .public): reconcile walked \(report.walked, privacy: .public) replica entries, created \(report.rowsCreated, privacy: .public) rows, adopted \(report.identifiersAdopted, privacy: .public) identifiers, left \(report.pendingLeftUnversioned, privacy: .public) pending items unversioned, restored \(report.pinsRestored, privacy: .public) pin markers and \(report.viewedRestored, privacy: .public) viewed directories in \(Int(report.seconds), privacy: .public) s"
+            "\(locationID, privacy: .public): reconcile walked \(report.walked, privacy: .public) replica entries, created \(report.rowsCreated, privacy: .public) rows, adopted \(report.identifiersAdopted, privacy: .public) identifiers, left \(report.pendingLeftUnversioned, privacy: .public) pending items unversioned, gave \(report.downloadedRows, privacy: .public) downloaded files the walk's time as their last fetch, restored \(report.pinsRestored, privacy: .public) pin markers and \(report.viewedRestored, privacy: .public) viewed directories in \(Int(report.seconds), privacy: .public) s"
         )
         return report
     }

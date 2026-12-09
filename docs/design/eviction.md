@@ -62,6 +62,10 @@ user docs say so.
   touched the replica", which no user can observe or predict.
 - Keeping atime out also makes Spotlight, Quick Look and Finder thumbnails irrelevant. They read
   every file in the mount and would otherwise hold the whole cache open indefinitely.
+- **A rebuilt index counts from its walk.** The walk that rebuilds the index from the replica
+  ([reconcile](item-index.md#reconcile-against-the-replica)) cannot know when a file was fetched,
+  so a row it writes for a file the system holds the content of takes the walk's time as its last
+  fetch, and the file stays one more TTL (`E19`).
 
 The agent's `stat`s under its own mount draw no TCC prompt and no `EPERM` (`MQ-060`), so
 `sshdrive doctor` carries no line for it.
