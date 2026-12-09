@@ -705,7 +705,8 @@ its stdin (`RemoteScript.stdinRelay`, gotcha 84).
   the mount must show a current `.git` or `git status` acts on stale objects. `status` prints the
   list on its change-detection line.
 - An `overflow` event, which makes the agent run a sweep rather than miss changes.
-- A `sweep` subcommand doing tier 1's job with size, mtime and inode included.
+- A `sweep` subcommand doing tier 1's job with size, mtime and inode included, and naming
+  each directory it could not read.
 
 It never listens on a socket, never runs detached, and exits when its stdin closes or its pings
 stop. A directory that is itself an NFS or FUSE mount on the server produces no events under any

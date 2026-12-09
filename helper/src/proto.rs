@@ -9,7 +9,9 @@
 //! rather than that `sh` printed something; and an `error` line, so a helper that cannot
 //! watch says why instead of dying silently. A `root_gone` line says a root's own watch
 //! saw the root deleted or renamed where no watch on its parent did, and a `rescan` line
-//! says the helper cannot tell what changed in a watched directory.
+//! says the helper cannot tell what changed in a watched directory. The `sweep`
+//! subcommand writes its hits between a `sweep_start` and a `sweep_end` line, with an
+//! `unreadable` line ahead of `sweep_end` for each directory it could not read.
 
 use crate::json::{write_path_field, write_string};
 use std::fmt::Write as _;
@@ -97,6 +99,13 @@ pub enum Event {
     SweepStart {
         server_time: i64,
     },
+    /// `sweep` looked at nothing under this directory: `readdir` refused it, its entries
+    /// refused `lstat`, or, for a root, a directory above it refused a search. What is
+    /// below it is unknown, not unchanged (`SQ-093`). Written once per directory, ahead
+    /// of `sweep_end`.
+    Unreadable {
+        path: Vec<u8>,
+    },
     SweepEnd {
         count: usize,
     },
@@ -151,6 +160,10 @@ impl Event {
             }
             Event::SweepStart { server_time } => {
                 let _ = write!(&mut out, "\"op\":\"sweep_start\",\"server_time\":{}", server_time);
+            }
+            Event::Unreadable { path } => {
+                out.push_str("\"op\":\"unreadable\",");
+                write_path_field(&mut out, "path", path);
             }
             Event::SweepEnd { count } => {
                 let _ = write!(&mut out, "\"op\":\"sweep_end\",\"count\":{}", count);
@@ -350,6 +363,7 @@ mod tests {
             Event::Overflow { reason: "queue overflow".into() },
             Event::RootGone { path: b"work/\nnotes".to_vec() },
             Event::Rescan { path: b"docs/\nsub".to_vec() },
+            Event::Unreadable { path: b"docs/\nlocked".to_vec() },
             Event::Heartbeat { t: 1 },
             Event::Error { message: "no watches left".into() },
         ];
@@ -399,6 +413,15 @@ mod tests {
         assert_eq!(line, "{\"op\":\"rescan\",\"path\":\"docs/sub\"}\n");
         let raw = Event::Rescan { path: vec![0x61, 0xff] }.line();
         assert_eq!(raw, "{\"op\":\"rescan\",\"path_b64\":\"Yf8=\"}\n");
+    }
+
+    /// J23: the directory, in the same spelling as every other path, and nothing else.
+    #[test]
+    fn an_unreadable_line_carries_the_directory_and_nothing_else() {
+        let line = Event::Unreadable { path: b"docs/locked".to_vec() }.line();
+        assert_eq!(line, "{\"op\":\"unreadable\",\"path\":\"docs/locked\"}\n");
+        let raw = Event::Unreadable { path: vec![0x61, 0xff] }.line();
+        assert_eq!(raw, "{\"op\":\"unreadable\",\"path_b64\":\"Yf8=\"}\n");
     }
 
     #[test]

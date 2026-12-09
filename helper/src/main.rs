@@ -179,24 +179,39 @@ impl Options {
 fn sweep(options: Options) -> i32 {
     let stdout = std::io::stdout();
     let mut out = stdout.lock();
+    match write_sweep(&options, &mut out) {
+        Ok(()) => 0,
+        Err(_) => 1,
+    }
+}
+
+/// `sweep_start`, a line for each hit, an `unreadable` line for each directory the walk
+/// looked at nothing under, once each and in byte order, and `sweep_end` with the number
+/// of hits. What is below such a directory is unknown, not unchanged, and without the
+/// line a reader could not tell the two apart (`SQ-093`).
+fn write_sweep(options: &Options, out: &mut impl Write) -> std::io::Result<()> {
     let mut walk_options = walk::SweepOptions::new(&options.root, &options.roots);
     walk_options.since = options.since;
     let _ = out.write_all(
         Event::SweepStart { server_time: fsmeta::now_seconds() }.line().as_bytes(),
     );
-    let events = walk::sweep(&walk_options);
+    let mut unreadable = Vec::new();
+    let events = walk::sweep_collecting(&walk_options, &mut || {}, &mut unreadable);
     let mut count = 0;
     for event in &events {
         if matches!(event, Event::Change { .. }) {
             count += 1;
         }
-        if out.write_all(event.line().as_bytes()).is_err() {
-            return 1;
-        }
+        out.write_all(event.line().as_bytes())?;
+    }
+    unreadable.sort();
+    unreadable.dedup();
+    for path in unreadable {
+        out.write_all(Event::Unreadable { path }.line().as_bytes())?;
     }
     let _ = out.write_all(Event::SweepEnd { count }.line().as_bytes());
     let _ = out.flush();
-    0
+    Ok(())
 }
 
 fn watch(options: Options) -> i32 {
@@ -517,5 +532,69 @@ mod tests {
     fn an_unknown_option_is_refused_rather_than_ignored() {
         let args = vec!["--root".to_string(), "/x".to_string(), "--wat".to_string()];
         assert!(Options::parse(&args).is_err());
+    }
+
+    // J23: the `sweep` subcommand names every directory it could not read (SQ-093).
+
+    /// Under a pinned `docs`, `docs/locked` refuses `readdir` and `docs/nosearch` can be
+    /// read and not searched. The sweep writes every hit it could see, then one
+    /// `unreadable` line for each of the two, in byte order, then `sweep_end` counting
+    /// the hits alone.
+    #[test]
+    fn the_sweep_subcommand_names_every_directory_it_could_not_read() {
+        use std::os::unix::fs::PermissionsExt;
+        if unsafe { libc::geteuid() } == 0 {
+            return;
+        }
+        let temp = Temp::new("sweep-unreadable");
+        for directory in ["docs/ok", "docs/locked", "docs/nosearch"] {
+            std::fs::create_dir_all(temp.0.join(directory)).unwrap();
+        }
+        std::fs::write(temp.0.join("docs/ok/a.txt"), b"a").unwrap();
+        std::fs::write(temp.0.join("docs/nosearch/b.txt"), b"b").unwrap();
+        let modes = [("docs/locked", 0o000), ("docs/nosearch", 0o600)];
+        let set = |directory: &str, mode: u32| {
+            let permissions = std::fs::Permissions::from_mode(mode);
+            std::fs::set_permissions(temp.0.join(directory), permissions).unwrap()
+        };
+        for (directory, mode) in modes {
+            set(directory, mode);
+        }
+        let args: Vec<String> = ["--root", temp.0.to_str().unwrap(), "--recursive", "docs"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        let mut out = Vec::new();
+        let written = write_sweep(&Options::parse(&args).unwrap(), &mut out);
+        for (directory, _) in modes {
+            set(directory, 0o755);
+        }
+        written.unwrap();
+
+        let out = String::from_utf8(out).unwrap();
+        let lines: Vec<(String, String)> = out
+            .lines()
+            .map(|line| {
+                let value = json::parse(line).expect(line);
+                let field = |key: &str| {
+                    value.get(key).and_then(json::Value::as_str).unwrap_or("").to_string()
+                };
+                (field("op"), field("path"))
+            })
+            .collect();
+        let line = |op: &str, path: &str| (op.to_string(), path.to_string());
+        let n = lines.len();
+        assert!(n > 3, "{out}");
+        assert_eq!(lines[0].0, "sweep_start", "{out}");
+        assert_eq!(
+            lines[n - 3..n - 1],
+            [line("unreadable", "docs/locked"), line("unreadable", "docs/nosearch")],
+            "{out}"
+        );
+        assert!(out.ends_with("{\"op\":\"sweep_end\",\"count\":5}\n"), "{out}");
+        let mut hits: Vec<(String, String)> = lines[1..n - 3].to_vec();
+        hits.sort();
+        let expected = ["docs", "docs/locked", "docs/nosearch", "docs/ok", "docs/ok/a.txt"];
+        assert_eq!(hits, expected.map(|path| line("modify", path)), "{out}");
     }
 }
