@@ -119,7 +119,12 @@ import XPCProtocols
     /// file, 0755 when the local one is executable, as `sftp put` does
     /// (docs/design/writes.md). `modificationDate` is set back onto the file after the
     /// rename, truncated to whole seconds since SFTP v3 carries no more.
-    @objc(createItemInDomain:parent:filename:isDirectory:symlinkTarget:fileSystemFlags:modificationDate:extendedAttributes:tagData:contents:transferID:reply:)
+    ///
+    /// `mayAlreadyExist` is `NSFileProviderCreateItemMayAlreadyExist`: the item the server
+    /// already has at the path is answered instead of a collision. The reply's flag is
+    /// `shouldFetchContent`, and a nil item with no error refuses the item, which the
+    /// system then removes from disk.
+    @objc(createItemInDomain:parent:filename:isDirectory:symlinkTarget:fileSystemFlags:modificationDate:extendedAttributes:tagData:mayAlreadyExist:contents:transferID:reply:)
     func createItem(
         domainIdentifier: String,
         parentIdentifier: String,
@@ -130,9 +135,10 @@ import XPCProtocols
         modificationDate: NSNumber?,
         extendedAttributes: [String: Data]?,
         tagData: Data?,
+        mayAlreadyExist: Bool,
         contents: FileHandle?,
         transferID: String,
-        reply: @escaping (SSHDriveItemSnapshot?, Error?) -> Void
+        reply: @escaping (SSHDriveItemSnapshot?, Bool, Error?) -> Void
     )
 
     /// Rename/move, content, attributes or extended attributes, per `changedFields`

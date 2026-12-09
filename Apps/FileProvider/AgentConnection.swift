@@ -272,7 +272,7 @@ final class XPCAgentChannel: AgentChannel {
 
     func createItem(
         template: ItemTemplate, contents: FileHandle?, transferID: String,
-        _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
+        _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
     ) {
         withProxy({ completion(.failure(.serverUnreachable)) }) { proxy in
             proxy.createItem(
@@ -285,9 +285,22 @@ final class XPCAgentChannel: AgentChannel {
                 modificationDate: template.modificationDate.map { NSNumber(value: $0) },
                 extendedAttributes: template.extendedAttributes,
                 tagData: template.tagData,
+                mayAlreadyExist: template.mayAlreadyExist,
                 contents: contents,
-                transferID: transferID,
-                reply: itemReply(completion))
+                transferID: transferID
+            ) { [weak self] snapshot, shouldFetchContent, error in
+                guard let self else { return }
+                if let error {
+                    completion(.failure(AppleMapping.failure(from: error)))
+                    return
+                }
+                // No item and no error is the agent refusing a reimported item.
+                completion(
+                    .success(
+                        CreatedItem(
+                            item: snapshot.map(self.view),
+                            shouldFetchContent: shouldFetchContent)))
+            }
         }
     }
 

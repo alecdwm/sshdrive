@@ -304,9 +304,9 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
     func createItem(
         domainIdentifier: String, parentIdentifier: String, filename: String, isDirectory: Bool,
         symlinkTarget: String?, fileSystemFlags: NSNumber?, modificationDate: NSNumber?,
-        extendedAttributes: [String: Data]?, tagData: Data?, contents: FileHandle?,
-        transferID: String,
-        reply: @escaping (SSHDriveItemSnapshot?, Error?) -> Void
+        extendedAttributes: [String: Data]?, tagData: Data?, mayAlreadyExist: Bool,
+        contents: FileHandle?, transferID: String,
+        reply: @escaping (SSHDriveItemSnapshot?, Bool, Error?) -> Void
     ) {
         Task {
             // The authentication deadline's second re-arm trigger is a File Provider
@@ -318,7 +318,7 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                 domainIdentifier: domainIdentifier, method: "createItem", subject: filename)
             do {
                 let runtime = try await manager.runtime(domainIdentifier: domainIdentifier)
-                let snapshot = try await runtime.createItem(
+                let result = try await runtime.createItem(
                     parentIdentifier: parentIdentifier,
                     filename: filename,
                     isDirectory: isDirectory,
@@ -327,14 +327,21 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                     modificationDate: modificationDate.map { Int64($0.doubleValue) },
                     extendedAttributes: extendedAttributes,
                     tagData: tagData,
+                    mayAlreadyExist: mayAlreadyExist,
                     contents: contents,
                     transferID: transferID,
                     progress: progressReporter(transferID: transferID))
-                call.finish("created")
-                reply(snapshot, nil)
+                call.finish(result.outcome)
+                reply(result.snapshot, result.shouldFetchContent, nil)
+                // The conflict copy is a new sibling with an anchor of its own; the
+                // signal is what makes the system read that anchor, so Finder shows the
+                // copy at once rather than at the next enumeration.
+                if result.madeConflictCopy {
+                    await manager.signalWorkingSet(locationID: domainIdentifier)
+                }
             } catch {
                 call.finish(error: error)
-                reply(nil, sshDriveXPCError(error))
+                reply(nil, false, sshDriveXPCError(error))
             }
         }
     }

@@ -157,6 +157,63 @@ This mirrors Dropbox and OneDrive and never loses data. The last two steps are w
 The check-then-rename is not atomic. A remote write landing in that one round trip is lost, as it
 would be between any two SFTP clients.
 
+## Reimported items
+
+After `reimportItems(below:)`, or once the system has lost its synchronisation state (a restored
+backup, a migration), the system offers each item it holds on disk below the item, that item
+included, back as a `createItem` with `NSFileProviderCreateItemMayAlreadyExist`, a parent before
+its children (`MQ-089`). Apple's contract for the option:
+
+- the extension matches the item on disk to one on the server where it can;
+- a field of the returned item that differs from the disk's is written to disk;
+- `shouldFetchContent` in the reply makes the system fetch the returned item's content;
+- a nil item with no error removes the item from disk, a directory recursively;
+- the contents URL is nil for a file that is dataless on disk. A downloaded file comes with one,
+  an empty file included.
+
+Answered like an ordinary create, a taken name is `.filenameCollision`, retried for ever
+(`MQ-014`), and nothing below the directory is offered while its create fails. So the agent
+`lstat`s the path first and `ReimportMatch` decides:
+
+| On disk | On the server | Answer |
+|---|---|---|
+| a dataless file | nothing | no item: the system removes the placeholder |
+| anything else | nothing | the ordinary create, under the identifier of a row still at the path |
+| anything | another kind of item, or a name the Mac is not shown | `.filenameCollision` |
+| a directory | a directory | the server's item |
+| a dataless file | a file | the server's item |
+| a file of the server's size and mtime | a file | the server's item |
+| a file of the row's size and mtime | a file the server has since changed | the server's item, with `shouldFetchContent` |
+| any other file | a file | a conflict copy of the disk's bytes, then the server's item with `shouldFetchContent` |
+| a link to the server link's target | a link | the server's item |
+| a link to another target | a link | a conflict copy of the disk's link, then the server's item |
+
+No item is an answer for a reimported item only: the extension fails any other create the agent
+answers with nothing as `.serverUnreachable`, so the system offers it again rather than delete it.
+A contents URL the extension cannot open fails the create the same way before the agent is asked:
+sent on without its bytes, a downloaded file would read as dataless and, with nothing on the
+server, be removed from disk.
+
+The server's item carries the identifier the index holds for its path, so its pin marker, its
+Finder tags and its row survive the reimport, and the row is written, with an anchor, only when its
+metadata version moved. Size and whole-second mtime decide, as in a save's
+[conflict check](#conflicts): an unedited file on disk has the mtime the system was given.
+
+The reimport carries no base version. A file that matches neither the server nor the row may be an
+edit the server never saw, or an older copy the system had not replaced yet when change detection
+moved the row on, so the conflict copy keeps both. It is named and placed as a save's is, and the
+working set is signalled for it. A file with content and nothing on the server is created again:
+that brings back a file the server deleted before a listing saw it go, where refusing it would
+delete what may be the only copy. A directory with nothing on the server is created the same way,
+and its dataless children are then refused.
+
+`shouldFetchContent` replaces the eviction a save's conflict copy needs: it is part of the reply,
+and the system fetched the item within 20 ms of it (`MQ-089`).
+
+An edit or a create still waiting to upload when the reimport starts is replaced by the reimport's
+create, which carries the bytes on disk. While the agent fails writes, those creates wait like any
+other, and `signalErrorResolved(.serverUnreachable)` sends them again ([offline](offline.md)).
+
 ## Stale temp files
 
 `<mac8>` in `.sshdrive-upload-<mac8>-<uuid>` is the first eight hex digits of an identifier minted

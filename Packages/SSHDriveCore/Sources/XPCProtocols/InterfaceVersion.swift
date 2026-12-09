@@ -3,4 +3,4 @@
 ///
 /// A plain integer, so it stays here beside the value types; the `@objc` protocol that
 /// negotiates it lives in `XPCInterfaces`, which only the app targets link.
-public let sshDriveXPCInterfaceVersion = 4
+public let sshDriveXPCInterfaceVersion = 5

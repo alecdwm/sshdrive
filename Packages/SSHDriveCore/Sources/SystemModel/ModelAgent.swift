@@ -228,6 +228,13 @@ public final class ModelAgent: AgentChannel {
 
     public func createItem(
         template: ItemTemplate, contents: FileHandle?, transferID: String,
+        _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
+    ) {
+        createView(template: template) { completion($0.map { CreatedItem(item: $0) }) }
+    }
+
+    private func createView(
+        template: ItemTemplate,
         _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
     ) {
         calls.append("createItem(\(template.filename))")

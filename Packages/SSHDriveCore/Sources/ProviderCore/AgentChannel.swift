@@ -86,7 +86,7 @@ public protocol AgentChannel: AnyObject {
 
     func createItem(
         template: ItemTemplate, contents: FileHandle?, transferID: String,
-        _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void)
+        _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void)
 
     func modifyItem(
         identifier: ProviderItemIdentifier, baseVersion: String?,

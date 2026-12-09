@@ -104,7 +104,7 @@ extension ModelDomain {
             calls.append(.createItem(filename: template.filename, attempt: attempt))
             service.createItem(template: template, contents: nil, transferID: "t-\(sequence)-\(attempt)") {
                 [weak self] result in
-                self?.finish(sequence: sequence, attempt: attempt, result: result)
+                self?.finish(sequence: sequence, attempt: attempt, created: result)
             }
         case .modify:
             calls.append(
@@ -143,6 +143,17 @@ extension ModelDomain {
             WriteOffer(
                 sequence: sequence, attempt: attempt, at: clock.now(), kind: write.kind,
                 filename: write.filename, instance: instancesLaunched, failure: failure))
+    }
+
+    /// A create's answer. Every create the model queues is one the user made, so its
+    /// answer always carries an item; no item would be the refusal only a reimported item
+    /// gets.
+    private func finish(
+        sequence: Int, attempt: Int, created: Result<CreatedItem, ProviderFailure>
+    ) {
+        finish(
+            sequence: sequence, attempt: attempt,
+            result: created.flatMap { $0.item.map { .success($0) } ?? .failure(.noSuchItem) })
     }
 
     private func finish(

@@ -574,6 +574,194 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
+        // MARK: - D17: a reimported item is the server's
+
+        /// **D17** (`MQ-089`) - an item the system offers back from disk with
+        /// `mayAlreadyExist` is answered with the item the server already has, and nothing
+        /// on disk that may be an edit is lost.
+        ///
+        /// `reimportItems(below:)` offers every item under the directory as a `createItem`
+        /// with `NSFileProviderCreateItemMayAlreadyExist`. Answered `.filenameCollision`,
+        /// as an ordinary create of a taken name is, each one is retried for ever
+        /// (`MQ-014`). `ReimportMatch` decides instead (docs/design/writes.md): a
+        /// directory, a dataless file and a file whose size and mtime match the server's
+        /// are the server's item; a file that matches the row but not the server is the
+        /// server's item, fetched; a file that matches neither goes beside it as a conflict
+        /// copy first, and so does a link with another target; a dataless file the server
+        /// no longer has is refused; a file with content that the server does not have is
+        /// created, under the identifier of a row still at its path; and a name another
+        /// kind of item holds is still a collision.
+        @Test func d17AReimportedItemIsTheServersAndAnEditIsKept() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            for directory in ["Docs", "Docs/Sub", "Docs/kind"] {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            for (name, bytes) in [
+                ("same.txt", "same"), ("stale.txt", "old"), ("edited.txt", "base"),
+                ("dataless.txt", "never downloaded"), ("gone.txt", "deleted on the server"),
+                ("removed.txt", "downloaded, then deleted on the server"),
+            ] {
+                try await fake.apply(
+                    .createFile(
+                        path: try RelativePath(string: "Docs/\(name)"),
+                        contents: Data(bytes.utf8), mode: 0o644))
+            }
+            try await fake.apply(
+                .createSymlink(path: try RelativePath(string: "Docs/link"), target: "same.txt"))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (docs, _) = try await runtime.identifier(forPath: "Docs")
+            _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+            func row(_ name: String) async throws -> IndexItem {
+                try await runtime.identifier(forPath: "Docs/\(name)").row
+            }
+            func server(_ name: String) async throws -> Data {
+                try await fake.read(try RelativePath(string: name), offset: 0, length: nil)
+            }
+
+            // While the system had lost track, the server replaced one file and deleted
+            // two, and no listing has seen it yet.
+            try await fake.apply(
+                .write(
+                    path: try RelativePath(string: "Docs/stale.txt"),
+                    contents: Data("newer on the server".utf8)))
+            for name in ["gone.txt", "removed.txt"] {
+                try await fake.apply(
+                    .delete(path: try RelativePath(string: "Docs/\(name)"), recursive: false))
+            }
+            let lastAnchor = try await runtime.dumpAnchors(limit: 1).first?.sequence ?? 0
+
+            func offer(
+                _ name: String, in parent: String? = nil, directory: Bool = false,
+                link: String? = nil, bytes: String? = nil, mtime: Int64? = nil
+            ) async throws -> LocationRuntime.CreateResult {
+                try await runtime.createItem(
+                    parentIdentifier: parent ?? docs, filename: name, isDirectory: directory,
+                    symlinkTarget: link, modificationDate: mtime, mayAlreadyExist: true,
+                    contents: try bytes.map {
+                        try Self.handle(harness, name: "d17-\(name)", bytes: Data($0.utf8))
+                    })
+            }
+
+            // The directory itself, which `reimportItems(below:)` offers first.
+            let directory = try await offer(
+                "Docs", in: IndexWriter.rootIdentifier, directory: true)
+            #expect(directory.snapshot?.identifier == docs, "D17: the directory is the server's")
+            #expect(!directory.shouldFetchContent)
+            let sub = try await offer("Sub", directory: true)
+            #expect(sub.snapshot?.identifier == (try await row("Sub")).identifier)
+
+            // Unchanged everywhere: the server's item, nothing uploaded, nothing fetched.
+            let same = try await row("same.txt")
+            let sameResult = try await offer("same.txt", bytes: "same", mtime: same.mtime)
+            #expect(sameResult.snapshot?.identifier == same.identifier)
+            #expect(!sameResult.shouldFetchContent, "D17: unchanged content is not fetched again")
+
+            // Dataless on disk: the server's item, left dataless.
+            let dataless = try await row("dataless.txt")
+            let datalessResult = try await offer("dataless.txt")
+            #expect(datalessResult.snapshot?.identifier == dataless.identifier)
+            #expect(!datalessResult.shouldFetchContent)
+
+            // The disk holds the last version the Mac was given, and the server has moved
+            // on: the server's item, fetched, and no conflict.
+            let stale = try await row("stale.txt")
+            let staleResult = try await offer("stale.txt", bytes: "old", mtime: stale.mtime)
+            #expect(staleResult.snapshot?.identifier == stale.identifier)
+            #expect(staleResult.snapshot?.size == Int64("newer on the server".utf8.count))
+            #expect(staleResult.shouldFetchContent, "D17: the server's newer content is fetched")
+            #expect(!staleResult.madeConflictCopy, "D17: an unedited old copy is no conflict")
+
+            // An edit the server never saw: written beside the server's item, which is
+            // left alone and answered.
+            let edited = try await row("edited.txt")
+            let editedResult = try await offer(
+                "edited.txt", bytes: "an edit made on the Mac", mtime: edited.mtime + 60)
+            #expect(editedResult.snapshot?.identifier == edited.identifier)
+            #expect(editedResult.snapshot?.size == Int64("base".utf8.count))
+            #expect(editedResult.shouldFetchContent)
+            #expect(editedResult.madeConflictCopy)
+            #expect(try await server("Docs/edited.txt") == Data("base".utf8))
+            let copy = try #require(
+                try await runtime.dumpIndex().first {
+                    String(decoding: $0.path, as: UTF8.self)
+                        .hasPrefix("Docs/edited (conflicted copy from ")
+                })
+            #expect(
+                try await server(String(decoding: copy.path, as: UTF8.self))
+                    == Data("an edit made on the Mac".utf8),
+                "D17: the edit is on the server, so nothing is lost")
+
+            // Dataless on disk and gone from the server: refused, which removes it from
+            // disk, and nothing is uploaded for it. Its row goes with the next listing.
+            let goneResult = try await offer("gone.txt")
+            #expect(goneResult.snapshot == nil, "D17: nothing on the server and nothing on disk")
+            #expect((try? await server("Docs/gone.txt")) == nil)
+
+            // On disk with content and deleted on the server: created again, since the
+            // disk's copy may be the only one left. The row still at the path keeps its
+            // identifier, and nothing in the index stands in the way.
+            let removed = try await row("removed.txt")
+            let removedResult = try await offer(
+                "removed.txt", bytes: "downloaded, then deleted on the server",
+                mtime: removed.mtime)
+            #expect(removedResult.snapshot?.identifier == removed.identifier)
+            #expect(!removedResult.madeConflictCopy && !removedResult.shouldFetchContent)
+            #expect(
+                try await server("Docs/removed.txt")
+                    == Data("downloaded, then deleted on the server".utf8))
+
+            // Only on disk, with content: created.
+            let newResult = try await offer("new.txt", bytes: "made while the system had lost track")
+            #expect(newResult.snapshot != nil && !newResult.madeConflictCopy)
+            #expect(
+                try await server("Docs/new.txt") == Data("made while the system had lost track".utf8))
+
+            // A link with the server's target is the server's; one with another target is
+            // kept beside it as a link of its own, and nothing is fetched for either.
+            let link = try await row("link")
+            let linkResult = try await offer("link", link: "same.txt")
+            #expect(linkResult.snapshot?.identifier == link.identifier)
+            #expect(!linkResult.madeConflictCopy)
+            let otherTarget = try await offer("link", link: "stale.txt")
+            #expect(otherTarget.snapshot?.identifier == link.identifier)
+            #expect(otherTarget.madeConflictCopy && !otherTarget.shouldFetchContent)
+            #expect(try await fake.readlink(try RelativePath(string: "Docs/link")) == "same.txt")
+            let linkCopy = try #require(
+                try await runtime.dumpIndex().first {
+                    String(decoding: $0.path, as: UTF8.self)
+                        .hasPrefix("Docs/link (conflicted copy from ")
+                })
+            #expect(
+                try await fake.readlink(try RelativePath.fromIndexBytes(linkCopy.path))
+                    == "stale.txt")
+
+            // Another kind of item at the name is still a collision.
+            do {
+                _ = try await offer("kind", bytes: "a file where the server has a directory")
+                Issue.record("D17: a file offered over a directory must not be taken")
+            } catch {
+                #expect((error as NSError).code == SSHDriveAgentError.filenameCollision.rawValue)
+            }
+
+            // Only what changed has an anchor: the newer file, the copies, the file
+            // created again and the new one. The directory the server changed is one of
+            // them; the unchanged file, the dataless one and the link are not.
+            let anchored = Set(
+                try await runtime.dumpAnchors(limit: 1000)
+                    .filter { $0.sequence > lastAnchor }.map(\.identifier))
+            #expect(
+                anchored.isSuperset(of: [
+                    stale.identifier, copy.identifier, linkCopy.identifier, removed.identifier,
+                ]))
+            #expect(anchored.isDisjoint(with: [same.identifier, dataless.identifier, link.identifier]))
+        }
+
         // MARK: - G10: the transfer scheduler
 
         /// **G10** (`MQ-031`, `MQ-032`) - four at once, foreground first, the window split.

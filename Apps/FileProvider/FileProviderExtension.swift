@@ -210,14 +210,18 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
                 ? (itemTemplate.extendedAttributes ?? [:]) : nil,
             // Tags never arrive as an xattr; they are the item's own `tagData`, and an
             // item that returns none loses them on the next re-download.
-            tagData: fields.contains(.tagData) ? (itemTemplate.tagData ?? nil) : nil)
+            tagData: fields.contains(.tagData) ? (itemTemplate.tagData ?? nil) : nil,
+            contentsOffered: url != nil,
+            mayAlreadyExist: options.contains(.mayAlreadyExist))
 
         service.createItem(
             template: template, contents: handle, transferID: UUID().uuidString
         ) { result in
             try? handle?.close()
             switch result {
-            case .success(let view): completionHandler(Item(view: view), [], false, nil)
+            case .success(let created):
+                completionHandler(
+                    created.item.map { Item(view: $0) }, [], created.shouldFetchContent, nil)
             case .failure(let failure):
                 completionHandler(nil, [], false, AppleMapping.nsError(failure))
             }
