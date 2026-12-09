@@ -4,7 +4,7 @@ import XCTest
 import AgentCore
 import Secrets
 import XPCProtocols
-import SSHProcess
+@testable import SSHProcess
 @testable import ServerModel
 
 /// Suite K: the `ssh` command lines, the master, the mux clients and the auth prompts,
@@ -175,6 +175,89 @@ final class TransportScenarios: XCTestCase {
         ])
         XCTAssertEqual(mux.exit.status, 255)
         XCTAssertEqual(stub.unsupervisedFallbacks, [], "SQ-042: BatchMode=yes held")
+    }
+
+    /// **K1** (`SQ-038`): `ControlPersist` and `LogLevel` keep their first value too, and
+    /// the agent writes its own ahead of a location's options. The stub's `ssh -G` prints
+    /// neither keyword, so the master is run. With `ControlPersist=yes` and
+    /// `LogLevel=DEBUG3` in a location's options, the master the agent builds stays in the
+    /// foreground as our own child (`SQ-041`) and writes no `debug1:` line, and the
+    /// collect connection's `DEBUG1` holds against a `LogLevel=QUIET`, so it still prints
+    /// the server's identification string (`SQ-036`). Written ahead of ours, the same
+    /// options take effect: the master forks away and writes at debug level, and `QUIET`
+    /// hides the identification string.
+    func testK1_controlPersistAndLogLevelKeepTheirFirstValue() async throws {
+        let stub = try fakeSSH(.debian)
+        let options = ["-o", "ControlPersist=yes", "-o", "LogLevel=DEBUG3"]
+        let environment = ProcessInfo.processInfo.environment.merging(["USER": "alec"]) { $1 }
+        func masterLine(_ socket: String, options: [String], logLevel: String = "ERROR")
+            -> [String]
+        {
+            SSHCommandBuilder.master(
+                target: SSHTarget(host: "deb", user: "alec", sshOptions: options),
+                controlPath: socket, logLevel: logLevel
+            ).arguments
+        }
+        /// The same line with `options` ahead of everything the agent writes.
+        func optionsFirst(_ socket: String, options: [String], logLevel: String = "ERROR")
+            -> [String]
+        {
+            ["-N"] + options
+                + Array(masterLine(socket, options: [], logLevel: logLevel).dropFirst())
+        }
+        /// Runs a master command line until its socket is up and half a second after, by
+        /// when one that forks away has gone (`SQ-041`), and ends whatever it left.
+        func run(_ arguments: [String], socket: String) async throws
+            -> (stayed: Bool, stderr: String)
+        {
+            let process = try Spawn.run(
+                executable: stub.executablePath, argv: [stub.executablePath] + arguments,
+                environment: environment, wantsStderr: true, stdinFromDevNull: true)
+            let collector = StderrCollector(fd: process.stderrFD)
+            let deadline = Date().addingTimeInterval(20)
+            while !FileManager.default.fileExists(atPath: socket), Date() < deadline {
+                try await Task.sleep(nanoseconds: 50_000_000)
+            }
+            XCTAssertTrue(FileManager.default.fileExists(atPath: socket), "the master came up")
+            try await Task.sleep(nanoseconds: 500_000_000)
+            let stayed = process.poll() == nil
+            if stayed { Spawn.terminate(process, grace: 1) }
+            // A master that forked away runs until its socket goes.
+            ControlSocket.unlink(socket)
+            return (stayed, collector.text)
+        }
+
+        let ours = masterLine(controlPath(stub) + "-ours", options: options)
+        for (agent, location) in [
+            ("ControlPersist=no", "ControlPersist=yes"), ("LogLevel=ERROR", "LogLevel=DEBUG3"),
+        ] {
+            let first = try XCTUnwrap(ours.firstIndex(of: agent))
+            let second = try XCTUnwrap(ours.firstIndex(of: location))
+            XCTAssertLessThan(first, second, "SQ-038: \(agent) is written first")
+        }
+        let shipped = try await run(ours, socket: controlPath(stub) + "-ours")
+        XCTAssertTrue(shipped.stayed, "SQ-041: ControlPersist=no held, the master is our child")
+        XCTAssertFalse(shipped.stderr.contains("debug1:"), "LogLevel=ERROR held")
+
+        let reversed = try await run(
+            optionsFirst(controlPath(stub) + "-reversed", options: options),
+            socket: controlPath(stub) + "-reversed")
+        XCTAssertFalse(reversed.stayed, "SQ-041: ControlPersist=yes first forks the master away")
+        XCTAssertTrue(reversed.stderr.contains("debug1:"), "LogLevel=DEBUG3 first is in force")
+
+        let quiet = ["-o", "LogLevel=QUIET"]
+        let collect = try await run(
+            masterLine(controlPath(stub) + "-collect", options: quiet, logLevel: "DEBUG1"),
+            socket: controlPath(stub) + "-collect")
+        XCTAssertTrue(
+            collect.stderr.contains("remote software version"),
+            "SQ-036: the collect connection's DEBUG1 held against QUIET")
+        let hidden = try await run(
+            optionsFirst(controlPath(stub) + "-hidden", options: quiet, logLevel: "DEBUG1"),
+            socket: controlPath(stub) + "-hidden")
+        XCTAssertFalse(
+            hidden.stderr.contains("remote software version"),
+            "QUIET first hides the identification string")
     }
 
     /// **K11** (`SQ-035`): in Swift `"\r\n"` is one `Character`, so `split(separator:
