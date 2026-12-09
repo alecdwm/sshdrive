@@ -124,7 +124,7 @@ extension AgentScenarios {
 
         /// **R27** - the Mac sleeps ten minutes with no power message - in and out of a dark wake -
         /// over a connection that survives it, and the wrapper on the server gives up on the helper
-        /// meanwhile, so its channel exits 0: the clock that counts sleep moves 10 minutes, uptime
+        /// meanwhile and ends its channel: the clock that counts sleep moves 10 minutes, uptime
         /// a few seconds. None of that is the tier failing: no downgrade, no hold and no note. The
         /// helper is restarted at once on the same connection, well before the schedule's next
         /// cycle, and a full sweep finds what changed on the server while nothing was watching.
@@ -181,9 +181,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R27**, the control - the same death on a Mac that stayed awake: the wrapper exited 0
-        /// and nothing explains it. That is a transient failure of the tier: the location sweeps
-        /// for the ladder's hold, says why, and climbs back.
+        /// **R27**, the control - the same death on a Mac that stayed awake: the wrapper ended
+        /// the channel and nothing explains it. That is a transient failure of the tier: the
+        /// location sweeps for the ladder's hold, says why, and climbs back. On `deb` the
+        /// wrapper leads its process group and its last kill takes it, so the channel exits
+        /// 255 with nothing on stderr (`SQ-089`), with the connection still up.
         @Test func theSameDeathWithNoSleepIsATransientFailure() async throws {
             let harness = try ResilienceHarness()
             do {
@@ -201,11 +203,11 @@ extension AgentScenarios {
                 #expect(downgrades.count == 1, "\(downgrades)")
                 #expect(downgrades.first?["permanence"] as? String == "transient")
                 let reason = downgrades.first?["reason"] as? String ?? ""
-                #expect(reason.contains("the channel exited 0"), "\(reason)")
+                #expect(reason.contains("the channel exited 255"), "\(reason)")
                 #expect(status["tier"] as? String == "sweep", "held below the helper")
                 #expect(status["retryingHigherTierInSeconds"] != nil, "for the ladder's backoff")
                 let note = status["note"] as? String ?? ""
-                #expect(note.contains("the channel exited 0"), "and says why: \(note)")
+                #expect(note.contains("the channel exited 255"), "and says why: \(note)")
                 #expect(!Self.loggedSleepNotice(harness, ""))
 
                 ResilienceScenarios.changeTheServer(harness)
@@ -289,7 +291,7 @@ extension AgentScenarios {
                 #expect(downgrades.count == 1, "\(downgrades)")
                 #expect(downgrades.first?["permanence"] as? String == "transient")
                 let reason = downgrades.first?["reason"] as? String ?? ""
-                #expect(reason.contains("the channel exited 0"), "\(reason)")
+                #expect(reason.contains("the channel exited 255"), "\(reason)")
                 #expect(status["tier"] as? String == "sweep", "held below the helper")
                 #expect(status["retryingHigherTierInSeconds"] != nil, "for the ladder's backoff")
                 #expect(!Self.loggedSleepNotice(harness, ""), "nothing was put down to a sleep")

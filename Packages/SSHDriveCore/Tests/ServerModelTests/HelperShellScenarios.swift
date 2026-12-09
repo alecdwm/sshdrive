@@ -598,6 +598,90 @@ final class HelperShellScenarios: XCTestCase {
         XCTAssertEqual(death.classification, .transient)
     }
 
+    // MARK: - J19: the wrapper's end, as the mux client reports it
+
+    /// Shuts down every master and then uninstalls every stub, in `tearDown`'s order, so a
+    /// row's master is never sent `-O exit` through another row's stub or through the
+    /// real `ssh`.
+    private func endRow() async {
+        for master in masters { await master.shutdown() }
+        masters = []
+        for stub in stubs { stub.uninstall() }
+        stubs = []
+    }
+
+    /// **J19** (`SQ-089`, `SQ-011`): the end of the heartbeat wrapper, read where the
+    /// agent reads it - the exit status and stderr of the mux client, through `SSHMaster`
+    /// and the stub `ssh`. Where the session leads a process group of its own and the
+    /// login shell replaced itself with `sh -s`, the wrapper's last `kill -KILL -$$`
+    /// takes it down and the channel exits **255 with nothing on stderr**, the shape
+    /// `J13` reads as the remote command's death. A login shell that forks `sh -s`, and
+    /// Tailscale SSH's shared group, leave the wrapper its `exit 0`. The channel had
+    /// opened either way, so neither is the master's failure, and the agent decides
+    /// nothing on the number: it is only in the log line.
+    func testJ19_theWrappersEndIs255WhereItLeadsItsGroupAndZeroWhereItDoesNot() async throws {
+        let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
+        var ran: [String] = []
+        for profile in [
+            ServerProfile.debian,
+            .debian.with(name: "deb (dash login)", loginShell: .dash),
+            .tailscaleSSH,
+        ] {
+            if let reason = FakeSSHD.unavailabilityReason(for: profile) {
+                print("J19 skipped row (not faked): \(profile.name): \(reason)")
+                continue
+            }
+            let stub = try fakeSSH(profile)
+            if !profile.sessionGrouping.isShared, !stub.sessionsLeadTheirGroup {
+                print(
+                    "J19 skipped row (not faked): \(profile.name): there is no /usr/bin/perl "
+                        + "to make the session the leader of a group of its own")
+                await endRow()
+                continue
+            }
+            let master = self.master(profile, stub: stub)
+            try await master.connect()
+            let script = RemoteScript(
+                body: "printf '%s\\000' started; exec sleep 30", heartbeat: settings)
+            let channel = try await master.openExecChannel(script: script, readinessDeadline: 20)
+            let payload = try await channel.stream.read(
+                upTo: 4096, deadline: Date().addingTimeInterval(10))
+            XCTAssertEqual(
+                String(decoding: payload.prefix(while: { $0 != 0 }), as: UTF8.self), "started",
+                "\(profile.name): the channel opened and the child started")
+
+            // EOF: the agent is gone, as far as the wrapper can tell.
+            channel.endInput()
+            let death = await channel.reportDeath(reason: "the helper's stream ended", grace: 15)
+            channel.close()
+            await endRow()
+
+            print("J19 \(profile.name): \(death.summary)")
+            let exit = try XCTUnwrap(death.exit, "\(profile.name): the mux client exited")
+            XCTAssertNil(exit.signal, "\(profile.name): `ssh` exits; nothing signals it")
+            XCTAssertEqual(
+                exit.status, profile.wrapperEndStatus,
+                "\(profile.name): SQ-089, as the profile says")
+            XCTAssertEqual(
+                death.stderr.trimmingCharacters(in: .whitespacesAndNewlines), "",
+                "\(profile.name): nothing on stderr either way")
+            XCTAssertTrue(
+                death.summary.contains("the channel exited \(profile.wrapperEndStatus)"),
+                death.summary)
+            XCTAssertEqual(
+                death.isSignalKilledRemoteCommand, profile.wrapperLeadsItsProcessGroup,
+                "\(profile.name): 255 and silence is SQ-011's shape")
+            XCTAssertEqual(
+                death.classification, profile.wrapperLeadsItsProcessGroup ? .transient : .clean,
+                "\(profile.name): the channel had opened, so it is never master lost")
+            XCTAssertFalse(death.classification.stopsReconnection)
+            ran.append(profile.name)
+        }
+        XCTAssertTrue(
+            ran.contains(ServerProfile.debian.name),
+            "bash and dash are on this box and the OpenSSH row must have run")
+    }
+
     /// The log assertion both `J13` rows share.
     ///
     /// On Darwin `Log.*` is `os.Logger` and its lines go to the unified log, which no

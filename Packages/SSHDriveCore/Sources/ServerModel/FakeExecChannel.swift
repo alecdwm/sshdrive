@@ -378,6 +378,13 @@ public final class FakeSSHD: @unchecked Sendable {
     /// the noise is written ahead of the script on the same stdin, which puts the same
     /// bytes in the same place for the sentinel to discard.
     ///
+    /// The login shell runs `sh -s` the way the measured shell does (`SQ-089`): bash and
+    /// zsh replace themselves with it (`exec` in the command), dash forks it (`; exit $?`
+    /// after it), and busybox ash, which replaces itself, is spawned as `sh -s` directly.
+    /// Under sshd's policy the login shell is spawned as the leader of a group of its own
+    /// (`SQ-012`), so `sh -s` leads that group only where the login shell replaced
+    /// itself, as on the server.
+    ///
     /// **The mechanism is verified rather than assumed.** A shell build that ignores the
     /// rc variable would otherwise turn a scenario about discarding rc noise into a
     /// scenario about a channel with no noise in it, which passes and proves nothing. So
@@ -460,7 +467,17 @@ public final class FakeSSHD: @unchecked Sendable {
                 executable: zsh, argv: [zsh, "-c", "exec \(sh) -s"],
                 environment: environment, stdinPreamble: "")
 
-        case .dash, .none:
+        case .dash:
+            guard let sh = ScriptShell.dash.executablePath else {
+                throw ServerModelUnavailable(reason: ScriptShell.dash.skipReason)
+            }
+            // A dash login shell forks the `sh -s` it is given (`SQ-089`), which is spelled
+            // out here rather than left to this box's dash: Apple's replaces itself.
+            return ShellInvocation(
+                executable: sh, argv: [sh, "-c", "\(sh) -s; exit $?"], environment: environment,
+                stdinPreamble: rcBody())
+
+        case .none:
             guard let sh = ScriptShell.dash.executablePath else {
                 throw ServerModelUnavailable(reason: ScriptShell.dash.skipReason)
             }

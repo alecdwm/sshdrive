@@ -434,7 +434,7 @@ public final class FakeRemoteHost: @unchecked Sendable {
 
     /// Every running helper's wrapper gives up on it, as it does when the server has gone
     /// 60 s without a heartbeat from a Mac that is asleep: the wrapper kills the helper and
-    /// exits 0, which ends the channel. The connection stays up.
+    /// ends the channel, with the profile's `wrapperEndStatus`. The connection stays up.
     public func expireHelperWrappers() {
         for process in helperProcesses { process.wrapperGaveUp() }
     }

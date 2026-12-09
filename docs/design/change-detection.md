@@ -390,6 +390,27 @@ pid; where it did not, our pid leads no group and the kill is a harmless `ESRCH`
 signalled by pid on both passes, so the helper does not survive on either kind of server, and the
 reader is signalled by pid too, so the channel closes on either.
 
+sshd makes the account's login shell the leader of the session's group, and `sh -s` leads it only
+where the login shell replaced itself with `sh -s`: bash, zsh and busybox ash do, and dash, tcsh
+and fish fork it (`SQ-089`). Behind a login shell that forks, `-$$` is an `ESRCH` on OpenSSH too,
+and what the child left behind beyond its direct children survives the wrapper, as it does under
+Tailscale SSH.
+
+### How the wrapper ends
+
+The last kill is `kill -KILL -$$`, and a wrapper that leads its group is in it, so the signal ends
+the wrapper before its `exit 0`. sshd reports a session killed by a signal and `ssh` exits **255
+with nothing on stderr** (`SQ-011`), the same as for a connection that went. A wrapper that leads
+no group reaches its `exit 0`. Measured against OpenSSH with the shipping wrapper: 255 on EOF, on
+silence and with the child killed from outside, and 0 behind a login shell that forked `sh -s`
+(`SQ-089`). The stamp, the mark and the relay FIFO are removed by the `rm -f` ahead of the last
+kill, because a `SIGKILL` runs no `EXIT` trap.
+
+The agent decides nothing on that status. A sweep is over at its closing marker, and a helper's
+death is read from the clocks and from whether the master is still alive
+([When the Mac sleeps](#when-the-mac-sleeps)); the status goes into the log line and the `status`
+note, nowhere else.
+
 ### When the Mac sleeps
 
 Nothing runs on the Mac while it sleeps, so a sleep is a gap in the heartbeats as long as the
@@ -397,8 +418,9 @@ sleep. At the will-sleep message the agent drops every master ([ssh](ssh.md#dead
 and the wrapper ends with its stdin. A dark wake delivers no power message, and neither does the
 sleep that follows it (`MQ-084`): a connection brought up in a dark wake is still held when the Mac
 sleeps again, and a sleep of a minute or more ends the helper on it. The wrapper kills the helper
-and exits 0, which closes the channel. The connection itself can outlive that: with
-`ClientAliveInterval` unset the server drops it only when TCP gives up.
+and ends, which closes the channel ([How the wrapper ends](#how-the-wrapper-ends)). The connection
+itself can outlive that: with `ClientAliveInterval` unset the server drops it only when TCP gives
+up.
 
 A helper killed that way is not a failure of the tier. A stream that dies is put down to the
 sleep when, between two heartbeats the agent wrote, or between the last of them and the moment the

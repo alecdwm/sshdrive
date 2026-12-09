@@ -27,6 +27,10 @@ import SSHProcess
 ///   that has gone - which must never be cached as a `MaxSessions` budget.
 /// - `SQ-011` exit 255 with **nothing** on stderr when the remote command was killed by a
 ///   signal.
+/// - `SQ-012` each session is the leader of a session and process group of its own, as
+///   sshd makes it, so the heartbeat wrapper's last `kill -KILL -$$` takes down a
+///   wrapper that leads it and the channel exits 255 (`SQ-089`). A profile that shares
+///   one group (`SQ-010`) runs its sessions in the stub's, where they lead none.
 /// - `SQ-041` `ControlPersist` is honoured by forking away, so a master run with it set
 ///   loses its pid - the reason ours runs `-N` with `ControlPersist=no`.
 /// - `SQ-042` a mux client whose socket is missing **falls back to a direct connection**
@@ -42,6 +46,10 @@ public final class FakeSSH: @unchecked Sendable {
     /// The path to write into `SSHProcess.sshBinaryPath`.
     public let executablePath: String
     public let profile: ServerProfile
+    /// Whether each session runs as the leader of a session and process group of its own
+    /// (`SQ-012`). False for a profile whose sessions share one (`SQ-010`), and on a box
+    /// with no `/usr/bin/perl`, where the stub has no way to make one.
+    public let sessionsLeadTheirGroup: Bool
 
     private let state: URL
     private var installedBinaryPath = false
@@ -91,6 +99,13 @@ public final class FakeSSH: @unchecked Sendable {
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o755], ofItemAtPath: sessionShell.path)
 
+        // sshd calls `setsid()` for every session (`SQ-012`). No POSIX shell can do that
+        // for a child and macOS has no `setsid` command, so the stub has Perl, which
+        // both systems ship, call it and then exec the session shell. Whether `sh -s`
+        // then leads the group is the login shell's doing, as on a server (`SQ-089`).
+        let leader = profile.sessionGrouping.isShared ? nil : Self.sessionLeaderInterpreter
+        sessionsLeadTheirGroup = leader != nil
+
         let settings: [String: String] = [
             "MAX_SESSIONS": String(profile.maxSessions),
             "IDENTIFICATION": profile.identificationString,
@@ -125,6 +140,7 @@ public final class FakeSSH: @unchecked Sendable {
             "EXTRA_PROMPT": extraPrompt ?? "",
             "EXTRA_PROMPT_HINT": extraPromptHint,
             "SESSION_SHELL": sessionShell.path,
+            "SESSION_LEADER": leader ?? "",
             "FORCE_COMMAND": profile.forceCommand == nil ? "" : "1",
             "FORCE_SENTENCE": OpenSSHPrompts.forceCommandSentence,
             "STATE": state.path,
@@ -471,6 +487,11 @@ public final class FakeSSH: @unchecked Sendable {
     static func singleQuoted(_ value: String) -> String {
         "'" + value.replacingOccurrences(of: "'", with: "'\\''") + "'"
     }
+
+    /// The interpreter that makes a session its own session leader, or nil where there is
+    /// none.
+    static let sessionLeaderInterpreter: String? =
+        FileManager.default.isExecutableFile(atPath: "/usr/bin/perl") ? "/usr/bin/perl" : nil
 
     // MARK: - The stub itself
 
@@ -845,7 +866,12 @@ public final class FakeSSH: @unchecked Sendable {
           # report to the *command's* redirected stderr rather than its own, which is why
           # the handover cannot be spelled `"$SESSION_SHELL" 2>&3`.
           exec 4>&2 2>/dev/null
-          "$SESSION_SHELL"
+          if [ -n "$SESSION_LEADER" ]; then
+            # SQ-012: the session leads a session and process group of its own.
+            "$SESSION_LEADER" -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' "$SESSION_SHELL"
+          else
+            "$SESSION_SHELL"
+          fi
           __rc=$?
           exec 2>&4 4>&-
           # SQ-011: a remote command killed by a signal makes ssh return 255 with

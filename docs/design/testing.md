@@ -302,7 +302,9 @@ arrived, as a link with any latency does.
 running the tests**. It picks the profile's shell, prepends the profile's rc-file noise, applies
 the `ForceCommand` refusal sentence where the profile has one, enforces `MaxSessions`, and models
 the session's process-group policy with a real `setsid` or a shared pgid, so `kill -TERM 0` really
-does or does not reach a bystander. A scenario needing a shell the box does not have (`fish`,
+does or does not reach a bystander. The login shell replaces itself with `sh -s` or forks it as the
+measured shell does, so `sh -s` leads the session's group exactly where it would on a server
+(`SQ-089`). A scenario needing a shell the box does not have (`fish`,
 `tcsh`, `zsh`) skips with a named reason. Each fake server gives its shells a `$TMPDIR` inside its
 own directory, so what a killed wrapper leaves behind - its stamp and mark files - stays on that
 server and goes with it.
@@ -323,6 +325,9 @@ the `TransportLauncher`'s "ssh", so `SSHInvocation`'s argv assembly, the spawn,
 - applies OpenSSH's readconf first-setting-wins rule, and percent-expands a `ProxyCommand` before
   handing it to `/bin/sh`
 - exits 255 with nothing on stderr when its remote command was killed by a signal
+- makes each session the leader of a session and process group of its own, as sshd does, with
+  Perl's `setsid`, which Linux and macOS both ship; a profile whose sessions share a group runs
+  them in the stub's, where they lead none
 
 ### The box is a seam too
 
@@ -653,6 +658,7 @@ fault they apply.
 | J16 | An exclusion reaches the helper |
 | J17 | The helper reports a root that has gone |
 | J18 | A relayed line that finds no reader |
+| J19 | The wrapper's last kill ends a wrapper that leads its group |
 
 ### K - transport and `ssh`
 

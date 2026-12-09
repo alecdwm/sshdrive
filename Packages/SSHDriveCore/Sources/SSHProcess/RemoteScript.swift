@@ -122,12 +122,13 @@ public struct RemoteScript: Sendable, Equatable {
     /// with a subshell so a `read: Illegal option -t` cannot take the shell down; the
     /// probe still records the answer for `status`.
     ///
-    /// The kill is a TERM to our own process group, with TERM ignored first so the
-    /// wrapper survives to send the KILL. OpenSSH's sshd puts the session in a session
-    /// and process group of its own, so this reaches the child and everything it started
-    /// - a `( sleep 300 & )` included - and nothing outside the session. Signalling only
-    /// `$!` would leave the child's own background children alive, which is the case this
-    /// wrapper exists for.
+    /// The kill is a TERM to the process group this shell leads, with TERM ignored first
+    /// so the wrapper survives to send the KILL. OpenSSH's sshd puts the session in a
+    /// session and process group of its own, led by the login shell, and a login shell
+    /// that replaces itself with `sh -s` leaves this shell leading it. There the kill
+    /// reaches the child and everything it started - a `( sleep 300 & )` included - and
+    /// nothing outside the session. Signalling only `$!` would leave the child's own
+    /// background children alive, which is the case this wrapper exists for.
     ///
     /// **The group is named `-$$`, never `0`.** `kill … 0` means "whatever process group
     /// I happen to be in", and not every SSH server gives a session one of its own:
@@ -135,11 +136,18 @@ public struct RemoteScript: Sendable, Equatable {
     /// every other session of every other client. There `kill -TERM 0` kills the
     /// account's other sessions and the connection carrying them, and the helper's exec
     /// channel exits 255 fifteen seconds after `ready` (measured on `ts-ssh`,
-    /// 2026-09-08). `-$$` names *the group this shell leads*: identical to `0` where
-    /// sshd gave us one, and `ESRCH` where it did not, because a process group's id is
-    /// the pid of its leader and our own pid leads no group then. The child and its
-    /// direct children are signalled by pid either way, so the tier 2 guarantee - the
-    /// helper never outlives the connection - holds on both kinds of server.
+    /// 2026-09-08). `-$$` names *the group this shell leads*: identical to `0` where it
+    /// leads the session's group, and `ESRCH` where it leads none - under Tailscale SSH,
+    /// and behind a login shell that forks `sh -s`, as dash, tcsh and fish do (SQ-089) -
+    /// because a process group's id is the pid of its leader. The child and its direct
+    /// children are signalled by pid either way, so the tier 2 guarantee - the helper
+    /// never outlives the connection - holds on every kind of server.
+    ///
+    /// Where this shell leads the group, the last `kill -KILL -$$` ends the wrapper too,
+    /// before its `exit 0`, and `ssh` reports a remote command killed by a signal as 255
+    /// with nothing on stderr (SQ-011, SQ-089). The stamp, the mark and the relay are
+    /// removed just before it, since a `SIGKILL` runs no `EXIT` trap. The agent reads
+    /// nothing into the status (docs/design/change-detection.md).
     private func wrapper(_ settings: HeartbeatSettings) -> [String] {
         let ticks = max(1, settings.timeoutSeconds / max(1, settings.intervalSeconds))
         // Deliberately unquoted: `${TMPDIR:-/tmp}` and `$$` are meant to expand, and the
@@ -222,11 +230,10 @@ public struct RemoteScript: Sendable, Equatable {
             "trap '' TERM",
             stdinRelay == nil ? "" : "exec 8>&- 2>/dev/null",
             "kill -TERM \"$__sd_child\" 2>/dev/null",
-            // The child's own children, for the server that did not give this session a
-            // process group of its own and where the group kill below is therefore an
-            // `ESRCH`. Best effort by design: `pkill` is absent on some servers, and the
-            // one child that must never be left behind - the helper - is `exec`ed, so it
-            // *is* `$__sd_child`.
+            // The child's own children, for a wrapper that leads no process group, where
+            // the group kill below is an `ESRCH` (SQ-010, SQ-089). Best effort by design:
+            // `pkill` is absent on some servers, and the one child that must never be
+            // left behind - the helper - is `exec`ed, so it *is* `$__sd_child`.
             "pkill -TERM -P \"$__sd_child\" 2>/dev/null || true",
             // The watchdog's heartbeat reader, by pid for the same reason. It holds the
             // channel's stdout, and while it lives the channel does not close.

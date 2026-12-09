@@ -47,7 +47,7 @@ extension FakeRemoteHost {
             let stalls = host.takeScriptStall(.sweep)
             return OneShotProcess(
                 host: host, channel: channel, exited: exited, stalls: stalls,
-                stalledOutput: Self.record("\(Int64(host.serverNow))")
+                stalledOutput: Self.record("\(Int64(host.serverNow))"), wrapped: true
             ) { [weak host] in
                 guard let host else { return (Data(), 1, "") }
                 host.noteSweep()
@@ -278,19 +278,23 @@ extension FakeRemoteHost {
 /// A script that prints its answer and exits: the probe, the interrogation, `date +%s`
 /// and a sweep. A stalled one opens and says nothing until the agent gives up on it, or
 /// until `FakeRemoteHost.resumeStalledScripts()` lets it finish.
+///
+/// A sweep runs under the heartbeat wrapper, so its channel ends with the wrapper's
+/// status rather than the script's (`SQ-089`).
 final class OneShotProcess: HostProcess, @unchecked Sendable {
     private weak var host: FakeRemoteHost?
     private let channel: HostExecChannel
     private let exited: @Sendable () -> Void
     private let stalls: Bool
     private let stalledOutput: Data
+    private let wrapped: Bool
     private let output: @Sendable () -> (Data, Int32, String)
     private let lock = NSLock()
     private var done = false
 
     init(
         host: FakeRemoteHost, channel: HostExecChannel, exited: @escaping @Sendable () -> Void,
-        stalls: Bool, stalledOutput: Data = Data(),
+        stalls: Bool, stalledOutput: Data = Data(), wrapped: Bool = false,
         output: @escaping @Sendable () -> (Data, Int32, String)
     ) {
         self.host = host
@@ -298,7 +302,15 @@ final class OneShotProcess: HostProcess, @unchecked Sendable {
         self.exited = exited
         self.stalls = stalls
         self.stalledOutput = stalledOutput
+        self.wrapped = wrapped
         self.output = output
+    }
+
+    /// The status the channel ends with once the script has: the script's own, or the
+    /// wrapper's.
+    private func endStatus(_ status: Int32) -> Int32 {
+        guard wrapped else { return status }
+        return host?.profile.wrapperEndStatus ?? status
     }
 
     func start() {
@@ -310,7 +322,7 @@ final class OneShotProcess: HostProcess, @unchecked Sendable {
         let (stdout, status, stderr) = output()
         if !stderr.isEmpty { channel.appendStderr(stderr) }
         channel.stream.emit(stdout)
-        finish(status: status)
+        finish(status: endStatus(status))
     }
 
     /// The stall ends: the rest of the answer, after the part already printed. A stalled
@@ -323,13 +335,13 @@ final class OneShotProcess: HostProcess, @unchecked Sendable {
         }
         if !stderr.isEmpty { channel.appendStderr(stderr) }
         channel.stream.emit(stdout)
-        finish(status: status)
+        finish(status: endStatus(status))
     }
 
     func input(_ data: Data) {}
 
-    /// The heartbeat wrapper reads EOF, kills what it started and exits.
-    func inputEOF() { finish(status: 0) }
+    /// The heartbeat wrapper reads EOF, kills what it started and ends.
+    func inputEOF() { finish(status: endStatus(0)) }
 
     func clientClosed() { finish(status: 0, quietly: true) }
 
@@ -432,7 +444,8 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         guard let line = host.helperVersionLine(at: helperPath) else {
             let why = host.sftp.node(helperPath) == nil ? "not found" : "Permission denied"
             channel.appendStderr("sh: 1: exec: \(helperPath): \(why)\n")
-            finish(status: 126)
+            // The `exec` fails in the wrapper's child, and the wrapper ends the channel.
+            finish(status: host.profile.wrapperEndStatus)
             return
         }
         let fields = line.split(separator: " ").map(String.init)
@@ -459,7 +472,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
                 let due = self.lock.withLock { self.lastInput } + Self.silenceSeconds
                 let now = self.host.serverNow
                 if now >= due {
-                    self.finish(status: 0)
+                    self.finish(status: self.host.profile.wrapperEndStatus)
                     return
                 }
                 await clock.sleep(seconds: due - now)
@@ -561,7 +574,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         lock.withLock { tasks.append(end) }
     }
 
-    func inputEOF() { finish(status: 0) }
+    func inputEOF() { finish(status: host.profile.wrapperEndStatus) }
     func clientClosed() { finish(status: 0, quietly: true) }
     func masterDied() { finish(status: 255, quietly: true) }
 
@@ -569,16 +582,14 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     /// is untouched.
     func freeze() { lock.withLock { frozen = true } }
 
-    /// `kill -9` of the helper: the wrapper sees its child gone and exits.
-    func kill() {
-        channel.appendStderr("Killed\n")
-        finish(status: 137)
-    }
+    /// `kill -9` of the helper: the wrapper sees its child gone and ends the channel, with
+    /// nothing on stderr (`SQ-089`).
+    func kill() { finish(status: host.profile.wrapperEndStatus) }
 
     /// The wrapper gives up, as `start`'s watchdog does once the server's clock passes its
     /// limit. For a Mac that slept: the server's clock ran on, while the watchdog's own
     /// sleep, on the same driven clock as the agent's timers, waits for the wake.
-    func wrapperGaveUp() { finish(status: 0) }
+    func wrapperGaveUp() { finish(status: host.profile.wrapperEndStatus) }
 
     private func finish(status: Int32, quietly: Bool = false) {
         let pending = lock.withLock { () -> [Task<Void, Never>]? in
