@@ -464,6 +464,18 @@ public actor LocationRuntime {
         if let ssh = transport as? any LiveConnection { await ssh.shutdown() }
     }
 
+    /// Closes the index writer and the status reader, for a runtime `DomainManager` has
+    /// dropped or is shutting down. A call in flight can still hold this runtime after the
+    /// location's next runtime has opened the index, and the connections one process holds
+    /// on a file share one record of its locks and one mapping of its `-shm`: a recovery in
+    /// the next runtime that empties the file would wait out its busy timeout on this one's
+    /// lock, or fault on the truncated mapping. A call that reaches this runtime afterwards
+    /// fails as on a closed connection, never with an answer read off the file.
+    public func closeIndex() async {
+        index.close()
+        await statusIndex.close()
+    }
+
     // MARK: Reading
 
     /// The path an identifier maps to, or nil when there is no row.

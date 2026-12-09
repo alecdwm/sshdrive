@@ -209,7 +209,7 @@ public final class ResilienceHarness: @unchecked Sendable {
     /// and `capabilities.json`. Nothing in memory survives: the gate, the breaker and the
     /// ladder start again. The index does, and the `viewed` roots in it.
     ///
-    /// `whileStopped` runs between the two, once the old agent has stopped:
+    /// `whileStopped` runs between the two, once the old agent has closed the index:
     /// where a scenario changes what the next agent finds on disk.
     public func restartAgent(whileStopped: (() throws -> Void)? = nil) async throws {
         let old = manager

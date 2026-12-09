@@ -428,7 +428,8 @@ it**.
     2. Close the agent's own connection. The connections one process holds on a file share one
        record of its locks and one mapping of its `-shm`, so the connection opened after the
        truncate would wait out its busy timeout on the open one's lock, or read the truncated
-       mapping and fault (`R40`).
+       mapping and fault (`R40`). The location's previous runtime closed its own when the agent
+       dropped it or shut down, though a call in flight may still hold that runtime.
     3. Truncate the database and its `-wal` and `-shm` sidecars to zero length, under their own
        inodes. The sidecars go because a zero-length database with a surviving WAL would have
        that WAL replayed into it. A file that is there and cannot be written fails the
