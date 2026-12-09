@@ -2040,9 +2040,9 @@ public actor LocationRuntime {
     /// `getUserVisibleURL` and `getIdentifierForUserVisibleFile(at:)` can answer. It
     /// clears `meta.reconciling`, which is what lifts the extension's stall.
     ///
-    /// Nil when no walk is owed, and while one is running: two walks at once would each
-    /// clear the flag at their own end, and the first to finish would let requests and
-    /// change detection back in beside the other. A walk asked for meanwhile stays owed.
+    /// Nil when no walk is owed, and while one is running, when `markReconciling` owes
+    /// none either: two walks at once would each clear the flag at their own end, and the
+    /// first to finish would let requests and change detection back in beside the other.
     @discardableResult
     public func finishReconcileIfOwed() async -> [String: Any]? {
         guard reconcileOwed, !walking else { return nil }
@@ -2064,11 +2064,19 @@ public actor LocationRuntime {
     /// it is set (`ChangeDetector.holdForReconcile`).
     public var isReconciling: Bool { index.isReconciling }
 
+    /// Whether a reconcile walk is running now (`finishReconcileIfOwed`).
+    public var isWalking: Bool { walking }
+
     /// `sshdrive debug reconcile --force`: sets the flag so the whole recovery path can
-    /// be exercised on a healthy index.
-    public func markReconciling() throws {
+    /// be exercised on a healthy index. False, with nothing set, while a walk is running:
+    /// that walk clears the flag at its end, and a walk owed beside it would be left with
+    /// the flag down and nothing to run it.
+    @discardableResult
+    public func markReconciling() throws -> Bool {
+        guard !walking else { return false }
         try index.setReconciling(true)
         reconcileOwed = true
+        return true
     }
 
     /// While a reconcile runs, every enumeration and fetch for that domain is answered
