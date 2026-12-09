@@ -366,17 +366,21 @@ absolutely because zsh has a `log` builtin. Ctrl-C ends a `--follow`.
   line naming us. Everything the system decides about a domain is logged by fileproviderd under
   Apple's subsystem and never reaches ours.
 - **A `<name>` narrows our half and leaves fileproviderd's whole.** Every line of ours about a
-  location carries its identifier, the agent's and the extension's alike, and the ones written
-  for a person carry its display name too; a named query matches either. fileproviderd prints
-  domain identifiers obfuscated (`uuid:63...0B`), so a predicate naming one matches none of its
-  lines. Lines about the agent as a whole - its start and exit, the login item, sleep and wake,
-  the network path, `doctor` - name no location and appear only without a `<name>`.
+  location carries its identifier, the agent's and the extension's alike, and a named query
+  matches the identifier. The display name is not matched on its own, since `CONTAINS[c]` finds
+  it inside other words and a one-letter nickname is in nearly every line. It is matched only in
+  `extension instance for <name> started`, which before 0.1.19 was the one line that named a
+  location by its display name alone. fileproviderd prints domain identifiers obfuscated
+  (`uuid:63...0B`), so a predicate naming one matches none of its lines. Lines about the agent as
+  a whole - its start and exit, the login item, sleep and wake, the network path, `doctor` - name
+  no location and appear only without a `<name>`.
 - **`--info` is always passed**, because `log show` hides the info level and most of the
   transport's detail is there. `--debug` adds the debug level. `--last` takes `log show`
   syntax (`1h`, `30m`, `2d`).
 - `--print-command` prints the `log` command and its predicate instead of running it.
 - `logs` asks the agent only which location a `<name>` means, and falls back to matching the
-  text when the agent is not running - which is exactly when someone wants the log.
+  text when the agent is not running - which is exactly when someone wants the log. The text is
+  then matched anywhere in a line, as the CLI says, so a short one matches most lines.
 
 ### `doctor`
 
