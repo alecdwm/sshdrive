@@ -61,9 +61,10 @@ Mandatory, sandboxed, ephemeral.
 - Its only other file I/O: the temp file the system gives it for fetched content, whose handle it
   passes to the agent to fill, and `domains/<id>/reader-state.json`, where it records the state of
   its index reader for `sshdrive doctor` ([the index](item-index.md)).
-- Calls `disconnect(reason:)` and `reconnect()` on its own domain when the agent cannot be reached
-  ([the extension](extension.md)). This is the one case where a process other than the agent
-  changes domain state, because the agent is not there to do it. Its other uses of
+- Calls `disconnect(reason:options:)` on its own domain when the agent cannot be reached, and
+  `reconnect()` when the same instance reaches it again ([the extension](extension.md)). This is
+  the one case where a process other than the agent changes domain state, because the agent is
+  not there to do it. Its other uses of
   `NSFileProviderManager` (the temp directory, `signalEnumerator`) change nothing.
 
 ### Agent

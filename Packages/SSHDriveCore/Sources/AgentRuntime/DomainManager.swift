@@ -896,9 +896,8 @@ public actor DomainManager {
     private func fileProviderRequestArrived(_ domainIdentifier: String) async {
         guard let gate = gates[domainIdentifier] else { return }
         // A disconnected domain's requests are answered by the system and never reach us
-        // (`MQ-091`), so one that does says the domain is connected after all - an
-        // extension instance that reached the agent reconnects its domain
-        // (`ProviderService.noteAgentReachable`) - and the system is asked again.
+        // (`MQ-091`), so one that does says the domain is connected after all, and the
+        // system is asked again.
         if disconnectReasons[domainIdentifier] != nil {
             await settleDomainConnection(locationID: domainIdentifier, askingTheSystem: true)
         }
