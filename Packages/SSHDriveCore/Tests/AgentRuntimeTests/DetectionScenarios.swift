@@ -45,13 +45,13 @@ extension AgentScenarios {
             // The location root, enumerated once by the extension, plus five thousand
             // directories that hold one cached file each and nothing else.
             var entries: [RootSet.Entry] = [
-                RootSet.Entry(path: Data(), reasons: [.viewed], lastSeen: 1, lastListed: 0)
+                RootSet.Entry(path: Data(), reasons: [.viewed], seenOrder: 1, listedOrder: 0)
             ]
             for index in 0 ..< 5000 {
                 entries.append(
                     RootSet.Entry(
                         path: Self.cacheRoot(index), reasons: [.materialized],
-                        lastSeen: 0, lastListed: 0))
+                        seenOrder: 0, listedOrder: 0))
             }
             var set = RootSet(entries: entries)
 
@@ -76,7 +76,7 @@ extension AgentScenarios {
             for round in 1 ... set.rotationPeriod() {
                 for path in set.tier0Cycle() {
                     covered.insert(path)
-                    if let offset = slot[path] { set.entries[offset].lastListed = Double(round) }
+                    if let offset = slot[path] { set.entries[offset].listedOrder = Int64(round) }
                 }
             }
             #expect(covered.count == 5001, "H8: every root, inside one rotation period")
@@ -86,7 +86,7 @@ extension AgentScenarios {
             let viewed = RootSet(
                 entries: (0 ..< 300).map {
                     RootSet.Entry(
-                        path: Data("browsed/\($0)".utf8), reasons: [.viewed], lastSeen: Double($0))
+                        path: Data("browsed/\($0)".utf8), reasons: [.viewed], seenOrder: Int64($0))
                 })
             let evicted = viewed.viewedEvictions()
             #expect(evicted.count == 44, "H8: 300 - 256")
@@ -101,12 +101,12 @@ extension AgentScenarios {
             // else it is, takes no rotation slot, and the cap - which only ever removes a
             // `viewed` reason - never touches it.
             var pinnedEntries: [RootSet.Entry] = [
-                RootSet.Entry(path: Data("Pinned".utf8), reasons: [.pinned], lastSeen: 0),
-                RootSet.Entry(path: Data("Pinned/deep".utf8), reasons: [.materialized], lastSeen: 0),
+                RootSet.Entry(path: Data("Pinned".utf8), reasons: [.pinned], seenOrder: 0),
+                RootSet.Entry(path: Data("Pinned/deep".utf8), reasons: [.materialized], seenOrder: 0),
             ]
             pinnedEntries += (0 ..< 300).map {
                 RootSet.Entry(
-                    path: Data("browsed/\($0)".utf8), reasons: [.viewed], lastSeen: Double($0))
+                    path: Data("browsed/\($0)".utf8), reasons: [.viewed], seenOrder: Int64($0))
             }
             let pinned = RootSet(entries: pinnedEntries)
             #expect(pinned.isUnderPinRoot(Data("Pinned/deep".utf8)),
@@ -138,7 +138,7 @@ extension AgentScenarios {
 
         /// **H8**, bite-proof - a rotation that re-picks the same 64 roots.
         ///
-        /// The rotation's whole content is the `lastListed` key: without it "at most 64
+        /// The rotation's whole content is the `listedOrder` key: without it "at most 64
         /// materialized-only roots" is still true and the cost per cycle is still bounded,
         /// so nothing looks wrong, and 4,936 of the five thousand directories are never
         /// listed again. The old shape is run here for real against the same set.
@@ -167,7 +167,7 @@ extension AgentScenarios {
                 naiveCovered.formUnion(naiveCycle(set))
                 for path in set.tier0Cycle() {
                     realCovered.insert(path)
-                    if let offset = slot[path] { set.entries[offset].lastListed = Double(round) }
+                    if let offset = slot[path] { set.entries[offset].listedOrder = Int64(round) }
                 }
             }
             #expect(naiveCovered.count == 64, "the bitten rotation lists 64 directories, for ever")

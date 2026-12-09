@@ -73,6 +73,8 @@ final class IndexTests: XCTestCase {
         let writer = try IndexWriter(path: indexPath)
         try writer.addRoot(path: Data("Photos".utf8), reason: "materialized")
         XCTAssertEqual(try writer.rootRows().first?.lastListed, 0)
+        XCTAssertEqual(try writer.rootRows().first?.seenOrder, 1)
+        XCTAssertEqual(try writer.rootRows().first?.listedOrder, 0)
 
         let first = StoredTime(wall: 1, continuous: 2, boot: "a")
         try writer.hold(

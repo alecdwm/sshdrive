@@ -319,17 +319,10 @@ public final class IndexReader {
     public func rootRows() throws -> [IndexWriter.RootRow] {
         try checkMeta()
         let statement = try database().prepare(
-            "SELECT path, reason, last_seen, last_listed FROM roots ORDER BY last_listed, path")
+            "SELECT \(IndexWriter.RootRow.columns) FROM roots ORDER BY listed_order, path")
         defer { statement.reset() }
         var out: [IndexWriter.RootRow] = []
-        while try statement.step() {
-            out.append(
-                IndexWriter.RootRow(
-                    path: statement.data(0) ?? Data(),
-                    reason: statement.string(1) ?? "",
-                    lastSeen: statement.double(2),
-                    lastListed: statement.double(3)))
-        }
+        while try statement.step() { out.append(IndexWriter.RootRow(statement)) }
         return out
     }
 

@@ -39,8 +39,12 @@ anchors(seq INTEGER PK AUTOINCREMENT, changed_identifier TEXT,
                                      -- meta.anchors_boot
 roots(path BLOB, reason TEXT,        -- materialized | viewed; the pin reasons are
                                      -- read from items.pin_state
-      last_seen REAL,                -- when the reason was last refreshed; the viewed LRU key
-      last_listed REAL DEFAULT 0,    -- when tier 0 last listed it; the rotation key
+      seen_order INTEGER,            -- when the reason was last refreshed, in a count the
+                                     -- writer keeps; the viewed LRU key
+      listed_order INTEGER,          -- when tier 0 last listed it, in the same count; the
+                                     -- rotation key
+      last_seen REAL,                -- the wall clock at those two moments, for
+      last_listed REAL DEFAULT 0,    -- debug roots; nothing sorts by them
       PRIMARY KEY (path, reason))    -- the change-detection root set; one directory may
                                      -- carry several reasons, and leaves the set only
                                      -- when the last one goes

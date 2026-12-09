@@ -2259,7 +2259,7 @@ public actor LocationRuntime {
 
     public func dumpIndex() throws -> [IndexItem] { try index.allItems() }
     public func dumpAnchors(limit: Int) throws -> [IndexAnchorEntry] { try index.anchors(limit: limit) }
-    public func dumpRoots() throws -> [(path: Data, reason: String, lastSeen: Double)] { try index.roots() }
+    public func dumpRoots() throws -> [IndexWriter.RootRow] { try index.roots() }
 
     /// Applies a change to the fake tree as if it had happened on the server, then runs
     /// the sweep so the change reaches the system through the working set, exactly as a

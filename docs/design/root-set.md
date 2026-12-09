@@ -31,7 +31,9 @@ A directory a recursive pin watch covers is never added as `viewed`, `materializ
 covered, since the watch prunes the excluded subtree, and keeps its own reasons.
 
 `sshdrive debug roots <name>` lists every root with its reasons and with how the sweep and the
-helper take it: `shallow`, `recursive`, or `covered` by a recursive root above it.
+helper take it: `shallow`, `recursive`, or `covered` by a recursive root above it. Each root also
+carries its place in the two orders below (`seenOrder`, `listedOrder`) and the wall-clock time of
+the same two moments (`lastSeen`, `lastListed`), which nothing sorts by.
 
 ## No per-folder refresh
 
@@ -51,8 +53,12 @@ the eager download of a freshly pinned subtree enumerates every directory it tou
 each would stay a polled root for good: one `readdir` per minute per directory at tier 0.
 
 The viewed set holds at most **256** directories per location and evicts the least recently
-enumerated. The time of each enumeration is stored in its row (`roots.last_seen`), so the order
-holds across an agent restart.
+enumerated. The order is a count the index keeps, not a clock: each enumeration takes the next
+number and stores it in the row (`roots.seen_order`), and the count is read back from the table
+when the index opens. So the order holds across an agent restart, a reboot and a
+[restore](item-index.md#restore), and no step of the wall clock reorders it, where one an hour
+back would make every directory enumerated in that hour the first to go (`R38`). The wall-clock
+time of the enumeration is stored beside it (`roots.last_seen`) for `debug roots` to show.
 
 ## Rotating `materialized` at tier 0
 
@@ -65,6 +71,10 @@ So each tier 0 cycle lists:
 
 - every `viewed`, `pinned` and `holdsPin` root, and every directory under a `pinned` one;
 - at most **64** `materialized`-only roots, round-robin in order of least recent listing.
+
+The listing order is the same count (`roots.listed_order`): a cycle takes one number and stores it
+on every root it lists, so they go behind every root it did not list, all together. A step of the
+wall clock cannot put the roots it just listed at the front again (`R38`).
 
 A directory holding only cached files is refreshed every `ceil(M / 64)` cycles, and the cost per
 cycle is bounded whatever `M` is. `status` shows the rotation period when it exceeds one cycle.

@@ -732,6 +732,156 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: R38 - a step of the wall clock reorders no root
+
+        /// The paths the index holds a `viewed` reason for.
+        private static func viewedPaths(_ harness: ResilienceHarness) async throws -> Set<String> {
+            var out: Set<String> = []
+            for row in try await harness.currentRuntime().dumpRoots()
+            where row.reason == RootReason.viewed.rawValue {
+                out.insert(String(decoding: row.path, as: UTF8.self))
+            }
+            return out
+        }
+
+        /// Opens each folder as Finder does the first time, which makes it a `viewed` root,
+        /// and then refreshes the root set as a cycle does, which applies the cap.
+        private static func open(_ paths: [String], _ harness: ResilienceHarness) async throws {
+            let runtime = try await harness.currentRuntime()
+            try await harness.perform("opening \(paths.count) folder(s)") {
+                for path in paths {
+                    let identifier = try await runtime.identifier(forPath: path).identifier
+                    _ = try await runtime.enumerateItems(container: identifier, pageToken: nil)
+                }
+                _ = try await runtime.refreshRootSet(materializedIdentifiers: nil)
+            }
+        }
+
+        /// **R38** - the viewed cap. 256 folders are open, the location root the first of them,
+        /// and the Mac's wall clock steps a day back: the folder opened next is the newest of
+        /// 257, so the cap takes the location root's `viewed` reason and keeps the new folder.
+        /// After an agent restart the next folder opened takes `v`, the next oldest, and after
+        /// a reboot and two more days back on the wall clock the next takes `v/d000`. An order
+        /// read off the wall clock would evict each new folder as it was opened.
+        @Test func r38AStepOfTheWallClockEvictsNoNewerViewedFolder() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let folders = (0 ..< 256).map { String(format: "v/d%03d", $0) }
+                harness.host.makeDirectory("v")
+                for folder in folders + ["v/later"] { harness.host.makeDirectory(folder) }
+                try await harness.start()
+                // The location root is open already; `v` and 254 of its folders make 256.
+                try await Self.open(["v"] + folders.prefix(254), harness)
+                let full = try await Self.viewedPaths(harness)
+                #expect(full.count == RootSet.viewedCap, "R38: \(full.count) folders open")
+
+                harness.jumpMacWallClock(by: -86400)
+                try await Self.open([folders[254]], harness)
+                var viewed = try await Self.viewedPaths(harness)
+                #expect(viewed.contains(folders[254]), "R38: a day back evicted the newest folder")
+                #expect(!viewed.contains(""), "R38: the cap takes the least recently opened")
+                #expect(viewed.count == RootSet.viewedCap)
+
+                try await harness.restartAgent()
+                try await Self.open([folders[255]], harness)
+                viewed = try await Self.viewedPaths(harness)
+                #expect(
+                    viewed.isSuperset(of: [folders[254], folders[255]]),
+                    "R38: after a restart the order runs on")
+                #expect(!viewed.contains("v"), "R38: and the next oldest goes")
+
+                try await harness.rebootMac(downFor: 600)
+                harness.jumpMacWallClock(by: -2 * 86400)
+                try await Self.open(["v/later"], harness)
+                viewed = try await Self.viewedPaths(harness)
+                #expect(
+                    viewed.isSuperset(of: [folders[254], folders[255], "v/later"]),
+                    "R38: after a reboot the order runs on")
+                #expect(!viewed.contains(folders[0]), "R38: and the next oldest goes")
+                #expect(viewed.count == RootSet.viewedCap)
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// **R38** - the tier 0 rotation. Seventy folders hold cached files and nothing else,
+        /// so a cycle lists 64 of them and any two cycles in a row list all seventy. The
+        /// Mac's wall clock steps a day back after the first cycle; the agent restarts; the
+        /// Mac reboots and the wall clock steps two more days back. After each, the next
+        /// two cycles still list every one of the seventy. An order read off the wall
+        /// clock puts the folders listed after the step at the front, lists them again
+        /// cycle after cycle, and leaves six folders unlisted for a day.
+        @Test func r38AStepOfTheWallClockStarvesNoRotatingFolder() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let folders = (0 ..< 70).map { String(format: "m/d%02d", $0) }
+                harness.host.makeDirectory("m")
+                for folder in folders { harness.host.makeDirectory(folder) }
+                try await harness.start()
+                try await Self.open(["m"], harness)
+                let all = Set(folders)
+
+                // Only the cycles run here list anything, and the system reports the seventy
+                // folders materialized, which makes them `materialized` roots and nothing else.
+                func prepare() async throws -> LocationRuntime {
+                    let runtime = try await harness.currentRuntime()
+                    let detector = try #require(
+                        await harness.manager.detector(locationID: harness.location.id))
+                    await detector.setPaused(true)
+                    var cached = [try await runtime.identifier(forPath: "README.txt").identifier]
+                    for folder in folders {
+                        cached.append(try await runtime.identifier(forPath: folder).identifier)
+                    }
+                    harness.replica.setMaterialized(cached, locationID: harness.location.id)
+                    _ = try await runtime.refreshRootSet(materializedIdentifiers: cached)
+                    return runtime
+                }
+                // One tier 0 cycle, answering which of the seventy it listed.
+                func cycle(_ runtime: LocationRuntime) async throws -> Set<String> {
+                    let listed = try await runtime.currentRootSet().tier0Cycle()
+                        .map { String(decoding: $0, as: UTF8.self) }
+                    _ = try await harness.perform("a tier 0 cycle") {
+                        _ = await runtime.runPollCycle(fullSweep: false)
+                        return true
+                    }
+                    return Set(listed).intersection(all)
+                }
+                func twoCycles(_ runtime: LocationRuntime) async throws -> Set<String> {
+                    try await cycle(runtime).union(try await cycle(runtime))
+                }
+
+                var runtime = try await prepare()
+                #expect(try await runtime.currentRootSet().rotationPeriod() == 2)
+                let first = try await cycle(runtime)
+                #expect(first.count == RootSet.materializedPerCycle, "R38: \(first.count) listed")
+
+                harness.jumpMacWallClock(by: -86400)
+                var listed = try await twoCycles(runtime)
+                #expect(
+                    listed == all,
+                    "R38: a day back on the wall clock left \(all.subtracting(listed).sorted()) unlisted")
+
+                try await harness.restartAgent()
+                runtime = try await prepare()
+                listed = try await twoCycles(runtime)
+                #expect(
+                    listed == all,
+                    "R38: after a restart \(all.subtracting(listed).sorted()) went unlisted")
+
+                try await harness.rebootMac(downFor: 600)
+                harness.jumpMacWallClock(by: -2 * 86400)
+                runtime = try await prepare()
+                listed = try await twoCycles(runtime)
+                #expect(
+                    listed == all,
+                    "R38: after a reboot \(all.subtracting(listed).sorted()) went unlisted")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: R4 - one stream per connection
 
         /// **R4**, twenty times - the master killed abruptly. The reconnect and the cycle

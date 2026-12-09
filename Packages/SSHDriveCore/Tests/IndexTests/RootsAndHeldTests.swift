@@ -75,8 +75,11 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertEqual(roots.first?.path, bytes("Documents"))
         XCTAssertEqual(roots.first?.reason, "viewed")
         XCTAssertEqual(roots.first?.lastSeen, 100.0)
-        // The new column arrives with its default: nothing has been listed yet.
+        // The new columns arrive with their defaults, nothing listed yet, and the row is
+        // ranked in the order the root set sorts by.
         XCTAssertEqual(roots.first?.lastListed, 0)
+        XCTAssertEqual(roots.first?.seenOrder, 1)
+        XCTAssertEqual(roots.first?.listedOrder, 0)
 
         let held = try writer.heldRow(path: bytes("Documents/a.txt"))
         XCTAssertEqual(held?.dir, bytes("Documents"))
@@ -194,16 +197,20 @@ final class RootsAndHeldTests: XCTestCase {
     /// The listing is of the directory, not of one reason for watching it, so the rotation
     /// key moves on every row - and the LRU key does not move at all, or a rotated
     /// `materialized` root would keep itself in the capped `viewed` set for ever.
-    func testMarkRootListedMovesEveryReasonAndLeavesLastSeenAlone() throws {
+    func testMarkRootListedMovesEveryReasonAndLeavesTheSeenOrderAlone() throws {
         let writer = try IndexWriter(path: indexPath)
         try writer.addRoot(path: bytes("Photos"), reason: "viewed")
         try writer.addRoot(path: bytes("Photos"), reason: "materialized")
+        let seen = try writer.rootRows().map(\.seenOrder)
         let lastSeen = try writer.rootRows().map(\.lastSeen)
 
-        try writer.markRootListed(path: bytes("Photos"), at: 1_700_000_500)
+        let order = writer.nextRootOrder()
+        try writer.markRootListed(path: bytes("Photos"), order: order, at: 1_700_000_500)
 
         let rows = try writer.rootRows()
+        XCTAssertEqual(rows.map(\.listedOrder), [order, order])
         XCTAssertEqual(rows.map(\.lastListed), [1_700_000_500, 1_700_000_500])
+        XCTAssertEqual(rows.map(\.seenOrder), seen)
         XCTAssertEqual(rows.map(\.lastSeen), lastSeen)
     }
 
@@ -224,9 +231,92 @@ final class RootsAndHeldTests: XCTestCase {
         let writer = try IndexWriter(path: indexPath)
         try writer.addRoot(path: bytes("old"), reason: "materialized")
         try writer.addRoot(path: bytes("new"), reason: "materialized")
-        try writer.markRootListed(path: bytes("old"), at: 10)
-        try writer.markRootListed(path: bytes("new"), at: 20)
+        try writer.markRootListed(path: bytes("old"), order: writer.nextRootOrder(), at: 10)
+        try writer.markRootListed(path: bytes("new"), order: writer.nextRootOrder(), at: 20)
         XCTAssertEqual(try writer.rootRows().map(\.path), [bytes("old"), bytes("new")])
+    }
+
+    /// The root set's two orders are a count the writer keeps, so a step of the wall clock
+    /// reorders nothing: a directory opened after the wall clock stepped back an hour is
+    /// still the most recently seen, and one listed after it is still the most recently
+    /// listed. The wall-clock readings are kept beside the orders, as they were taken.
+    func testAStepOfTheWallClockReordersNoRoot() throws {
+        let clock = WallClockBox(wall: 1_700_000_000)
+        let writer = try IndexWriter(path: indexPath, clock: { StoredTime(wall: clock.wall) })
+        try writer.addRoot(path: bytes("before"), reason: "viewed")
+        clock.wall -= 3600
+        try writer.addRoot(path: bytes("after"), reason: "viewed")
+        XCTAssertEqual(try writer.roots().map(\.path), [bytes("before"), bytes("after")])
+        XCTAssertEqual(try writer.roots().map(\.lastSeen), [1_700_000_000, 1_699_996_400])
+
+        // Seeing the first again makes it the newest, wherever the wall clock is.
+        clock.wall -= 3600
+        try writer.addRoot(path: bytes("before"), reason: "viewed")
+        XCTAssertEqual(try writer.roots().map(\.path), [bytes("after"), bytes("before")])
+
+        try writer.markRootListed(path: bytes("before"), order: writer.nextRootOrder(), at: 2_000)
+        try writer.markRootListed(path: bytes("after"), order: writer.nextRootOrder(), at: 1_000)
+        XCTAssertEqual(try writer.rootRows().map(\.path), [bytes("before"), bytes("after")])
+    }
+
+    /// The count is read back from the table, so it runs on across a reopen - an agent
+    /// restart, a reboot - and across a restore, whose rows bring their own orders back.
+    func testTheCountRunsOnAcrossAReopenAndARestore() throws {
+        let backupURL = directory.appendingPathComponent("index.sqlite.bak")
+        do {
+            let writer = try IndexWriter(path: indexPath)
+            try writer.addRoot(path: bytes("a"), reason: "viewed")
+            try writer.addRoot(path: bytes("b"), reason: "viewed")
+        }
+        let writer = try IndexWriter(path: indexPath)
+        try writer.addRoot(path: bytes("c"), reason: "viewed")
+        XCTAssertEqual(try writer.roots().map(\.path), [bytes("a"), bytes("b"), bytes("c")])
+        XCTAssertEqual(try writer.roots().map(\.seenOrder), [1, 2, 3])
+
+        try writer.backup(to: backupURL)
+        for _ in 0 ..< 10 { try writer.addRoot(path: bytes("d"), reason: "viewed") }
+        try writer.restore(fromBackupAt: backupURL)
+        try writer.addRoot(path: bytes("e"), reason: "viewed")
+        XCTAssertEqual(
+            try writer.roots().map(\.path), [bytes("a"), bytes("b"), bytes("c"), bytes("e")])
+        XCTAssertEqual(try writer.roots().last?.seenOrder, 4)
+    }
+
+    /// Version 4 adds the two orders to a `roots` table that sorted by the wall clock, and
+    /// ranks the rows already there on it, so the order they had carries over: equal
+    /// readings share a rank, a row never listed stays first in the rotation, and the
+    /// count runs on past the highest rank.
+    func testAVersion3RootsTableIsRankedOnItsWallClockColumns() throws {
+        do {
+            let connection = try SQLiteConnection(path: indexPath, mode: .readWrite)
+            try connection.execute("""
+                CREATE TABLE roots (
+                    path BLOB NOT NULL,
+                    reason TEXT NOT NULL,
+                    last_seen REAL NOT NULL,
+                    last_listed REAL NOT NULL DEFAULT 0,
+                    PRIMARY KEY (path, reason)
+                );
+                CREATE TABLE meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
+                INSERT INTO meta (key, value) VALUES ('schema_version', '3');
+                INSERT INTO roots VALUES (X'61', 'viewed', 300, 0);
+                INSERT INTO roots VALUES (X'62', 'viewed', 100, 50);
+                INSERT INTO roots VALUES (X'63', 'materialized', 200, 50);
+                INSERT INTO roots VALUES (X'63', 'viewed', 400, 50);
+                INSERT INTO roots VALUES (X'64', 'materialized', 100, 20);
+                """)
+        }
+        let writer = try IndexWriter(path: indexPath)
+        let seen = try writer.roots()
+        XCTAssertEqual(seen.map { String(decoding: $0.path, as: UTF8.self) }, ["b", "d", "c", "a", "c"])
+        XCTAssertEqual(seen.map(\.seenOrder), [1, 1, 2, 3, 4])
+        let listed = try writer.rootRows()
+        XCTAssertEqual(listed.map { String(decoding: $0.path, as: UTF8.self) }, ["a", "d", "b", "c", "c"])
+        XCTAssertEqual(listed.map(\.listedOrder), [0, 1, 2, 2, 2])
+
+        try writer.addRoot(path: bytes("e"), reason: "viewed")
+        XCTAssertEqual(try writer.roots().last?.path, bytes("e"))
+        XCTAssertEqual(try writer.roots().last?.seenOrder, 5)
     }
 
     /// A directory move rewrites `path` on the matching rows of `roots` and `held` in one
@@ -240,7 +330,8 @@ final class RootsAndHeldTests: XCTestCase {
                 identifier: "dir", path: bytes("Documents"),
                 parent: IndexWriter.rootIdentifier, type: "directory"))
         try writer.addRoot(path: bytes("Documents"), reason: "materialized")
-        try writer.markRootListed(path: bytes("Documents"), at: 111)
+        let order = writer.nextRootOrder()
+        try writer.markRootListed(path: bytes("Documents"), order: order, at: 111)
         try writer.hold(
             path: bytes("Documents/a.txt"), dir: bytes("Documents"),
             firstMissing: StoredTime(wall: 50), recheckDelay: 300, reason: "half of Documents went missing")
@@ -250,6 +341,7 @@ final class RootsAndHeldTests: XCTestCase {
 
         let root = try writer.rootRows().first
         XCTAssertEqual(root?.path, bytes("Papers"))
+        XCTAssertEqual(root?.listedOrder, order)
         XCTAssertEqual(root?.lastListed, 111)
 
         let held = try writer.heldRow(path: bytes("Papers/a.txt"))
@@ -737,4 +829,10 @@ final class PinQueryTests: XCTestCase {
         assertReadsOnlyTheMarkerIndex(try markerQueryPlan(.readOnly), "after the restore")
         XCTAssertEqual(try writer.pinMarkerRows().map(\.marker), [1])
     }
+}
+
+/// A wall clock a test steps by hand, for an `IndexWriter`'s clock.
+private final class WallClockBox: @unchecked Sendable {
+    var wall: Double
+    init(wall: Double) { self.wall = wall }
 }

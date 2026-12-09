@@ -23,6 +23,10 @@ public final class IndexWriter {
     /// three readings (`AgentClock.storedTime()`), or the wall clock alone for a writer
     /// that has no agent clock to read.
     private let clock: () -> StoredTime
+    /// The last value `nextRootOrder` handed out. It is read back from `roots` whenever the
+    /// schema is applied, at every open and after every restore, so the count runs on
+    /// across a restart of the agent, a reboot and a restore.
+    private var rootOrder: Int64 = 0
 
     public init(path: String, clock: @escaping () -> StoredTime = IndexWriter.wallClock) throws {
         self.path = path
@@ -48,6 +52,7 @@ public final class IndexWriter {
         try setMetaIfAbsent(IndexSchema.MetaKey.reconciling, "0")
         try migrate()
         try noteAnchorsBoot()
+        rootOrder = try highestRootOrder()
     }
 
     /// Records where this boot's anchors start, the first time a writer opens the index
@@ -93,6 +98,12 @@ public final class IndexWriter {
             try addColumnIfAbsent(table: "held", column: "first_missing_continuous", definition: "REAL")
             try addColumnIfAbsent(table: "held", column: "first_missing_boot", definition: "TEXT")
             try addColumnIfAbsent(table: "anchors", column: "at_continuous", definition: "REAL")
+            // Version 4: the root set's two orders, in a count the writer keeps
+            // (`nextRootOrder`), which the viewed cap and the tier 0 rotation sort by in place
+            // of the wall-clock columns beside them (docs/design/root-set.md). A row written
+            // before is ranked on its wall-clock column, so the order it had carries over.
+            try addRootOrderColumnIfAbsent("seen_order", rankedBy: "last_seen")
+            try addRootOrderColumnIfAbsent("listed_order", rankedBy: "last_listed")
 
             let stored = Int(try meta(IndexSchema.MetaKey.schemaVersion) ?? "") ?? 0
             if stored < IndexSchema.version {
@@ -106,6 +117,20 @@ public final class IndexWriter {
         // The default has to be a constant for SQLite to add a NOT NULL column in place,
         // which is why every NOT NULL column added here carries one.
         try connection.execute("ALTER TABLE \(table) ADD COLUMN \(column) \(definition)")
+    }
+
+    /// Adds one of the root set's order columns and ranks the rows already there on the
+    /// wall-clock column it replaces: equal readings share a rank, and a row never listed
+    /// (`last_listed` 0) stays 0, first in the rotation as it was.
+    private func addRootOrderColumnIfAbsent(_ column: String, rankedBy wallColumn: String) throws {
+        if try columnExists(table: "roots", column: column) { return }
+        try connection.execute("ALTER TABLE roots ADD COLUMN \(column) INTEGER NOT NULL DEFAULT 0")
+        try connection.execute("""
+            UPDATE roots SET \(column) = (
+                SELECT COUNT(DISTINCT earlier.\(wallColumn)) FROM roots AS earlier
+                WHERE earlier.\(wallColumn) > 0 AND earlier.\(wallColumn) <= roots.\(wallColumn))
+            WHERE \(wallColumn) > 0
+            """)
     }
 
     private func columnExists(table: String, column: String) throws -> Bool {
@@ -746,16 +771,38 @@ public final class IndexWriter {
     // MARK: roots
 
     /// The change-detection root set (docs/design/root-set.md). One directory may carry
-    /// several reasons and leaves the set only when the last one goes.
+    /// several reasons and leaves the set only when the last one goes. Adding a reason that is
+    /// already there refreshes it, which moves it to the newest end of the viewed set's order.
     public func addRoot(path: Data, reason: String) throws {
         let statement = try connection.prepare("""
-            INSERT INTO roots (path, reason, last_seen) VALUES (?1, ?2, ?3)
-            ON CONFLICT(path, reason) DO UPDATE SET last_seen = excluded.last_seen
+            INSERT INTO roots (path, reason, last_seen, seen_order) VALUES (?1, ?2, ?3, ?4)
+            ON CONFLICT(path, reason) DO UPDATE
+                SET last_seen = excluded.last_seen, seen_order = excluded.seen_order
             """)
         statement.bind(1, path)
         statement.bind(2, reason)
-        statement.bind(3, Date().timeIntervalSince1970)
+        statement.bind(3, clock().wall)
+        statement.bind(4, nextRootOrder())
         try statement.run()
+    }
+
+    /// The next value of the count the root set is ordered by. Every refresh of a reason
+    /// takes one (`addRoot`), and so does every tier 0 cycle, for everything it lists
+    /// (`markRootListed`). A count and not a clock, because the order has to hold across
+    /// a step of the wall clock, which would reorder it, and across a reboot, where the
+    /// clock that counts sleep starts again.
+    public func nextRootOrder() -> Int64 {
+        rootOrder += 1
+        return rootOrder
+    }
+
+    /// The highest order any row holds, which `nextRootOrder` counts on from.
+    private func highestRootOrder() throws -> Int64 {
+        let statement = try connection.prepare(
+            "SELECT COALESCE(MAX(MAX(seen_order, listed_order)), 0) FROM roots")
+        defer { statement.reset() }
+        guard try statement.step() else { return 0 }
+        return statement.int(0)
     }
 
     public func removeRoot(path: Data, reason: String) throws {
@@ -780,60 +827,75 @@ public final class IndexWriter {
     public struct RootRow: Equatable, Sendable {
         public var path: Data
         public var reason: String
-        /// When the reason was last refreshed. The `viewed` set's LRU key, which is what
-        /// the 256-entry cap evicts by.
+        /// Where the reason was last refreshed in the writer's count (`nextRootOrder`).
+        /// The `viewed` set's LRU key, which is what the 256-entry cap evicts by.
+        public var seenOrder: Int64
+        /// Where tier 0 last `readdir`'d this directory in the same count. The round-robin
+        /// key: a cycle takes the 64 least recently listed `materialized`-only roots, so
+        /// the cost per cycle is bounded whatever the set's size.
+        public var listedOrder: Int64
+        /// The wall clock at those two moments, for `debug roots` to show. Nothing orders
+        /// by them: a step of the wall clock would reorder the set.
         public var lastSeen: Double
-        /// When tier 0 last `readdir`'d this directory. The round-robin key: a cycle
-        /// takes the 64 least recently listed `materialized`-only roots, so the cost per
-        /// cycle is bounded whatever the set's size.
         public var lastListed: Double
 
-        public init(path: Data, reason: String, lastSeen: Double, lastListed: Double) {
+        public init(
+            path: Data, reason: String, seenOrder: Int64 = 0, listedOrder: Int64 = 0,
+            lastSeen: Double = 0, lastListed: Double = 0
+        ) {
             self.path = path
             self.reason = reason
+            self.seenOrder = seenOrder
+            self.listedOrder = listedOrder
             self.lastSeen = lastSeen
             self.lastListed = lastListed
         }
+
+        /// One row of a `SELECT` of `columns`, in that order.
+        init(_ statement: SQLiteStatement) {
+            self.init(
+                path: statement.data(0) ?? Data(), reason: statement.string(1) ?? "",
+                seenOrder: statement.int(2), listedOrder: statement.int(3),
+                lastSeen: statement.double(4), lastListed: statement.double(5))
+        }
+
+        /// The columns `init(_:)` reads.
+        static let columns = "path, reason, seen_order, listed_order, last_seen, last_listed"
     }
 
     /// The whole root set, least recently listed first, which is the order tier 0's
     /// rotation consumes it in (docs/design/root-set.md).
     public func rootRows() throws -> [RootRow] {
+        try rootRows(orderedBy: "listed_order")
+    }
+
+    /// The whole root set, least recently seen first: the order the viewed cap evicts in.
+    public func roots() throws -> [RootRow] {
+        try rootRows(orderedBy: "seen_order")
+    }
+
+    private func rootRows(orderedBy column: String) throws -> [RootRow] {
         let statement = try connection.prepare(
-            "SELECT path, reason, last_seen, last_listed FROM roots ORDER BY last_listed, path")
+            "SELECT \(RootRow.columns) FROM roots ORDER BY \(column), path")
         defer { statement.reset() }
         var out: [RootRow] = []
-        while try statement.step() {
-            out.append(
-                RootRow(
-                    path: statement.data(0) ?? Data(),
-                    reason: statement.string(1) ?? "",
-                    lastSeen: statement.double(2),
-                    lastListed: statement.double(3)))
-        }
+        while try statement.step() { out.append(RootRow(statement)) }
         return out
     }
 
-    public func roots() throws -> [(path: Data, reason: String, lastSeen: Double)] {
-        let statement = try connection.prepare(
-            "SELECT path, reason, last_seen FROM roots ORDER BY last_seen")
-        defer { statement.reset() }
-        var out: [(Data, String, Double)] = []
-        while try statement.step() {
-            out.append((statement.data(0) ?? Data(), statement.string(1) ?? "", statement.double(2)))
-        }
-        return out.map { (path: $0.0, reason: $0.1, lastSeen: $0.2) }
-    }
-
-    /// Records that tier 0 has just listed this directory. It moves every reason row for
+    /// Records that tier 0 has just listed this directory: `order` is the cycle's place in
+    /// the writer's count, taken once for everything the cycle lists (`nextRootOrder`),
+    /// and `at` the wall clock, for `debug roots` to show. It moves every reason row for
     /// the path, because the listing is of the directory and not of one reason for
-    /// watching it, and it deliberately leaves `last_seen` alone: a `materialized` root
+    /// watching it, and it deliberately leaves `seen_order` alone: a `materialized` root
     /// that the rotation lists is not thereby a directory the user has looked at, and
     /// moving the LRU key would keep it in the capped `viewed` set for ever.
-    public func markRootListed(path: Data, at: Double) throws {
-        let statement = try connection.prepare("UPDATE roots SET last_listed = ?2 WHERE path = ?1")
+    public func markRootListed(path: Data, order: Int64, at: Double) throws {
+        let statement = try connection.prepare(
+            "UPDATE roots SET listed_order = ?2, last_listed = ?3 WHERE path = ?1")
         statement.bind(1, path)
-        statement.bind(2, at)
+        statement.bind(2, order)
+        statement.bind(3, at)
         try statement.run()
     }
 

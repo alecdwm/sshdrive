@@ -358,6 +358,7 @@ extension LocationRuntime {
             guard let reason = RootReason(rawValue: row.reason) else { return nil }
             return RootSet.Entry(
                 path: row.path, reasons: [reason],
+                seenOrder: row.seenOrder, listedOrder: row.listedOrder,
                 lastSeen: row.lastSeen, lastListed: row.lastListed)
         }
         return RootSet(stored: stored, markers: markers, directoryPins: directoryPins)
@@ -408,12 +409,15 @@ extension LocationRuntime {
             application.errors.append("\(error)")
             return application
         }
+        // Everything the cycle lists takes one place in the rotation's order, so the
+        // roots it lists go behind every root it did not, together.
+        let order = index.nextRootOrder()
         // Each directory is read once a cycle however many roots lead to it: a root
         // whose row is not a directory is listed through its parent (`listingDirectory`).
         var rootsByDirectory: [Data: [Data]] = [:]
         for path in paths {
             guard let directory = listingDirectory(for: path) else {
-                try? index.markRootListed(path: path, at: now)
+                try? index.markRootListed(path: path, order: order, at: now)
                 continue
             }
             rootsByDirectory[directory, default: []].append(path)
@@ -425,7 +429,7 @@ extension LocationRuntime {
         for directory in directories {
             application.absorb(await listOne(directory, read: &read))
             for path in rootsByDirectory[directory] ?? [] {
-                try? index.markRootListed(path: path, at: now)
+                try? index.markRootListed(path: path, order: order, at: now)
             }
         }
         return application

@@ -418,6 +418,8 @@ in brackets is a page of `docs/design/`.
 
 154. **The reconcile walk takes `isolation: isolated (any Actor)? = #isolation`.** A `nonisolated async` function runs on the global executor whoever calls it. Without the parameter the walk uses the runtime's `IndexWriter` (one SQLite connection and a statement cache in a plain dictionary) beside the detector's cycle on the actor, and the E12 scenarios crashed the test process with SIGSEGV in `SQLiteConnection` while the detector read `meta` (2026-12-09). With it, the walk runs on the runtime between its own suspensions (`item-index.md`).
 
+155. **The root set is ordered by a count, never a clock.** `roots.seen_order` and `listed_order` come from `IndexWriter.nextRootOrder`. It re-reads the highest order from the table at every open and after every restore, so the count runs on across an agent restart, a reboot and a restore. `last_seen` and `last_listed` are wall-clock readings kept for `debug roots` and `dump roots`. Sorted on them, a step of the wall clock back puts every folder opened after it at the old end: the viewed cap evicts the newest folder and the tier-0 rotation starves the rest (R38) (`root-set.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
