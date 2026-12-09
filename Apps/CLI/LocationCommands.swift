@@ -302,6 +302,13 @@ struct Remove: ParsableCommand {
         for entry in report["secretsKept"] as? [[String: String]] ?? [] {
             global.detail("Keychain item kept: \(entry["item"] ?? "") (\(entry["reason"] ?? ""))")
         }
+        let helperFiles = report["helperRemoved"] as? [String] ?? []
+        if !helperFiles.isEmpty {
+            global.detail("Helper files removed: \(helperFiles.joined(separator: ", "))")
+        }
+        for entry in report["helperKept"] as? [[String: String]] ?? [] {
+            global.detail("Helper kept for \(entry["name"] ?? "") (\(entry["reason"] ?? ""))")
+        }
     }
 }
 

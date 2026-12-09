@@ -1999,8 +1999,9 @@ extension AgentScenarios.AddFlowScenarios {
     /// `ssh -G` resolves `nas` to `nas.example.internal`, and the second location was added
     /// under that name, so the two share one account and one `~/.cache/sshdrive`, where an
     /// earlier connection left the helper. `remove` of `nas` keeps it for `fqdn`, though
-    /// the two were typed differently; `remove` of `fqdn`, the last location on that
-    /// account, removes the binary and its directory.
+    /// the two were typed differently, and its reply says why, for `remove -v` to print;
+    /// `remove` of `fqdn`, the last location on that account, removes the binary and its
+    /// directory and keeps nothing.
     @Test func q21RemoveKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
         async throws
     {
@@ -2035,11 +2036,48 @@ extension AgentScenarios.AddFlowScenarios {
 
         let first = try await bed.harness.control("remove", ["name": "nas"])
         #expect(first["helperRemoved"] as? [String] == [], "Q21: fqdn logs in to the same account")
+        let why = "fqdn logs in to alec@nas.example.internal:2201 too"
+        #expect(
+            first["helperKept"] as? [[String: String]] == [["name": "nas", "reason": why]],
+            "Q21: the reply says why")
         #expect(bed.server.exists("\(directory)/\(binary)"))
 
         let last = try await bed.harness.control("remove", ["name": "fqdn"])
         #expect(last["helperRemoved"] as? [String] == [binary], "Q21: it goes with the last")
+        #expect(last["helperKept"] as? [[String: String]] == [])
         #expect(!bed.server.exists(directory), "and its directory with it")
+    }
+}
+
+// MARK: - Q26: `remove` of a location that is not connected
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q26** - `remove` of a location that is not connected says its helper stays.
+    ///
+    /// `idle` was never started, so no connection reaches its server, and the helper an
+    /// earlier session may have left in `~/.cache/sshdrive` is neither removed nor looked
+    /// for. The reply says so beside the keychain items, for `remove -v` to print, rather
+    /// than leaving the server unmentioned. A `remove --all` with nothing left to remove
+    /// answers every list, empty.
+    @Test func q26RemoveOfALocationThatIsNotConnectedSaysTheHelperStays() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        defer { bed.tearDown() }
+        let idle = Location(nickname: "idle", host: "nas", user: "alec", port: 2201)
+        try await bed.harness.manager.mutateConfiguration { $0.locations.append(idle) }
+
+        let reply = try await bed.harness.control("remove", ["name": "idle"])
+        #expect(reply["removed"] as? [String] == ["idle"])
+        #expect(reply["helperRemoved"] as? [String] == [])
+        #expect(
+            reply["helperKept"] as? [[String: String]]
+                == [["name": "idle", "reason": "not connected, so its server was not checked"]],
+            "Q26: nothing reached the server")
+
+        let none = try await bed.harness.control("remove", ["all": "true"])
+        #expect(none["removed"] as? [String] == [])
+        #expect(none["helperRemoved"] as? [String] == [])
+        #expect(none["helperKept"] as? [[String: String]] == [])
     }
 }
 

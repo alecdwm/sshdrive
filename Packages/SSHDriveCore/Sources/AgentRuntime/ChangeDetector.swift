@@ -931,12 +931,14 @@ public actor ChangeDetector {
     }
 
     /// `sshdrive set <name> helper off`, and `sshdrive remove`: stop the stream and take
-    /// the binary off the server.
-    public func shutDownHelper(removeFromServer: Bool) async -> [String] {
+    /// the binary off the server. Answers the names of the files removed, and nil when
+    /// `removeFromServer` found no connection to remove them over.
+    public func shutDownHelper(removeFromServer: Bool) async -> [String]? {
         let stream = helper
         helper = nil
         await stream?.stop()
-        guard removeFromServer, let connection = await runtime.liveConnection() else { return [] }
+        guard removeFromServer else { return [] }
+        guard let connection = await runtime.liveConnection() else { return nil }
         return await HelperDeployer.remove(connection: connection, locationID: locationID)
     }
 

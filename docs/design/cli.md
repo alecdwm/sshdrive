@@ -134,16 +134,18 @@ sshdrive remove --all
 - On the location's last connection, removes the helper binary and its directory from the
   server when no other location of this Mac logs in to the same `user@hostname:port`, as `ssh -G`
   resolves it: an alias and the hostname it stands for are one server. When `ssh -G` fails for
-  the location or for another one, the helper stays. Another Mac's helper running from there
-  keeps its inode and re-uploads on its next connection.
+  the location or for another one, the helper stays, and so it does when the location is not
+  connected, since nothing reaches the server then. Another Mac's helper running from there keeps
+  its inode and re-uploads on its next connection.
 - Runs `ssh -G` at most once for each command line and each hop, shared by the keychain decision
   and the helper check.
 - Refuses while uploads are pending unless `--force`.
 - `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
   kept in a folder the system chooses.
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
-- `-v` prints the locations removed, the keychain items deleted, and each item kept with the
-  reason.
+- `-v` prints the locations removed, the keychain items deleted, each item kept with the reason,
+  the helper files removed, and each location whose helper stays with the reason: another
+  location that logs in to the same account, an `ssh -G` that failed, or no connection.
 
 Replacing a stored password or passphrase is [`auth`](#auth).
 

@@ -494,12 +494,15 @@ public enum LocationCommands {
         guard !targets.isEmpty else {
             return try ControlCommands.json([
                 "removed": [String](), "secretsRemoved": [String](),
-                "secretsKept": [[String: String]](),
+                "secretsKept": [[String: String]](), "helperRemoved": [String](),
+                "helperKept": [[String: String]](),
             ])
         }
 
         var removed: [String] = []
         var helperRemoved: [String] = []
+        // Each location whose helper stays on its server, with the reason `-v` prints.
+        var helperKept: [[String: String]] = []
         // --keep-files: where the system put each location's downloaded files.
         var preserved: [[String: String]] = []
         // The keychain items the locations removed so far named.
@@ -528,21 +531,34 @@ public enum LocationCommands {
                 // about to be dropped.
                 // Everything this command is about to remove counts as gone, or `remove --all`
                 // over two locations on one host would leave the binary behind for a sibling
-                // that is being removed in the same breath.
+                // that is being removed in the same breath. Without a connection nothing is
+                // removed, and the reply says so for a location whose helper is on.
+                let notConnected = "not connected, so its server was not checked"
                 if let detector = await AgentCommandContext.manager.detector(locationID: location.id) {
                     let targetIDs = Set(targets.map(\.id))
                     let others = file.locations.filter { !targetIDs.contains($0.id) }
+                    var kept: String?
                     switch await HelperCleanup.decide(
                         location, others: others,
                         destination: { await resolver.destination(of: $0) })
                     {
                     case .remove:
-                        helperRemoved += await detector.shutDownHelper(removeFromServer: true)
+                        if let taken = await detector.shutDownHelper(removeFromServer: true) {
+                            helperRemoved += taken
+                        } else if location.helper {
+                            kept = notConnected
+                        }
                     case .keep(let why):
-                        Log.agent.notice(
-                            "remove left the helper on the server for \(location.displayName, privacy: .public): \(why, privacy: .public)"
-                        )
+                        kept = why
                     }
+                    if let kept {
+                        Log.agent.notice(
+                            "remove left the helper on the server for \(location.displayName, privacy: .public): \(kept, privacy: .public)"
+                        )
+                        helperKept.append(["name": location.displayName, "reason": kept])
+                    }
+                } else if location.backend == .sftp, location.helper {
+                    helperKept.append(["name": location.displayName, "reason": notConnected])
                 }
                 if let path = try? await AgentCommandContext.manager.removeDomain(
                     for: location, mode: removalMode)
@@ -580,6 +596,7 @@ public enum LocationCommands {
             "keepFiles": keepFiles,
             "preserved": preserved,
             "helperRemoved": helperRemoved,
+            "helperKept": helperKept,
         ])
     }
 
@@ -671,8 +688,7 @@ public enum LocationCommands {
         if key == .helper, !updated.helper,
             let detector = await AgentCommandContext.manager.detector(locationID: location.id)
         {
-            let taken = await detector.shutDownHelper(removeFromServer: true)
-            if !taken.isEmpty {
+            if let taken = await detector.shutDownHelper(removeFromServer: true), !taken.isEmpty {
                 notes.append("removed \(taken.count) helper file(s) from the server.")
             }
         }
