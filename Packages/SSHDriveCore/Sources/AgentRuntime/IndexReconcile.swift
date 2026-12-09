@@ -621,8 +621,8 @@ enum IndexReconcile {
         let expiry = began + deadline
         var report = Report()
 
-        // Set first and cleared last. On the recovery path it is already set; on
-        // `sshdrive debug reconcile` it is not, and the walk must not run without it.
+        // Set first and cleared last. A walk the runtime runs is one the flag owes, so it
+        // is already set; setting it again means the walk never runs without it.
         do {
             try writer.setReconciling(true)
         } catch {
@@ -633,9 +633,9 @@ enum IndexReconcile {
         guard let mount = await mountURL(locationID: locationID, replica: replica) else {
             // The flag is deliberately left SET. There is no safe way to serve an index
             // that may be empty while the replica still holds the user's files: every
-            // missing row would be answered `.noSuchItem` and the file would go. A
-            // location in this state stays stalled until a later start, when the domain
-            // is registered and the mount can be resolved, redoes the walk.
+            // missing row would be answered `.noSuchItem` and the file would go. The walk
+            // stays owed, and the location stalled, until a later walk can resolve the
+            // mount: the next start, or `sshdrive debug reconcile` once the domain is back.
             report.errors.append(
                 "the mount under ~/Library/CloudStorage could not be resolved, so the walk did not run; the domain stays stalled on meta.reconciling"
             )

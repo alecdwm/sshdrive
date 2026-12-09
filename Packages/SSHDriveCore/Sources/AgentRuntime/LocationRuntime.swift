@@ -159,14 +159,14 @@ public actor LocationRuntime {
     /// that has gone can never be mistaken for a new one at the same address.
     private weak var appliedConnection: AnyObject?
 
-    /// Index recovery: what `IndexReconcile` found and did at start, what the replica walk
-    /// after it did, and whether that walk is still owed. The walk needs the File Provider
-    /// domain to exist, so it runs after `add(domain)` rather than inside `start()`. Its
-    /// report is kept beside the start's and never over it: the start's is the one that
-    /// says the index was restored or rebuilt.
+    /// Index recovery: what `IndexReconcile` found and did at start, and what the replica
+    /// walk after it did. The walk needs the File Provider domain to exist, so it runs after
+    /// `add(domain)` rather than inside `start()`. Its report is kept beside the start's and
+    /// never over it: the start's is the one that says the index was restored or rebuilt.
+    /// The walk is owed for as long as `meta.reconciling` is set, and only a walk that
+    /// finishes clears it (`finishReconcileIfOwed`).
     private var startRecovery: IndexReconcile.Report?
     private var walkRecovery: IndexReconcile.Report?
-    private var reconcileOwed = false
     /// Set for the length of a walk, so that a second one is never started beside it.
     private var walking = false
 
@@ -303,8 +303,7 @@ public actor LocationRuntime {
         // `recoverIfNeeded` never clears the flag; the walk is the only thing that does,
         // and the walk needs the domain to exist so the replica can be read. So it runs
         // from `DomainManager` after `add(domain)`, through `finishReconcileIfOwed`.
-        reconcileOwed = index.isReconciling
-        if reconcileOwed {
+        if index.isReconciling {
             Log.agent.notice(
                 "\(self.location.id, privacy: .public): a reconcile against the replica is owed (\(recovery.report.state, privacy: .public))"
             )
@@ -2040,15 +2039,17 @@ public actor LocationRuntime {
     /// `getUserVisibleURL` and `getIdentifierForUserVisibleFile(at:)` can answer. It
     /// clears `meta.reconciling`, which is what lifts the extension's stall.
     ///
-    /// Nil when no walk is owed, and while one is running, when `markReconciling` owes
-    /// none either: two walks at once would each clear the flag at their own end, and the
-    /// first to finish would let requests and change detection back in beside the other.
+    /// The flag is the debt: a walk is owed for as long as it is set. A walk that could
+    /// not finish - the mount could not be resolved, or the flag could not be cleared -
+    /// leaves it set, and the next call runs the walk again. Nil when no walk is owed, and
+    /// while one is running, when `markReconciling` owes none either: two walks at once
+    /// would each clear the flag at their own end, and the first to finish would let
+    /// requests and change detection back in beside the other.
     @discardableResult
     public func finishReconcileIfOwed() async -> [String: Any]? {
-        guard reconcileOwed, !walking else { return nil }
+        guard index.isReconciling, !walking else { return nil }
         walking = true
         defer { walking = false }
-        reconcileOwed = false
         let report = await IndexReconcile.reconcileAgainstReplica(
             locationID: location.id, writer: index,
             permissions: location.permissions, identity: identity,
@@ -2075,7 +2076,6 @@ public actor LocationRuntime {
     public func markReconciling() throws -> Bool {
         guard !walking else { return false }
         try index.setReconciling(true)
-        reconcileOwed = true
         return true
     }
 

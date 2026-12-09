@@ -565,6 +565,9 @@ half-built one (`E12`, `C2`). The system serves the walk from the replica.
   deletes the file.
 - **It outlives a crash:** an agent that starts and finds `reconciling` set redoes the walk before
   serving anything, since nothing else will clear it.
+- **The flag is the debt.** A walk is owed for as long as it is set, so a walk that cannot resolve
+  the mount, which it reads first, runs nothing and stays owed: the next start runs it, or
+  `sshdrive debug reconcile` once the domain answers (`E17`).
 - **Change detection waits too.** A cycle that comes due while the flag is set lists nothing and
   stores nothing, and the helper's events wait in the order they came. An item the server deleted
   is still in the replica, because the system is refused the working set: a cycle that deleted its
