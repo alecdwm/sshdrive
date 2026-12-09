@@ -46,7 +46,8 @@ public actor StatusIndexReader {
         /// The watch bookkeeping, as `LocationRuntime.watchReport` reported it
         /// from the writer: the stored tier, the sweep's server clock, the last full
         /// sweep, and the root set's size and rotation period. Then the directories whose
-        /// listing failed for a reason of their own (`listingErrors`).
+        /// listing failed for a reason of their own (`listingErrors`), and those a sweep
+        /// could not read (`unreadable`).
         public var watch: [String: Any] = [:]
         /// The TTL candidates behind the identifiers the system says it holds content
         /// for.
@@ -311,9 +312,10 @@ public actor StatusIndexReader {
         return entry
     }
 
-    /// How many of the directories that cannot be listed `status` names, in path order.
-    /// The rest are counted: a directory that cannot be searched fails the listing of
-    /// every directory under it a pin watches, and a pinned tree can hold thousands.
+    /// How many of the directories that cannot be listed, and of those a sweep cannot
+    /// read, `status` names, in path order. The rest are counted: a directory that cannot
+    /// be searched fails the listing of every directory under it a pin watches, and a
+    /// pinned tree can hold thousands.
     public static let directoriesReported = 5
 
     /// The index half of the watch line in `status`. The live half - the tier the
@@ -324,7 +326,10 @@ public actor StatusIndexReader {
     /// (`listingErrors`, the first `directoriesReported` in path order): its path, what
     /// its last failed listing met, and `firstFailed`, when its listing first failed, as
     /// a time of day on the wall clock as `now` reads it. `listingErrorCount` counts them
-    /// all.
+    /// all. Then each directory a sweep could not read that the agent has not listed
+    /// since a sweep can (`unreadable`, the first `directoriesReported` in path order),
+    /// with `firstSeen`, when a sweep first named it, placed the same way, and
+    /// `unreadableCount`.
     static func watchFields(_ index: IndexReader, now: StoredTime) throws -> [String: Any] {
         var out: [String: Any] = [:]
         if let tier = try index.metaString(IndexSchema.MetaKey.watchTier) { out["tier"] = tier }
@@ -354,6 +359,16 @@ public actor StatusIndexReader {
                 ] as [String: Any]
             }
             out["listingErrorCount"] = failures.count
+        }
+        let unreadable = try index.unreadableRows()
+        if !unreadable.isEmpty {
+            out["unreadable"] = unreadable.prefix(directoriesReported).map {
+                [
+                    "path": String(decoding: $0.path, as: UTF8.self),
+                    "firstSeen": now.wallClockTime(of: $0.firstSeen),
+                ] as [String: Any]
+            }
+            out["unreadableCount"] = unreadable.count
         }
         return out
     }

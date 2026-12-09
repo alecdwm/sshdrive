@@ -652,6 +652,20 @@ struct Status: ParsableCommand {
                     print("         and \(failureCount - failures.count) more folder(s) "
                         + "it cannot list")
                 }
+                // Each directory a sweep could not read, which the agent lists once a sweep
+                // can; a change made in it meanwhile is found then and not before.
+                let unreadable = watch["unreadable"] as? [[String: Any]] ?? []
+                for entry in unreadable {
+                    let path = entry["path"] as? String ?? ""
+                    print("         sweep cannot read \(path.isEmpty ? "the location root" : path) "
+                        + "(first seen "
+                        + "\(CapabilityRendering.age(entry["firstSeen"] as? Double ?? 0)))")
+                }
+                let unreadableCount = watch["unreadableCount"] as? Int ?? unreadable.count
+                if unreadableCount > unreadable.count {
+                    print("         and \(unreadableCount - unreadable.count) more folder(s) "
+                        + "the sweep cannot read")
+                }
             }
             // The Cache line: "1.2 GB materialized (312 files), 480 MB kept
             // TTL 1d   next eviction sweep in 3m", and the Pins line under it.

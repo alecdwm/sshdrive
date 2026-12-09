@@ -344,8 +344,9 @@ longer names it.
   hit in a named directory is listed all the same. Where an ACL denies what the bits grant, it
   names nothing, and what changed in there meanwhile is not found until it changes again.
 - **The agent keeps each named directory** in the index's `unreadable` table with the time it was
-  first named ([stored times](item-index.md#stored-times)), so an agent restart keeps it. The
-  entry goes with the directory's row and moves with a rename, like a `roots` row.
+  first named ([stored times](item-index.md#stored-times)), so an agent restart keeps it, and
+  `status` names it with that time until the entry goes ([cli](cli.md#layout)). The entry goes
+  with the directory's row and moves with a rename, like a `roots` row.
 - **A directory a sweep no longer names is listed once, then forgotten.** That catches the mode
   restored and the account joining the directory's group alike. A directory at
   or under a pinned one is listed with every directory below it that the pin covers, each listing
