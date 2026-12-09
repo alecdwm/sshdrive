@@ -8,7 +8,8 @@
 //! starts successfully and the agent needs one byte that says the binary is running
 //! rather than that `sh` printed something; and an `error` line, so a helper that cannot
 //! watch says why instead of dying silently. A `root_gone` line says a root's own watch
-//! saw the root deleted or renamed where no watch on its parent did.
+//! saw the root deleted or renamed where no watch on its parent did, and a `rescan` line
+//! says the helper cannot tell what changed in a watched directory.
 
 use crate::json::{write_path_field, write_string};
 use std::fmt::Write as _;
@@ -81,6 +82,14 @@ pub enum Event {
     RootGone {
         path: Vec<u8>,
     },
+    /// The helper cannot say what changed in this watched directory: it could not read it
+    /// in full, or it has read it in full for the first time since the watch began and
+    /// has no earlier reading to compare with. Nothing in the directory is reported
+    /// deleted. The agent lists it: a listing that fails keeps every row, and one that
+    /// succeeds goes through the mass-deletion guard.
+    Rescan {
+        path: Vec<u8>,
+    },
     Heartbeat {
         t: i64,
     },
@@ -130,6 +139,10 @@ impl Event {
             }
             Event::RootGone { path } => {
                 out.push_str("\"op\":\"root_gone\",");
+                write_path_field(&mut out, "path", path);
+            }
+            Event::Rescan { path } => {
+                out.push_str("\"op\":\"rescan\",");
                 write_path_field(&mut out, "path", path);
             }
             Event::Heartbeat { t } => {
@@ -196,6 +209,7 @@ pub struct Coalescer {
     entries: std::collections::HashMap<Vec<u8>, (Op, Meta)>,
     renames: Vec<(Vec<u8>, Vec<u8>, Meta)>,
     gone: Vec<Vec<u8>>,
+    rescans: Vec<Vec<u8>>,
     overflow: Option<String>,
 }
 
@@ -208,6 +222,7 @@ impl Coalescer {
         self.entries.is_empty()
             && self.renames.is_empty()
             && self.gone.is_empty()
+            && self.rescans.is_empty()
             && self.overflow.is_none()
     }
 
@@ -215,6 +230,7 @@ impl Coalescer {
         self.entries.len()
             + self.renames.len()
             + self.gone.len()
+            + self.rescans.len()
             + usize::from(self.overflow.is_some())
     }
 
@@ -247,6 +263,14 @@ impl Coalescer {
         }
     }
 
+    // The inotify build reads no directory to say what changed in it.
+    #[cfg_attr(target_os = "linux", allow(dead_code))]
+    pub fn push_rescan(&mut self, path: Vec<u8>) {
+        if !self.rescans.contains(&path) {
+            self.rescans.push(path);
+        }
+    }
+
     pub fn push_overflow(&mut self, reason: impl Into<String>) {
         // One overflow per batch: the agent's answer is a full sweep either way, and
         // twenty identical lines would only make the log harder to read.
@@ -264,7 +288,8 @@ impl Coalescer {
     /// Everything held, in the order it will be written: the overflow first, because it
     /// makes the agent sweep and the sweep subsumes the rest; then renames, whose
     /// endpoints the per-path lines must not contradict; then the paths in arrival order;
-    /// then the roots that went, after the deletes of what was inside them.
+    /// then the roots that went, after the deletes of what was inside them; then the
+    /// directories to list.
     pub fn drain(&mut self) -> Vec<Event> {
         let mut out = Vec::with_capacity(self.len());
         if let Some(reason) = self.overflow.take() {
@@ -280,6 +305,9 @@ impl Coalescer {
         }
         for path in self.gone.drain(..) {
             out.push(Event::RootGone { path });
+        }
+        for path in self.rescans.drain(..) {
+            out.push(Event::Rescan { path });
         }
         out
     }
@@ -322,6 +350,7 @@ mod tests {
             Event::Rename { from: b"a".to_vec(), path: b"b".to_vec(), meta: meta() },
             Event::Overflow { reason: "queue overflow".into() },
             Event::RootGone { path: b"work/\nnotes".to_vec() },
+            Event::Rescan { path: b"docs/\nsub".to_vec() },
             Event::Heartbeat { t: 1 },
             Event::Error { message: "no watches left".into() },
         ];
@@ -362,6 +391,34 @@ mod tests {
                 Event::RootGone { path: b"work/app".to_vec() },
             ]
         );
+    }
+
+    /// J20: the directory, in the same spelling as every other path, and nothing else.
+    #[test]
+    fn a_rescan_line_carries_the_directory_and_nothing_else() {
+        let line = Event::Rescan { path: b"docs/sub".to_vec() }.line();
+        assert_eq!(line, "{\"op\":\"rescan\",\"path\":\"docs/sub\"}\n");
+        let raw = Event::Rescan { path: vec![0x61, 0xff] }.line();
+        assert_eq!(raw, "{\"op\":\"rescan\",\"path_b64\":\"Yf8=\"}\n");
+    }
+
+    #[test]
+    fn a_directory_to_rescan_is_written_once_and_last() {
+        let mut c = Coalescer::new();
+        c.push_rescan(b"docs/sub".to_vec());
+        c.push(Op::Delete, b"docs/a.txt".to_vec(), Meta::default());
+        c.push_root_gone(b"work/app".to_vec());
+        c.push_rescan(b"docs/sub".to_vec());
+        assert_eq!(c.len(), 3);
+        assert_eq!(
+            c.drain(),
+            vec![
+                Event::Change { op: Op::Delete, path: b"docs/a.txt".to_vec(), meta: Meta::default() },
+                Event::RootGone { path: b"work/app".to_vec() },
+                Event::Rescan { path: b"docs/sub".to_vec() },
+            ]
+        );
+        assert!(c.is_empty());
     }
 
     #[test]

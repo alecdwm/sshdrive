@@ -39,6 +39,7 @@ NDJSON on stdout, one line per event, `\n`-framed, parsed as bytes:
 {"op":"delete","path":"a/c.txt"}
 {"op":"overflow","reason":"the kernel event queue overflowed"}
 {"op":"root_gone","path":"work/projects/app"}
+{"op":"rescan","path":"docs/sub"}
 {"op":"heartbeat","t":1788538116}
 ```
 
@@ -54,6 +55,15 @@ watches the directory a root sat in, this line is the only report there is. It i
 nearest directory the server still has, so the deletion goes through the mass-deletion
 guard and a renamed root is found under its new name
 (`docs/design/change-detection.md`).
+
+**`rescan`** says the helper cannot tell what changed in a directory it watches. The kqueue
+build learns that by reading the directory and comparing the reading with its last one, and
+a directory it cannot read in full - no read or search permission, an error part-way
+through - would otherwise read as one whose every entry was deleted. So it writes `rescan`,
+keeps its last complete reading for the next comparison, and writes `rescan` too for the
+first complete reading of a directory it could not read when its watch began. The agent
+lists the directory: a listing that fails keeps every row (`SQ-091` in
+`docs/quirks/servers.md`). The inotify build never writes it.
 
 Paths are **relative to `--root`** and are in server bytes. A name that is valid UTF-8
 travels as `"path"`; one that is not travels as `"path_b64"`, base64 of the raw bytes,

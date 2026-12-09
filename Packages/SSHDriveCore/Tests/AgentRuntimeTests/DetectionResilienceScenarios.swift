@@ -1439,6 +1439,107 @@ extension AgentScenarios {
                 sourceLocation: sourceLocation)
         }
 
+        // MARK: J20 - a directory the helper cannot read
+
+        /// **J20** - a pinned `docs` at tier 2 on a server whose helper watches with
+        /// kqueue, which learns what changed in a directory by reading it (`SQ-091`).
+        /// `docs/sub` loses its read permission: the helper says `rescan` for it rather
+        /// than reporting what is in it deleted, which would apply at once past the guard,
+        /// and the agent's listing of it fails and keeps every row. A file deleted and one
+        /// created while it cannot be read arrive once it can, by the helper's comparison
+        /// of its last two complete readings, and the file that stayed keeps its
+        /// identifier. `docs/locked`, which the account could not search when the helper
+        /// began watching it, is listed once it can be read, and its file gets a row.
+        /// None of it waits for a sweep.
+        @Test func j20TheHelperRescansADirectoryItCannotRead() async throws {
+            let harness = try ResilienceHarness(profile: .freeBSD)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/sub")
+                host.writeFile("docs/sub/c.txt", text: "charlie\n")
+                host.writeFile("docs/sub/d.txt", text: "delta\n")
+                host.makeDirectory("docs/locked")
+                host.writeFile("docs/locked/l.txt", text: "lima\n")
+                host.changeMode("docs/locked", to: 0o644)
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+                }
+                let runtime = try await harness.currentRuntime()
+                try await harness.perform("listing docs") {
+                    for path in ["docs", "docs/sub"] {
+                        _ = await runtime.listOne(Data(path.utf8))
+                    }
+                }
+                let sent = try await harness.run(
+                    until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
+                    within: 130)
+                #expect(sent, "J20: the next cycle sent the helper the pin")
+                let kept = await harness.indexRow("docs/sub/c.txt")
+                let deleted = await harness.indexRow("docs/sub/d.txt")
+                #expect(kept != nil && deleted != nil, "J20: the files in docs/sub have rows")
+                #expect(
+                    await harness.indexRow("docs/locked/l.txt") == nil,
+                    "J20: the file in docs/locked has none")
+
+                let sweeps = host.sweepCount
+                let opendir = "opendir \(host.root)/docs/sub"
+                host.sftp.clearRequestLog()
+                host.changeMode("docs/sub", to: 0o311)
+                let listed = try await harness.run(
+                    until: { host.sftp.requests.contains(opendir) }, within: 10)
+                #expect(listed, "J20: the agent listed the directory the helper could not read")
+                #expect(
+                    host.helperEvents.contains("rescan docs/sub"),
+                    "J20: the helper said rescan: \(host.helperEvents)")
+                host.delete("docs/sub/d.txt")
+                host.writeFile("docs/sub/e.txt", text: "echo\n")
+                try await harness.run(for: 5)
+                #expect(
+                    !host.helperEvents.contains { $0.hasPrefix("delete docs/sub") },
+                    "J20: never a delete while it cannot be read: \(host.helperEvents)")
+                let rows = [
+                    await harness.indexRow("docs/sub/c.txt"),
+                    await harness.indexRow("docs/sub/d.txt"),
+                ]
+                #expect(
+                    rows.map { $0?.identifier } == [kept?.identifier, deleted?.identifier],
+                    "J20: the failed listing kept every row")
+
+                host.changeMode("docs/sub", to: 0o755)
+                let caughtUp = try await harness.run(
+                    until: {
+                        let gone = await harness.indexRow("docs/sub/d.txt") == nil
+                        let new = await harness.indexRow("docs/sub/e.txt") != nil
+                        return gone && new
+                    },
+                    within: 10)
+                #expect(
+                    caughtUp, "J20: what changed while it could not be read arrives once it can")
+                #expect(
+                    await harness.indexRow("docs/sub/c.txt")?.identifier == kept?.identifier,
+                    "J20: and the file that stayed keeps its identifier")
+
+                host.changeMode("docs/locked", to: 0o755)
+                let found = try await harness.run(
+                    until: { await harness.indexRow("docs/locked/l.txt") != nil }, within: 10)
+                #expect(
+                    found, "J20: a directory first read in full after its watch began is listed")
+                #expect(
+                    host.helperEvents.contains("rescan docs/locked"),
+                    "J20: on the helper's rescan: \(host.helperEvents)")
+                #expect(host.sweepCount == sweeps, "J20: with no sweep")
+                #expect(
+                    await harness.detectorStatus()["tier"] as? String == "helper",
+                    "J20: at tier 2 throughout")
+                await Self.expectConverged(harness, "J20")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         /// The last `roots` line a helper on `host` read, or "" before the first.
         private static func lastRootsLine(_ host: FakeRemoteHost) -> String {
             host.helperRootsLines.last.map { String(decoding: $0, as: UTF8.self) } ?? ""

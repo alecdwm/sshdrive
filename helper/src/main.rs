@@ -458,10 +458,12 @@ mod tests {
     }
 
     /// A write two levels inside the exclusion reports nothing, and one beside it in the
-    /// pinned directory is reported.
+    /// pinned directory is reported. The kqueue build's first poll runs its content sweep
+    /// over the new roots, which is drained before the writes.
     fn expect_the_exclusion_applied(root: &Path, roots: RootSet) {
         let mut watcher = watcher_impl::Watcher::new(root).unwrap();
         watcher.set_roots(roots, &mut || {});
+        watcher.poll(Duration::from_millis(50), &mut Coalescer::new(), &mut || {});
         std::fs::write(root.join("media/raw/2023/clip.mov"), b"take one").unwrap();
         let seen = changes(&mut watcher);
         assert!(seen.is_empty(), "inside the exclusion: {seen:?}");

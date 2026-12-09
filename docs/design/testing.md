@@ -684,6 +684,7 @@ fault they apply.
 | J17 | The helper reports a root that has gone |
 | J18 | A relayed line that finds no reader |
 | J19 | The wrapper's last kill ends a wrapper that leads its group |
+| J20 | The helper rescans a directory it cannot read |
 
 ### K - transport and `ssh`
 

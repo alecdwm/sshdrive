@@ -552,7 +552,7 @@ Over the existing connection:
 {"op":"create|modify|delete|rename|overflow","path":…,"from":…,"size":…,"mtime_ns":…,"inode":…}
 ```
 
-plus a heartbeat every 15 s, and three more lines:
+plus a heartbeat every 15 s, and four more lines:
 
 - **`ready`**, first, carrying the version, the `uname` halves and which facility is watching.
   The ladder settles on the first tier that *starts*, and this is the byte that says the binary is
@@ -564,6 +564,15 @@ plus a heartbeat every 15 s, and three more lines:
   `rename` and no `root_gone` is written. It is never a `delete`, which applies at once past the
   guard: the root's own watch cannot tell a deletion from a rename, nor say where a renamed root
   went, so the agent lists the nearest directory the server still has ([scope](#scope)).
+- **`rescan`**, `{"op":"rescan","path":…}`, when the helper cannot say what changed in a
+  directory it watches. The kqueue build learns what changed by reading the directory and
+  comparing the reading with its last one, so a directory it cannot read in full - no read or
+  search permission, an error part-way through - is reported this way, and its last complete
+  reading is kept for the next comparison; so is the first complete reading of a directory it
+  could not read when its watch began (`SQ-091`). Read as empty, such a directory would be every
+  entry in it deleted, at once and past the guard. The agent lists the directory instead: a
+  listing that fails keeps every row, and one that succeeds goes through the guard. The inotify
+  build reads no directory to learn what changed and never writes it.
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition
@@ -623,7 +632,10 @@ kqueue reports content changes only through a descriptor held open on each watch
 recursive watch on a TrueNAS Core share of a hundred thousand files would be a hundred thousand
 open descriptors. On `freebsd` the helper watches directories with kqueue for creates, deletes and
 renames, and finds content changes with its own `sweep` every 60 s over its roots. `status` shows
-`helper (kqueue + 60s sweep)` rather than claiming push latency.
+`helper (kqueue + 60s sweep)` rather than claiming push latency. A kqueue event says only that a
+directory changed, so the helper reads the directory and compares the reading with its last
+complete one; a directory it cannot read in full is a `rescan`, never an emptied directory
+(`SQ-091`).
 
 ### Telling the user, and failures
 
@@ -712,12 +724,13 @@ and "does not exist" is the wrong thing to tell them while the row, the pin and 
 The guard applies to deletions **inferred from a listing**: a tier 0 poll, the re-`readdir` of a
 dirty directory at any tier, the reconnect sweep, the root's own listing, and the listing of the
 nearest directory a root that has gone is read through, whether tier 0's `readdir`, the sweep's
-`gone` record or the helper's `root_gone` sent the agent there.
+`gone` record or the helper's `root_gone` sent the agent there, and the listing of a directory the
+helper said `rescan` for.
 
 It does not apply to the helper's delete events. An `rm -rf Photos` produces one event per item
 and is real; a vanished mount produces no events at all. Holding events would only leave thousands
-of ghosts in Finder for 35 minutes. A `root_gone` is not a delete event: the agent answers it with
-a listing, and the guard applies to that.
+of ghosts in Finder for 35 minutes. A `root_gone` or a `rescan` is not a delete event: the agent
+answers it with a listing, and the guard applies to that.
 
 ### Pending uploads are always held
 

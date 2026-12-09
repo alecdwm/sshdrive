@@ -76,6 +76,11 @@ public enum ServerQuirks {
     /// A server may have neither `sha256sum` nor `shasum`, and a hash the build embeds in
     /// a binary cannot be the hash of that binary: `--version` digests its own executable.
     public static let versionDigestsItsOwnExecutable: ServerQuirkID = "SQ-067"
+    /// kqueue says only that a watched directory changed, and one the account cannot read
+    /// in full cannot be listed or searched; inotify names each entry. `sftp-server` will
+    /// not open a directory without read permission, and lists one without search
+    /// permission as empty.
+    public static let aDirectoryTheAccountCannotRead: ServerQuirkID = "SQ-091"
 
     // MARK: shells and remote scripts
 
@@ -202,6 +207,7 @@ public enum ServerQuirks {
         wrapperKillsItselfWhereItLeadsItsGroup, etxtbsyOverARunningBinary,
         mkdirGoesThroughTheUmask, killedWrapperLeavesItsFIFO, helperDiesWithTheRelay,
         oneStaticBinaryOnGlibcAndMusl, versionDigestsItsOwnExecutable,
+        aDirectoryTheAccountCannotRead,
         forceCommandAnswersPlainText, noisyRCBreaksTheExternalSFTPServer,
         rcFilesPrintNonInteractively, backgroundChildHoldsStdout, debianShIsDash,
         dashRejectsDoubleSemicolon, dotIsASpecialBuiltin, printfEatsTheSentinelsFirstBytes,

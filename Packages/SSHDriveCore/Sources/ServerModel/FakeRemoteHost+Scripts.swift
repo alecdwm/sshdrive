@@ -367,6 +367,10 @@ final class OneShotProcess: HostProcess, @unchecked Sendable {
 /// the same metadata the real helper attaches. The wrapper's half is here too: a line on
 /// stdin is a heartbeat (and a `roots` line also replaces the root set), 60 s without
 /// one kills it, and EOF on stdin kills it at once.
+///
+/// It is the inotify build (`helper/src/watch_inotify.rs`) on a Linux server and the
+/// kqueue build (`watch_kqueue.rs`) elsewhere, and the two differ where `SQ-091` says:
+/// in a watched directory the account cannot read in full (`kqueueReported(_:at:)`).
 final class HelperProcess: HostProcess, @unchecked Sendable {
 
     enum State { case starting, ready, exited }
@@ -376,6 +380,8 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     private let exited: @Sendable () -> Void
     private let helperPath: String
     private let rootBytes: Data
+    /// The kqueue build, which reads a directory to learn what changed in it.
+    private let kqueue: Bool
     private let lock = NSLock()
     private var state = State.starting
     private var shallow: [Data] = []
@@ -394,6 +400,12 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     /// heartbeats are not written and events are held for the end of the walk.
     private var walkingUntil: Double = -.infinity
     private var heldDuringWalk: [Data] = []
+    /// The kqueue build's watched directories whose last reading failed, each with its
+    /// last complete reading, name to inode.
+    private var lastReadings: [Data: [Data: UInt64]] = [:]
+    /// The kqueue build's watched directories it has not read in full since their watch
+    /// began.
+    private var neverRead: Set<Data> = []
     /// The ordinal of the master whose session runs this helper.
     var connection = 0
 
@@ -407,6 +419,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         self.host = host
         self.channel = channel
         self.exited = exited
+        kqueue = host.profile.helperWatchesWithKqueue
         let arguments = script.arguments
         helperPath = arguments.first ?? ""
         rootBytes = Data((arguments.count > 1 ? arguments[1] : host.root).utf8)
@@ -428,14 +441,19 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     /// root set finds them.
     private func nonDirectories(_ roots: [Data]) -> Set<Data> {
         Set(roots.filter { root in
-            var absolute = rootBytes
-            if !root.isEmpty {
-                absolute.append(0x2F)
-                absolute.append(root)
-            }
-            guard let node = host.sftp.node(absolute: absolute) else { return false }
+            guard let node = host.sftp.node(absolute: absolute(root)) else { return false }
             return node.type != .directory
         })
+    }
+
+    /// The server path of one relative to the location root.
+    private func absolute(_ path: Data) -> Data {
+        var absolute = rootBytes
+        if !path.isEmpty {
+            absolute.append(0x2F)
+            absolute.append(path)
+        }
+        return absolute
     }
 
     var isReady: Bool { lock.withLock { state == .ready } }
@@ -497,9 +515,10 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
             return shallow.count + recursive.count
         }
         guard let roots else { return }
+        readWatchedDirectories()
         emit([
             "op": "ready", "version": version, "os": os, "arch": arch,
-            "mechanism": "inotify", "roots": roots,
+            "mechanism": kqueue ? "kqueue + 60s sweep" : "inotify", "roots": roots,
         ])
         let clock = host.clock
         let beat = Task { [weak self] in
@@ -549,6 +568,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
                 excluded = paths("excluded")
                 unwatchable = skipped
             }
+            readWatchedDirectories()
             startWalk()
         }
     }
@@ -612,6 +632,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         guard isReady else { return }
         for change in changes {
             let to = relative(change.path)
+            if kqueue, kqueueReported(change, at: to) { continue }
             switch change.kind {
             case .create, .modify:
                 guard let to, watched(to), let node = host.sftp.node(absolute: change.path)
@@ -637,6 +658,182 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
                 }
                 if let from { rootsGone(at: from, renamed: true) }
             }
+        }
+    }
+
+    // MARK: The kqueue build (`SQ-091`)
+
+    /// A kqueue vnode event says only that a directory changed, so the kqueue build reads
+    /// the directory and compares the reading with its last complete one. Between two
+    /// complete readings that reports what the inotify build reports, and is modelled by
+    /// the inotify build's lines; the 60 s content sweep is not modelled, and what it
+    /// would find is reported at once. A directory the account cannot read in full, by
+    /// its own mode, is where the two builds differ: the kqueue build reports `rescan`
+    /// for it whenever a change in it makes it try, and keeps its last complete reading,
+    /// so that the first reading that works reports, against that one, whatever changed
+    /// in between. Returns true when the change has been reported, or reports nothing.
+    ///
+    /// The real helper puts no watch on a directory it cannot open at all, one without
+    /// read permission when its root set arrives; the model watches it as one it could
+    /// open and not read.
+    private func kqueueReported(_ change: FakeSFTPServer.Change, at path: Data?) -> Bool {
+        switch change.kind {
+        case .modify:
+            // A `chmod` of a watched directory raises an event on that directory, which
+            // is read again. Its own new ctime is the content sweep's to report, after.
+            if change.isDirectory, let path, hasWatch(path) { reread(path) }
+            // A change to an entry of a directory the helper cannot read raises no event
+            // on that directory, and the content sweep cannot reach the entry either.
+            guard let path, blockedParent(of: path) != nil else { return false }
+            return true
+        case .create, .delete:
+            if change.kind == .delete, let path { forgetReadings(under: path) }
+            guard let path, let blocked = blockedParent(of: path) else { return false }
+            emitRescan(blocked)
+            return true
+        case .rename:
+            let from = change.from.flatMap(relative)
+            if let from { forgetReadings(under: from) }
+            let fromBlocked = from.flatMap { blockedParent(of: $0) }
+            let toBlocked = path.flatMap { blockedParent(of: $0) }
+            guard fromBlocked != nil || toBlocked != nil else { return false }
+            if let fromBlocked { emitRescan(fromBlocked) }
+            if let toBlocked { emitRescan(toBlocked) }
+            // The side the helper can still read reports its half, as a rename whose
+            // other side is not watched does.
+            if fromBlocked == nil, let from, watched(from) {
+                emit(event("delete", path: from, node: nil))
+            } else if toBlocked == nil, let path, watched(path) {
+                emit(event("create", path: path, node: host.sftp.node(absolute: change.path)))
+            }
+            if let from { rootsGone(at: from, renamed: true) }
+            return true
+        }
+    }
+
+    /// The watched directory `path` sits in, when the helper's last attempt to read it
+    /// failed.
+    private func blockedParent(of path: Data) -> Data? {
+        let parent = Self.parent(of: path)
+        let blocked = lock.withLock {
+            lastReadings[parent] != nil || neverRead.contains(parent)
+        }
+        return blocked && hasWatch(parent) ? parent : nil
+    }
+
+    /// Whether the account can read a directory in full: list it, and `lstat` what is in
+    /// it. The account owns every node in the model, so the directory's own owner bits
+    /// decide.
+    private func readable(_ directory: Data) -> Bool {
+        guard let node = host.sftp.node(absolute: absolute(directory)),
+            node.type == .directory
+        else { return false }
+        return node.mode & 0o500 == 0o500
+    }
+
+    private func reading(of directory: Data) -> [Data: UInt64] {
+        host.sftp.children(absolute: absolute(directory)).mapValues(\.inode)
+    }
+
+    /// The walk of a new root set: every watched directory starts with no reading, and
+    /// one it cannot read has none to compare its first complete one with.
+    private func readWatchedDirectories() {
+        guard kqueue else { return }
+        let (shallow, recursive) = lock.withLock { (self.shallow, self.recursive) }
+        var directories = Set(shallow)
+        for root in recursive {
+            for (path, node) in host.sftp.entries(absolute: absolute(root))
+            where node.type == .directory {
+                if path == rootBytes {
+                    directories.insert(Data())
+                } else if let relative = relative(path) {
+                    directories.insert(relative)
+                }
+            }
+        }
+        let unread = Set(directories.filter { directory in
+            host.sftp.node(absolute: absolute(directory))?.type == .directory
+                && hasWatch(directory) && !readable(directory)
+        })
+        lock.withLock {
+            lastReadings = [:]
+            neverRead = unread
+        }
+    }
+
+    /// An event on a watched directory: it is read again.
+    private func reread(_ directory: Data) {
+        let canRead = readable(directory)
+        let current = reading(of: directory)
+        enum Outcome { case nothing, rescan, compare([Data: UInt64]) }
+        let outcome = lock.withLock { () -> Outcome in
+            guard canRead else {
+                if lastReadings[directory] == nil, !neverRead.contains(directory) {
+                    // A `chmod` leaves the names where they were, so what the directory
+                    // holds now is its last complete reading.
+                    lastReadings[directory] = current
+                }
+                return .rescan
+            }
+            if let last = lastReadings.removeValue(forKey: directory) { return .compare(last) }
+            if neverRead.remove(directory) != nil { return .rescan }
+            return .nothing
+        }
+        switch outcome {
+        case .nothing:
+            break
+        case .rescan:
+            emitRescan(directory)
+        case .compare(let last):
+            compare(directory, last: last, now: current)
+        }
+    }
+
+    /// Two complete readings of one directory, compared as `watch_kqueue.rs` compares
+    /// them: a name whose inode went to another name in the same reading is a rename.
+    private func compare(_ directory: Data, last: [Data: UInt64], now: [Data: UInt64]) {
+        func path(_ name: Data) -> Data {
+            guard !directory.isEmpty else { return name }
+            var joined = directory
+            joined.append(0x2F)
+            joined.append(name)
+            return joined
+        }
+        var removed = last.filter { now[$0.key] != $0.value }.map(\.key)
+        var added = now.filter { last[$0.key] != $0.value }.map(\.key)
+        removed.sort { $0.lexicographicallyPrecedes($1) }
+        added.sort { $0.lexicographicallyPrecedes($1) }
+        func node(_ name: Data) -> FakeSFTPServer.Node? {
+            host.sftp.node(absolute: absolute(path(name)))
+        }
+        for name in removed {
+            let inode = last[name] ?? 0
+            let moved = inode == 0 ? nil : added.firstIndex { now[$0] == inode && $0 != name }
+            if let moved {
+                let to = added.remove(at: moved)
+                var object = event("rename", path: path(to), node: node(to))
+                Self.put(path(name), as: "from", into: &object)
+                emit(object)
+            } else {
+                emit(event("delete", path: path(name), node: nil))
+            }
+        }
+        for name in added {
+            emit(event("create", path: path(name), node: node(name)))
+        }
+    }
+
+    private func emitRescan(_ directory: Data) {
+        var object: [String: Any] = ["op": "rescan"]
+        Self.put(directory, as: "path", into: &object)
+        emit(object)
+    }
+
+    /// A directory that went takes its watch, and with it what the helper knew of it.
+    private func forgetReadings(under path: Data) {
+        lock.withLock {
+            lastReadings = lastReadings.filter { !Self.isAtOrUnder($0.key, path) }
+            neverRead = neverRead.filter { !Self.isAtOrUnder($0, path) }
         }
     }
 
