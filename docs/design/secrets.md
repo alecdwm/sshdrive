@@ -267,12 +267,14 @@ out of `secretsInQuestion` ([cli](cli.md#remove)), and the pass that authenticat
 `agentDependent`, and leaves the domain alone: nothing in Finder is re-created and no cached file is
 dropped. A location whose connection is not up clears its stop and connects at once; one whose
 `agentDependent` changed starts its connection again from the saved location, because the master's
-`IdentityAgent` follows it. Every other location stopped by a refusal that the stored items answer -
-its last attempt found one of them missing, or it names one in either of its lists - clears its stop
-and connects too, and records an item it found missing in its `secrets`. Two locations behind one
-key, or on one account, are fixed by one `auth`. A location whose gate holds a refused stored
-password that this `auth` did not replace stays stopped, since connecting would send that password
-again; it waits for its own `auth`.
+`IdentityAgent` follows it. `auth` waits for that attempt: it answers from what is stored, with the
+options the location runs, and checks the root, so it can meet a stop the collect connection did
+not, and the command then fails with the stop's sentence ([cli](cli.md#conventions)). Every other
+location stopped by a refusal that the stored items answer - its last attempt found one of them
+missing, or it names one in either of its lists - clears its stop and connects too, and records an
+item it found missing in its `secrets`. Two locations behind one key, or on one account, are fixed
+by one `auth`. A location whose gate holds a refused stored password that this `auth` did not
+replace stays stopped, since connecting would send that password again; it waits for its own `auth`.
 
 The location's record is saved before anything acts on it. A save of `config.json` that fails
 leaves the location as it was, stopped or connected, and the items the connection stored that the

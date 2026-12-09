@@ -291,6 +291,12 @@ public actor DomainManager {
         return location
     }
 
+    /// The identifier of the location `name` resolves to, without the touch
+    /// `location(named:)` makes, or nil when it names none.
+    public func locationID(named name: String) async -> String? {
+        try? await config?.location(named: name).id
+    }
+
     /// A CLI command is someone at the Mac: for a while, a call it makes may connect a
     /// location that depends on a key agent with the screen locked. `location(named:)`
     /// does this for every command naming an existing location; `add`, and a command that

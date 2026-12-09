@@ -22,8 +22,30 @@ public enum ControlCommands {
         AgentCommandContext.manager.environment.container
     }
 
+    /// Runs the command. One that fails because the connection it needs meets the stop of
+    /// the location it names says so in the stop's own words, as `status` and the
+    /// disconnect do (`ConnectionGate.stopMessage`), rather than "The server is
+    /// unreachable.": a `set` restarts the connection and lists the root, and a stop it
+    /// meets there is not an outage.
     public static func run(
         command: String, arguments: [String: String], relay: (any TerminalRelaying)? = nil
+    ) async throws -> Data {
+        let manager = AgentCommandContext.manager
+        // Resolved before the command runs, which can rename the location.
+        var named: String?
+        if let name = arguments["name"] { named = await manager.locationID(named: name) }
+        do {
+            return try await dispatch(command: command, arguments: arguments, relay: relay)
+        } catch let error as NSError where error.sshDriveAgentError == .serverUnreachable {
+            guard let named, let gate = await manager.gate(locationID: named),
+                let message = await gate.stopMessage
+            else { throw error }
+            throw SSHDriveAgentError.serverUnreachable.asNSError(message)
+        }
+    }
+
+    private static func dispatch(
+        command: String, arguments: [String: String], relay: (any TerminalRelaying)?
     ) async throws -> Data {
         let manager = AgentCommandContext.manager
         let environment = manager.environment
