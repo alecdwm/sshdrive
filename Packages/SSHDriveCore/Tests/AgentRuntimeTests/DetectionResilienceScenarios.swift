@@ -1540,6 +1540,74 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: J21 - a directory the account cannot search lists as empty
+
+        /// **J21** - the same pinned `docs` on the kqueue server, and `docs/sub` loses its
+        /// search permission instead. The helper says `rescan` for it, and the agent's
+        /// listing comes back empty with no error, because OpenSSH's `sftp-server` leaves
+        /// out every name it cannot `lstat` (`SQ-091`). Three files are under the guard's
+        /// thresholds, so that listing taken at its word deletes every row at once. The
+        /// agent `lstat`s one of the names it knows instead, which fails
+        /// `PERMISSION_DENIED`, and the listing fails with it and keeps the rows. Once the
+        /// permission is back the helper's two readings agree, nothing is reported, and
+        /// every file still has the identifier it had.
+        @Test func j21AnEmptyListingOfADirectoryTheAccountCannotSearchDeletesNothing() async throws {
+            let harness = try ResilienceHarness(profile: .freeBSD)
+            do {
+                try await harness.start()
+                let host = harness.host
+                let files = ["docs/sub/c.txt", "docs/sub/d.txt", "docs/sub/e.txt"]
+                host.makeDirectory("docs/sub")
+                for file in files { host.writeFile(file, text: "\(file)\n") }
+                let base = harness.base
+                _ = try await harness.perform("sshdrive pin nas docs") {
+                    _ = try await base.control("pin", ["name": "nas", "path": "docs"])
+                }
+                let runtime = try await harness.currentRuntime()
+                try await harness.perform("listing docs") {
+                    for path in ["docs", "docs/sub"] {
+                        _ = await runtime.listOne(Data(path.utf8))
+                    }
+                }
+                let sent = try await harness.run(
+                    until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
+                    within: 130)
+                #expect(sent, "J21: the next cycle sent the helper the pin")
+                var identifiers: [String?] = []
+                for file in files { identifiers.append(await harness.indexRow(file)?.identifier) }
+                #expect(!identifiers.contains(nil), "J21: the files in docs/sub have rows")
+
+                let sweeps = host.sweepCount
+                host.sftp.clearRequestLog()
+                host.changeMode("docs/sub", to: 0o644)
+                let listed = try await harness.run(
+                    until: { host.sftp.requests.contains("opendir \(host.root)/docs/sub") },
+                    within: 10)
+                #expect(listed, "J21: the agent listed the directory on the helper's rescan")
+                try await harness.run(for: 5)
+                #expect(
+                    host.sftp.requests.contains { $0.hasPrefix("lstat \(host.root)/docs/sub/") },
+                    "J21: and asked about a name it knows: \(host.sftp.requests)")
+                var kept: [String?] = []
+                for file in files { kept.append(await harness.indexRow(file)?.identifier) }
+                #expect(kept == identifiers, "J21: the empty listing deleted nothing")
+
+                host.changeMode("docs/sub", to: 0o755)
+                try await harness.run(for: 10)
+                var after: [String?] = []
+                for file in files { after.append(await harness.indexRow(file)?.identifier) }
+                #expect(after == identifiers, "J21: every file keeps its identifier")
+                #expect(
+                    !host.helperEvents.contains { $0.hasPrefix("delete docs/sub") },
+                    "J21: the helper reported nothing gone: \(host.helperEvents)")
+                #expect(host.sweepCount == sweeps, "J21: with no sweep")
+                await Self.expectConverged(harness, "J21")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         /// The last `roots` line a helper on `host` read, or "" before the first.
         private static func lastRootsLine(_ host: FakeRemoteHost) -> String {
             host.helperRootsLines.last.map { String(decoding: $0, as: UTF8.self) } ?? ""

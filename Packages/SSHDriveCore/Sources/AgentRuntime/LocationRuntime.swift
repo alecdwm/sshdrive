@@ -628,6 +628,7 @@ public actor LocationRuntime {
                 }
             }
             entries = try await transport.readdir(directory)
+            if entries.isEmpty { try await confirmEmptyListing(of: containerRow) }
         } catch let error as SFTPError {
             throw LocationRuntime.mapped(error)
         } catch is CancellationError {
@@ -854,6 +855,28 @@ public actor LocationRuntime {
         }
 
         return result
+    }
+
+    /// The second question an empty listing asks (`SQ-091`). OpenSSH's `sftp-server`
+    /// `lstat`s every name `readdir` gives it and leaves out each one that fails, so a
+    /// directory the account cannot search lists as empty, with no error, and taken at its
+    /// word that listing deletes every row in it - at once, below the guard's thresholds.
+    /// So an empty listing of a directory the index holds names in `lstat`s one of them.
+    /// Without search permission on the directory that fails `PERMISSION_DENIED` whatever
+    /// the name, and the listing fails with it and keeps every row; so does any failure
+    /// other than `NO_SUCH_FILE`, since the listing could not be checked. A name that is
+    /// gone, or one that is there again, leaves the listing to say what it says.
+    private func confirmEmptyListing(of containerRow: IndexItem) async throws {
+        guard
+            let known = try index.childKeys(ofParent: containerRow.identifier)
+                .first(where: { $0.hidden != RowBuilder.hiddenLocalOnly }),
+            let path = try? RelativePath.fromIndexBytes(known.path)
+        else { return }
+        do {
+            _ = try await transport.lstat(path)
+        } catch SFTPError.noSuchFile {
+            return
+        }
     }
 
     /// A directory that is not a directory any more. Every row beneath it is deleted -

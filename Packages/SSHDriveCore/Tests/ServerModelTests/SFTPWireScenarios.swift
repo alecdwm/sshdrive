@@ -292,7 +292,7 @@ final class SFTPWireScenarios: XCTestCase {
 
     // MARK: - SQ-091: a directory the account cannot read or search
 
-    /// **J20** (`SQ-091`): OpenSSH's `sftp-server` makes the system calls a shell would.
+    /// **J20 / J21** (`SQ-091`): OpenSSH's `sftp-server` makes the system calls a shell would.
     /// A directory without read permission cannot be opened, and the listing fails
     /// `PERMISSION_DENIED`; the files in it can still be `lstat`ed by name. A directory
     /// without search permission opens, and lists as empty with no error, because the

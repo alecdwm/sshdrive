@@ -704,6 +704,19 @@ deletion early and holds none late (`R36`).
 A directory rename rewrites `held.dir` as well as `held.path` ([item index](item-index.md)), or
 the re-checks re-list a name that no longer exists and the holds never resolve.
 
+### An empty listing is asked a second question
+
+OpenSSH's `sftp-server` `lstat`s every name `readdir(3)` gives it and leaves out each one that
+fails, so a directory the account has no search permission on lists as empty, `.` and `..`
+included, with no error (`SQ-091`). Taken at its word, a `chmod a-x` on the server empties the
+directory in Finder, at once wherever it held fewer than 20 items. So a listing that comes back
+empty for a directory the index holds names in `lstat`s one of them. Without search permission
+that fails `PERMISSION_DENIED` whatever the name, and the listing fails with it and keeps every row.
+`NO_SUCH_FILE` lets the empty listing stand, and so does an `lstat` that finds the name, which has
+been made again since the listing; any other failure fails the listing, which could not be checked.
+A directory without read permission needs no second question: its `opendir` fails
+`PERMISSION_DENIED`.
+
 `sshdrive status` shows "14 deletion(s) held in Photos, re-check at 14:32";
 `sshdrive accept-deletions <name> [path]` applies them now. The time is the earliest re-check
 booked for that directory's rows, placed on the wall clock as it reads now. A booked re-check

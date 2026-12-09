@@ -685,6 +685,7 @@ fault they apply.
 | J18 | A relayed line that finds no reader |
 | J19 | The wrapper's last kill ends a wrapper that leads its group |
 | J20 | The helper rescans a directory it cannot read |
+| J21 | An empty listing of a directory the account cannot search deletes nothing |
 
 ### K - transport and `ssh`
 
