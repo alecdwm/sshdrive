@@ -693,6 +693,7 @@ fault they apply.
 | J22 | The helper rescans what its content sweep could not read |
 | J23 | `sshdrive-helper sweep` names what it could not read |
 | J24 | The helper asks the open, not `access(2)`, before a rescan |
+| J25 | A directory that appears where it cannot be listed is rescanned once it can |
 
 ### K - transport and `ssh`
 

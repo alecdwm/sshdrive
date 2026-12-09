@@ -641,12 +641,15 @@ plus a heartbeat every 15 s, and four more lines:
     - The inotify build names every entry whatever the directory's mode, but the agent learns
       about a new name by listing the directory, and that listing fails while the account
       cannot read or search it. A directory a change arrived in meanwhile is reported this way
-      once the account can.
+      once the account can. So is a directory that appears inside a recursive root, or one
+      under it, that the walk reporting what it already holds could not read.
     - A watch refused for want of permission - on a directory without read permission, or one
       under a directory without search permission - or for want of watches or descriptors
       (`SQ-092`, [kqueue](#freebsd-kqueue-plus-a-sweep)) is tried again, and once it is in
       place the directory and every directory under it that a recursive watch then reaches
-      are reported this way: nothing saw what changed in them before.
+      are reported this way: nothing saw what changed in them before. The inotify build
+      reports each once the account can also search it: `inotify_add_watch` asks only for
+      read permission, and a listing needs both.
     - The kqueue build's 60 s sweep cannot see below a directory it cannot read or search, and
       its window moves on, so once the account can read such a directory again, it and every
       watched directory under it are reported this way
@@ -656,10 +659,9 @@ plus a heartbeat every 15 s, and four more lines:
       nothing on the watch below it. So every 15 s the helper tries the refused watches
       again, the kqueue build reads again each directory whose last reading was not
       complete and each one its sweep could not read, and the inotify build asks again
-      about each directory a change arrived in while the account could not read it. Both
-      builds decide whether the account can read a directory by opening it and looking a
-      name up in it, as the listing will, and not with `access(2)`, which can grant what
-      the open refuses (`SQ-094`).
+      about each directory it owes this report. Both builds decide whether the account
+      can read a directory by opening it and looking a name up in it, as the listing
+      will, and not with `access(2)`, which can grant what the open refuses (`SQ-094`).
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition
