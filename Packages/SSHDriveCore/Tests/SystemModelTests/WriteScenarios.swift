@@ -138,9 +138,9 @@ final class WriteScenarios: XCTestCase {
     /// `MQ-014`: it is retried **for ever** with no alert, on the measured 0 s / 0.04 s /
     /// 5 s / 15 s backoff; the caller was told it succeeded, the item stays in the mount,
     /// and `enumeratorForPendingItems` stays empty. So a refusal that is not about to
-    /// resolve itself is a permanent invisible loop, which is why a `.filenameCollision`
-    /// is answered only where the conflict path is about to rename our file away
-    /// (docs/design/writes.md).
+    /// resolve itself is a permanent invisible loop, which is why the agent answers a
+    /// create at a taken name with an item and a conflict copy instead
+    /// (docs/design/writes.md#a-name-the-server-already-holds).
     func testD3_AStandingFilenameCollisionIsAnInvisibleForeverLoop() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
@@ -194,10 +194,12 @@ final class WriteScenarios: XCTestCase {
     /// on the server.
     ///
     /// `MQ-080`: the system does not lose the edit - it re-offers it as a
-    /// **`createItem`** of the same name, which then collides with the path that is still
-    /// there and is retried for ever (`MQ-014`), invisibly. That is why the mass-deletion
-    /// guard (docs/design/change-detection.md) holds pending items and their ancestors
-    /// rather than reporting them deleted.
+    /// **`createItem`** of the same name, which meets the path that is still there. The
+    /// model's agent answers that create `.filenameCollision`, which the system retries
+    /// for ever (`MQ-014`), invisibly; the agent itself writes the edit beside the
+    /// server's file as a conflict copy (D20), kept but under another name and
+    /// identifier. That is why the mass-deletion guard (docs/design/change-detection.md)
+    /// holds pending items and their ancestors rather than reporting them deleted.
     func testD4_APendingEditOnADeletedItemComesBackAsACollidingCreate() throws {
         let harness = try ScenarioHarness()
         let original = try harness.serverCreates("edit.txt")

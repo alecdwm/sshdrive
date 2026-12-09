@@ -16,7 +16,8 @@ Some server names are recorded in the index but not shown. Their `hidden` value 
 | `2` | name collision (below) |
 | `3` | local-only item, such as `.DS_Store` ([below](#ds-store)) |
 
-- **Hidden names hold their slot.** A create or rename to one fails with `.filenameCollision`.
+- **Hidden names hold their slot.** A rename to one fails with `.filenameCollision`, and a create
+  there is written beside it as a conflict copy ([writes](writes.md#a-name-the-server-already-holds)).
 - **`sshdrive status` lists them** under "not shown" with the reason, so the user can rename them
   server-side.
 

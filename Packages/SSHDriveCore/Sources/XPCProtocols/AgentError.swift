@@ -11,8 +11,9 @@ public enum SSHDriveAgentError: Int, Sendable {
     case notAuthenticated = 2
     /// The item has no row, and the index is known to be complete.
     case noSuchItem = 3
-    /// A name held by a hidden symlink or by a collision
-    /// (docs/design/names-and-attributes.md, docs/design/symlinks.md).
+    /// A rename onto a name the server already holds, a hidden one's included
+    /// (docs/design/names-and-attributes.md, docs/design/symlinks.md). A create at a
+    /// taken name gets a conflict copy instead (docs/design/writes.md).
     case filenameCollision = 4
     /// A bare FAILURE followed by a statvfs that showed the filesystem full or over quota.
     case insufficientQuota = 5

@@ -85,12 +85,12 @@ public struct MassDeletionGuard: Sendable {
     /// lose the edit: the system keeps the local content and re-offers it - but as a
     /// **`createItem`** rather than the `modifyItem` it was. Because the path is still
     /// there on the server (the deletion was wrong, which is the case the guard exists
-    /// for), that create is answered `.filenameCollision`, and the system retries a
-    /// collided create for ever with no alert (docs/design/writes.md). The user's edit
-    /// then sits
-    /// in the mount, never reaches the server, and nothing ever resolves it. So a pending
-    /// item is held whatever the counts say, and stays held until the pending edit
-    /// resolves - the two re-checks do not release it.
+    /// for), that create meets the server's file, and the agent answers it with the
+    /// server's item and writes the edit beside it as a conflict copy
+    /// (docs/design/writes.md). The edit survives, but under another name, and the item
+    /// comes back under a new identifier without its pin. So a pending item is held
+    /// whatever the counts say, and stays held until the pending edit resolves - the two
+    /// re-checks do not release it.
     public static func evaluate(_ input: Input) -> Decision {
         // A listing infers the deletion of a *directory*, not of the file inside it: an
         // `rm -rf Photos` on the server reaches the guard as one missing path, `Photos`,

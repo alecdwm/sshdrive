@@ -94,11 +94,14 @@ A hidden link still occupies its name on the server, so a Mac-side create or ren
 must not silently replace it.
 
 - **Known hidden links.** They are recorded in the index when their directory is enumerated
-  (`hidden = 1`), and the parent of any new item has necessarily been enumerated. A `createItem` or
-  a rename/move consults the index first, and a name held by a hidden link fails at once with
+  (`hidden = 1`), and the parent of any new item has necessarily been enumerated. A rename/move
+  consults the index first, and a name held by a hidden link fails at once with
   `.filenameCollision`. The system keeps the item local with an error badge and Finder's "name
   already in use" message; `sshdrive status` lists it under sync errors as "name taken by a hidden
   symlink on the server".
+- **A create** meets the link on the server, through the non-overwriting create, and the Mac's
+  item is written beside it as a conflict copy, which is the answer: the link keeps its name and
+  stays hidden ([writes](writes.md#a-name-the-server-already-holds)).
 - **Links that appeared after the last enumeration** are caught by the server, through the
   non-overwriting `rename` every create and move ends with ([writes](writes.md)). The `modifyItem`
   content path `lstat`s before uploading, so a known file that has since become a link is noticed

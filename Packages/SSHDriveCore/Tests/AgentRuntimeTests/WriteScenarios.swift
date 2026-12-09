@@ -390,7 +390,8 @@ extension AgentScenarios {
         ///
         /// - OpenSSH refuses, as `link` + `unlink` does. The refusal is a bare `FAILURE`
         ///   with no errno (`SQ-028`), so the agent asks the second question - an `lstat`
-        ///   of the destination - before it says `.filenameCollision`.
+        ///   of the destination - before it takes the name as taken, which it settles
+        ///   with a conflict copy of ours beside the bystander's file (D20).
         /// - a server whose plain `rename` overwrites would eat the bystander's file, so
         ///   every create there gets an `lstat` preflight instead and never reaches the
         ///   rename at all.
@@ -416,24 +417,24 @@ extension AgentScenarios {
                 wire.plantOnNextMiss(of: "new.txt") { server.put("new.txt", contents: bystander) }
                 server.clearRequestLog()
 
-                do {
-                    _ = try await runtime.createItem(
-                        parentIdentifier: IndexWriter.rootIdentifier,
-                        filename: "new.txt",
-                        isDirectory: false,
-                        symlinkTarget: nil,
-                        contents: try Self.handle(
-                            harness, name: "d10-create", bytes: Data("ours".utf8)))
-                    Issue.record("a taken name must not be taken again")
-                } catch {
-                    #expect(
-                        (error as NSError).code == SSHDriveAgentError.filenameCollision.rawValue,
-                        "SQ-028: the second question is what turns a bare FAILURE into a collision")
-                }
+                let created = try await runtime.createItem(
+                    parentIdentifier: IndexWriter.rootIdentifier,
+                    filename: "new.txt",
+                    isDirectory: false,
+                    symlinkTarget: nil,
+                    mayAlreadyExist: false,
+                    contents: try Self.handle(
+                        harness, name: "d10-create", bytes: Data("ours".utf8)))
+                #expect(
+                    created.snapshot?.size == Int64(bystander.count) && created.madeConflictCopy,
+                    "SQ-028: the second question is what tells a taken name from a failure")
 
                 #expect(
                     server.contents(of: "new.txt") == bystander,
                     "SQ-034: the file that was there is still there")
+                let copy = try #require(
+                    server.names(in: "").first { $0.hasPrefix("new (conflicted copy from ") })
+                #expect(server.contents(of: copy) == Data("ours".utf8), "and ours is beside it")
                 #expect(
                     server.names(in: "").allSatisfy { !$0.hasPrefix(".sshdrive-upload-") },
                     "and the upload took its temp file with it")
@@ -582,15 +583,16 @@ extension AgentScenarios {
         ///
         /// `reimportItems(below:)` offers every item under the directory as a `createItem`
         /// with `NSFileProviderCreateItemMayAlreadyExist`. Answered `.filenameCollision`,
-        /// as an ordinary create of a taken name is, each one is retried for ever
-        /// (`MQ-014`). `ReimportMatch` decides instead (docs/design/writes.md): a
+        /// each one would be retried for ever (`MQ-014`). `ReimportMatch` decides
+        /// instead (docs/design/writes.md): a
         /// directory, a dataless file and a file whose size and mtime match the server's
         /// are the server's item; a file that matches the row but not the server is the
         /// server's item, fetched; a file that matches neither goes beside it as a conflict
         /// copy first, and so does a link with another target; a dataless file the server
         /// no longer has is refused; a file with content that the server does not have is
-        /// created, under the identifier of a row still at its path; and a name another
-        /// kind of item holds is still a collision.
+        /// created, under the identifier of a row still at its path; and a file offered
+        /// where the server has a directory goes beside it as a conflict copy, which is
+        /// the answer.
         @Test func d17AReimportedItemIsTheServersAndAnEditIsKept() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
@@ -741,13 +743,20 @@ extension AgentScenarios {
                 try await fake.readlink(try RelativePath.fromIndexBytes(linkCopy.path))
                     == "stale.txt")
 
-            // Another kind of item at the name is still a collision.
-            do {
-                _ = try await offer("kind", bytes: "a file where the server has a directory")
-                Issue.record("D17: a file offered over a directory must not be taken")
-            } catch {
-                #expect((error as NSError).code == SSHDriveAgentError.filenameCollision.rawValue)
-            }
+            // Another kind of item at the name: the disk's file goes beside it as a
+            // conflict copy, which is the answer, and the directory is left as it was.
+            let kind = try await row("kind")
+            let kindResult = try await offer(
+                "kind", bytes: "a file where the server has a directory")
+            let kindCopy = try #require(kindResult.snapshot)
+            let kindCopyPath = String(decoding: kindCopy.pathBytes, as: UTF8.self)
+            #expect(kindCopyPath.hasPrefix("Docs/kind (conflicted copy from "))
+            #expect(kindResult.madeConflictCopy && !kindResult.shouldFetchContent)
+            #expect(
+                try await server(kindCopyPath)
+                    == Data("a file where the server has a directory".utf8))
+            #expect(try await fake.lstat(try RelativePath(string: "Docs/kind")).type == .directory)
+            #expect(try await row("kind").identifier == kind.identifier)
 
             // Only what changed has an anchor: the newer file, the copies, the file
             // created again and the new one. The directory the server changed is one of
@@ -758,6 +767,7 @@ extension AgentScenarios {
             #expect(
                 anchored.isSuperset(of: [
                     stale.identifier, copy.identifier, linkCopy.identifier, removed.identifier,
+                    kindCopy.identifier,
                 ]))
             #expect(anchored.isDisjoint(with: [same.identifier, dataless.identifier, link.identifier]))
         }
@@ -828,6 +838,245 @@ extension AgentScenarios {
                 contents: try Self.handle(harness, name: "d19-empty", bytes: Data()))
             #expect(emptied.snapshot.size == 0)
             #expect(try await fake.read(readme, offset: 0, length: nil) == Data())
+        }
+
+        // MARK: - D20: a create at a name the server holds is the server's item
+
+        /// **D20** (`MQ-014`, `MQ-093`) - a create at a name the server already holds is
+        /// answered with the server's item, and nothing of either side is lost.
+        ///
+        /// Something made the name on the server after the Mac listed the folder, so the
+        /// create's own `rename` or `mkdir` is refused. Answered `.filenameCollision`, the
+        /// create would be retried for ever, and the Mac's file stranded under a name that
+        /// looks synced; answered with the collision error that carries the server's item,
+        /// the system renames the server's item (`MQ-014`, `MQ-093`). So the agent answers
+        /// it itself (docs/design/writes.md#a-name-the-server-already-holds): a file unlike
+        /// the server's is written beside it as a conflict copy and the server's file is
+        /// the answer, fetched; a file of the server's size and mtime is the server's file;
+        /// a directory is the server's directory, and what the Mac creates in it lands
+        /// there. Nothing on the server is renamed or replaced.
+        @Test func d20ACreateAtANameTheServerHoldsIsTheServersItem() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            try await fake.apply(
+                .createDirectory(path: try RelativePath(string: "Docs"), mode: 0o755))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (docs, _) = try await runtime.identifier(forPath: "Docs")
+            _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+
+            // Made on the server after the Mac listed the folder: the index has no row
+            // for any of them.
+            let report = Data("the server's report".utf8)
+            let same = Data("the same bytes".utf8)
+            for (name, bytes) in [("report.txt", report), ("same.txt", same)] {
+                try await fake.apply(
+                    .createFile(
+                        path: try RelativePath(string: "Docs/\(name)"), contents: bytes,
+                        mode: 0o644))
+            }
+            try await fake.apply(
+                .createDirectory(path: try RelativePath(string: "Docs/Photos"), mode: 0o755))
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Docs/Photos/server.jpg"),
+                    contents: Data("the server's photo".utf8), mode: 0o644))
+            let before = Set(try await fake.dump().map(\.path.description))
+            let lastAnchor = try await runtime.dumpAnchors(limit: 1).first?.sequence ?? 0
+
+            func create(
+                _ name: String, in parent: String? = nil, directory: Bool = false,
+                bytes: Data? = nil, mtime: Int64? = nil
+            ) async throws -> LocationRuntime.CreateResult {
+                try await runtime.createItem(
+                    parentIdentifier: parent ?? docs, filename: name, isDirectory: directory,
+                    symlinkTarget: nil, modificationDate: mtime, mayAlreadyExist: false,
+                    contents: try bytes.map { try Self.handle(harness, name: "d20-\(name)", bytes: $0) })
+            }
+            func server(_ path: String) async throws -> Data {
+                try await fake.read(try RelativePath(string: path), offset: 0, length: nil)
+            }
+
+            // A file unlike the server's: the Mac's bytes go beside it, and the answer is
+            // the server's file, which the system then fetches.
+            let mine = Data("the Mac's report".utf8)
+            let reportResult = try await create("report.txt", bytes: mine)
+            let reportRow = try await runtime.identifier(forPath: "Docs/report.txt").row
+            #expect(reportResult.snapshot?.identifier == reportRow.identifier)
+            #expect(
+                reportResult.snapshot?.size == Int64(report.count),
+                "D20: the server's file is the answer")
+            #expect(reportResult.shouldFetchContent, "D20: and the system fetches its content")
+            #expect(reportResult.madeConflictCopy)
+            #expect(try await server("Docs/report.txt") == report, "D20: nothing is replaced")
+            let copy = try #require(
+                try await runtime.dumpIndex().first {
+                    String(decoding: $0.path, as: UTF8.self)
+                        .hasPrefix("Docs/report (conflicted copy from ")
+                })
+            #expect(
+                try await server(String(decoding: copy.path, as: UTF8.self)) == mine,
+                "D20: the Mac's bytes are on the server, beside the server's")
+
+            // The server's size and mtime: the server's file, nothing written beside it
+            // and nothing fetched.
+            let sameMtime = try await fake.lstat(try RelativePath(string: "Docs/same.txt")).mtime
+            let sameResult = try await create("same.txt", bytes: same, mtime: sameMtime)
+            #expect(
+                sameResult.snapshot?.identifier
+                    == (try await runtime.identifier(forPath: "Docs/same.txt")).identifier)
+            #expect(!sameResult.shouldFetchContent && !sameResult.madeConflictCopy)
+
+            // A directory is the server's directory, and what the Mac creates in it lands
+            // beside what the server has there.
+            let photos = try await create("Photos", directory: true)
+            let photosRow = try await runtime.identifier(forPath: "Docs/Photos").row
+            #expect(photos.snapshot?.identifier == photosRow.identifier)
+            #expect(!photos.madeConflictCopy && !photos.shouldFetchContent)
+            let child = try await create(
+                "mac.jpg", in: photosRow.identifier, bytes: Data("the Mac's photo".utf8))
+            #expect(
+                child.snapshot.map { String(decoding: $0.pathBytes, as: UTF8.self) }
+                    == "Docs/Photos/mac.jpg")
+            #expect(try await server("Docs/Photos/mac.jpg") == Data("the Mac's photo".utf8))
+            #expect(try await server("Docs/Photos/server.jpg") == Data("the server's photo".utf8))
+
+            // Nothing was renamed or removed: every name the server had is still there,
+            // and the only new ones are the copy and the Mac's photo.
+            let after = Set(try await fake.dump().map(\.path.description))
+            #expect(
+                after.subtracting(before)
+                    == [String(decoding: copy.path, as: UTF8.self), "Docs/Photos/mac.jpg"])
+            #expect(
+                try await server("Docs/same.txt") == same,
+                "D20: and the server's same-sized file is untouched")
+
+            // The server's items the Mac had not been given and the copy have anchors, so
+            // the working set reports them.
+            let anchored = Set(
+                try await runtime.dumpAnchors(limit: 1000)
+                    .filter { $0.sequence > lastAnchor }.map(\.identifier))
+            #expect(
+                anchored.isSuperset(of: [
+                    reportRow.identifier, copy.identifier, photosRow.identifier,
+                ]))
+        }
+
+        // MARK: - D21: a create the server's item cannot answer goes beside it
+
+        /// **D21** (`MQ-014`, `MQ-093`) - a create at a name the server holds with
+        /// another kind of item, or with one the Mac is not shown, is written beside it as
+        /// a conflict copy, which is the answer.
+        ///
+        /// The server's item cannot answer such a create: one of another kind would have
+        /// the system turn the Mac's item into it, and a link out of the share is not the
+        /// Mac's to see (docs/design/writes.md#a-name-the-server-already-holds). So a file
+        /// where the server has a directory, a directory where it has a file - and what
+        /// the Mac then creates in that directory - and a file at the name of a link that
+        /// leaves the share all go beside the server's item, under the conflict copy's
+        /// name, which the system gives the Mac's item on disk (`MQ-093`), and the server's
+        /// item keeps its name; the link stays hidden. The name of a hidden link the server
+        /// no longer has is free: the create takes it, and the hidden row goes.
+        @Test func d21ACreateTheServersItemCannotAnswerGoesBesideIt() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            try await fake.apply(
+                .createDirectory(path: try RelativePath(string: "Docs"), mode: 0o755))
+            // Two links out of the share, which the listing records and does not show.
+            for name in ["passwd", "shadow"] {
+                try await fake.apply(
+                    .createSymlink(
+                        path: try RelativePath(string: "Docs/\(name)"), target: "/etc/\(name)"))
+            }
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (docs, _) = try await runtime.identifier(forPath: "Docs")
+            _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+            let passwd = try await runtime.identifier(forPath: "Docs/passwd").row
+            let shadow = try await runtime.identifier(forPath: "Docs/shadow").row
+            #expect(passwd.hidden == RowBuilder.hiddenEscapingLink)
+            #expect(shadow.hidden == RowBuilder.hiddenEscapingLink)
+
+            // Made on the server after the listing, and one link gone from it that no
+            // listing has seen go.
+            try await fake.apply(
+                .createDirectory(path: try RelativePath(string: "Docs/build"), mode: 0o755))
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Docs/build/out.o"),
+                    contents: Data("object".utf8), mode: 0o644))
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Docs/notes"),
+                    contents: Data("the server's notes".utf8), mode: 0o644))
+            try await fake.apply(
+                .delete(path: try RelativePath(string: "Docs/shadow"), recursive: false))
+
+            func create(
+                _ name: String, in parent: String? = nil, directory: Bool = false,
+                bytes: Data? = nil
+            ) async throws -> LocationRuntime.CreateResult {
+                try await runtime.createItem(
+                    parentIdentifier: parent ?? docs, filename: name, isDirectory: directory,
+                    symlinkTarget: nil, mayAlreadyExist: false,
+                    contents: try bytes.map { try Self.handle(harness, name: "d21-\(name)", bytes: $0) })
+            }
+            func server(_ path: String) async throws -> Data {
+                try await fake.read(try RelativePath(string: path), offset: 0, length: nil)
+            }
+            func path(of result: LocationRuntime.CreateResult) throws -> String {
+                String(decoding: try #require(result.snapshot).pathBytes, as: UTF8.self)
+            }
+
+            // A file where the server has a directory: the Mac's file is the copy, and
+            // the answer; the directory is left as it was and reported beside it.
+            let mine = Data("the Mac's build".utf8)
+            let fileOverDirectory = try await create("build", bytes: mine)
+            let fileCopy = try path(of: fileOverDirectory)
+            #expect(fileCopy.hasPrefix("Docs/build (conflicted copy from "), "D21: \(fileCopy)")
+            #expect(try await server(fileCopy) == mine)
+            #expect(fileOverDirectory.madeConflictCopy && !fileOverDirectory.shouldFetchContent)
+            #expect(try await server("Docs/build/out.o") == Data("object".utf8))
+            #expect(try await runtime.identifier(forPath: "Docs/build").row.type == "directory")
+
+            // A directory where the server has a file: the copy is a directory, and what
+            // the Mac creates in it lands in the copy.
+            let directoryOverFile = try await create("notes", directory: true)
+            let directoryCopy = try path(of: directoryOverFile)
+            #expect(directoryCopy.hasPrefix("Docs/notes (conflicted copy from "))
+            #expect(directoryOverFile.snapshot?.isDirectory == true)
+            #expect(
+                try await fake.lstat(try RelativePath(string: directoryCopy)).type == .directory)
+            let inside = try await create(
+                "todo.txt", in: directoryOverFile.snapshot?.identifier,
+                bytes: Data("inside".utf8))
+            #expect(try path(of: inside) == "\(directoryCopy)/todo.txt")
+            #expect(try await server("\(directoryCopy)/todo.txt") == Data("inside".utf8))
+            #expect(try await server("Docs/notes") == Data("the server's notes".utf8))
+
+            // A file at the name of a link out of the share: beside it, and the link keeps
+            // its name and stays hidden.
+            let overLink = try await create("passwd", bytes: Data("the Mac's passwd".utf8))
+            #expect(try path(of: overLink).hasPrefix("Docs/passwd (conflicted copy from "))
+            #expect(try await fake.readlink(try RelativePath(string: "Docs/passwd")) == "/etc/passwd")
+            let stillHidden = try await runtime.identifier(forPath: "Docs/passwd").row
+            #expect(stillHidden.identifier == passwd.identifier)
+            #expect(stillHidden.hidden == RowBuilder.hiddenEscapingLink, "D21: still not shown")
+
+            // The name of a hidden link the server has given up is the Mac's.
+            let freed = try await create("shadow", bytes: Data("the Mac's shadow".utf8))
+            #expect(try path(of: freed) == "Docs/shadow")
+            #expect(!freed.madeConflictCopy)
+            #expect(try await server("Docs/shadow") == Data("the Mac's shadow".utf8))
+            let taken = try await runtime.identifier(forPath: "Docs/shadow").row
+            #expect(taken.hidden == 0 && taken.identifier != shadow.identifier)
+            #expect(try await runtime.row(identifier: shadow.identifier) == nil)
         }
 
         // MARK: - G10: the transfer scheduler

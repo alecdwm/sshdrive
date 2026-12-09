@@ -367,7 +367,7 @@ public actor RemoteWriter {
 
     /// Tries the conflict copy's name and then the same name with a counter, until
     /// `place` takes one. `place` must refuse a name that is taken, with the bare
-    /// `FAILURE` a non-overwriting `rename` or a `symlink` answers.
+    /// `FAILURE` a non-overwriting `rename`, a `symlink` or a `mkdir` answers.
     private func placeConflictCopy(
         beside path: RelativePath, place: (RelativePath) async throws -> Void
     ) async throws -> RelativePath {
@@ -399,8 +399,9 @@ public actor RemoteWriter {
     }
 
     /// Writes bytes from the Mac beside `path` as its conflict copy, through a temp file,
-    /// and leaves `path` alone: a reimported file whose content on disk may be an edit
-    /// the server never saw (docs/design/writes.md). Returns the copy and its `lstat`.
+    /// and leaves `path` alone: a file created or reimported at a name the server holds,
+    /// whose content may be the user's own (docs/design/writes.md). Returns the copy and
+    /// its `lstat`.
     public func uploadConflictCopy(
         beside path: RelativePath,
         mode: UInt32,
@@ -428,9 +429,10 @@ public actor RemoteWriter {
         return (copy, try await transport.lstat(copy))
     }
 
-    /// A link target from the Mac that the server's link at `path` does not have, kept
-    /// as a link of its own beside it, under the conflict copy's name. The target passes
-    /// the same lexical check as `makeSymlink`.
+    /// A link from the Mac that cannot take `path` - the server's link there has another
+    /// target, or another item holds the name - kept as a link of its own beside it,
+    /// under the conflict copy's name. The target passes the same lexical check as
+    /// `makeSymlink`.
     public func symlinkConflictCopy(
         target: String, beside path: RelativePath, roots: SymlinkPolicy.Roots
     ) async throws -> (copy: RelativePath, attributes: SFTPFileAttributes) {
@@ -443,6 +445,17 @@ public actor RemoteWriter {
         }
         let copy = try await placeConflictCopy(beside: path) { candidate in
             try await self.transport.symlink(target: checked, at: candidate)
+        }
+        return (copy, try await transport.lstat(copy))
+    }
+
+    /// A directory from the Mac whose name the server holds with another kind of item,
+    /// made beside it under the conflict copy's name.
+    public func makeDirectoryConflictCopy(
+        beside path: RelativePath, mode: UInt32
+    ) async throws -> (copy: RelativePath, attributes: SFTPFileAttributes) {
+        let copy = try await placeConflictCopy(beside: path) { candidate in
+            try await self.transport.mkdir(candidate, mode: mode)
         }
         return (copy, try await transport.lstat(copy))
     }

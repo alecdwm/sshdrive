@@ -30,22 +30,24 @@ The temp name is `<dir>/.sshdrive-upload-<mac8>-<uuid>`, in the destination's ow
 The plain SFTP `rename` does not overwrite. OpenSSH's `process_rename` implements it as `link` +
 `unlink`, so it fails atomically if anything now holds the name (a hidden link, a collision, a
 file created meanwhile). On a filesystem without hard links it falls back to `stat` + `rename`,
-which still refuses an existing name, with a race between the two calls.
+which still refuses an existing name, with a race between the two calls. A directory or a link is
+made with `mkdir` or `symlink`, which refuse a taken name the same way.
 
 Either way the refusal arrives as a bare `FAILURE` ([the SFTP client](sftp.md)). The agent
 `lstat`s the destination to confirm it:
 
-| `lstat` of the destination | Reported as |
+| `lstat` of the destination | What follows |
 |---|---|
-| something is there | `.filenameCollision` |
+| something is there | the create is settled as [a name the server already holds](#a-name-the-server-already-holds) |
 | nothing is there | an ordinary sync error |
 
-!!! warning "`.filenameCollision` is not a standing refusal"
+!!! warning "`.filenameCollision` does not settle a create"
     The system draws no alert for it, puts nothing in the pending set, and retries the create on a
-    doubling backoff for ever (`MQ-014`). It may only be answered when the name is about to stop
-    being taken - the [conflict copy](#conflicts), which moves our own file aside. Used as a
-    permanent refusal it is the `.Trash` loop of
-    [names and attributes](names-and-attributes.md#no-trash) again.
+    doubling backoff for ever (`MQ-014`); once a listing shows the server's item it renames the
+    Mac's file on disk and goes on offering the create under the old name, which never uploads
+    (`MQ-093`). Used as a refusal it is the `.Trash` loop of
+    [names and attributes](names-and-attributes.md#no-trash) again. The collision error that
+    carries the server's item does settle it, by renaming the **server's** item (`MQ-093`).
 
 **Servers whose plain `rename` overwrites.** Servers that are not OpenSSH may overwrite. The probe
 tests this once, in the location root (`SQ-034`); where it overwrites, every create and rename gets
@@ -166,6 +168,45 @@ This mirrors Dropbox and OneDrive and never loses data. The last two steps are w
 The check-then-rename is not atomic. A remote write landing in that one round trip is lost, as it
 would be between any two SFTP clients.
 
+## A name the server already holds
+
+A create meets a taken name when something made the name on the server after the Mac last listed
+the folder, or when the server holds it with an item the Mac is not shown: a link out of the share,
+or a name only case or normalisation tells from another
+([names and attributes](names-and-attributes.md)). A create at a name the Mac's own item has just
+left is not one of them: the system sends that item's `deleteItem` or rename first, and the create
+once it has returned (`MQ-095`).
+
+Neither collision error settles it ([creating](#creating)), so the agent answers the create itself.
+It `lstat`s the name, and `ReimportMatch` decides by the rules of a
+[reimported item](#reimported-items), with no row to compare, since the Mac's item is new:
+
+| The Mac creates | The server holds | Answer |
+|---|---|---|
+| a directory | a directory | the server's item, and what the Mac creates in it lands there; what the server holds in it reaches the Mac with the next cycle of change detection (`MQ-093`) |
+| a file of the server's size and mtime | a file | the server's item |
+| any other file | a file | a conflict copy of the Mac's bytes, then the server's item with `shouldFetchContent` |
+| a link to the server link's target | a link | the server's item |
+| a link to another target | a link | a conflict copy of the Mac's link, then the server's item |
+| anything | another kind of item, or one the Mac is not shown | the Mac's item as a conflict copy, which is the answer |
+
+Nothing on the server is renamed, replaced or removed, and nothing the Mac made is lost. The copy
+is named and placed as a save's is ([conflicts](#conflicts)), a directory's included, and the
+working set is signalled for it. A server's item the Mac has not been given gets a row and an
+anchor as well, so Finder shows the two side by side.
+
+Where the server's item is the answer, the system keeps the Mac's item under the server's
+identifier and fetches the server's content in place of the Mac's. Where the copy is the answer,
+the system renames the Mac's item on disk to the copy's name (`MQ-093`), and what the Mac creates
+in a directory answered that way lands in the copy. The server's item cannot be the answer there:
+one of another kind would have the system turn the Mac's item into it, and one the Mac is not
+shown is not the Mac's to see. A hidden name the server has given up is free: the create takes it,
+and the hidden row goes.
+
+The `lstat` is not atomic with the create. A name that is free when the agent looks and taken
+again before its create lands is answered `.filenameCollision`, and the system's next retry
+settles it.
+
 ## Reimported items
 
 After `reimportItems(below:)`, or once the system has lost its synchronisation state (a restored
@@ -180,15 +221,18 @@ its children (`MQ-089`). Apple's contract for the option:
 - the contents URL is nil for a file that is dataless on disk. A downloaded file comes with one,
   an empty file included.
 
-Answered like an ordinary create, a taken name is `.filenameCollision`, retried for ever
-(`MQ-014`), and nothing below the directory is offered while its create fails. So the agent
-`lstat`s the path first and `ReimportMatch` decides:
+A taken name answered `.filenameCollision` would be retried for ever (`MQ-014`), and nothing below
+the directory is offered while its create fails. So the agent `lstat`s the path before anything is
+written, since a dataless file has nothing to write, and `ReimportMatch` decides by the rules of
+[a name the server already holds](#a-name-the-server-already-holds), with the row to compare as
+well:
 
 | On disk | On the server | Answer |
 |---|---|---|
 | a dataless file | nothing | no item: the system removes the placeholder |
 | anything else | nothing | the ordinary create, under the identifier of a row still at the path |
-| anything | another kind of item, or a name the Mac is not shown | `.filenameCollision` |
+| a dataless file | another kind of item, or a name the Mac is not shown | no item: the system removes the placeholder |
+| anything else | another kind of item, or a name the Mac is not shown | the disk's item as a conflict copy, which is the answer |
 | a directory | a directory | the server's item |
 | a dataless file | a file | the server's item |
 | a file of the server's size and mtime | a file | the server's item |

@@ -15,8 +15,9 @@ import SFTP
 /// **Names that are not valid UTF-8 are hidden the same way,** which is why the index
 /// stores names as bytes (docs/design/item-index.md).
 ///
-/// **Hidden names hold their slot:** a create or rename to one of them fails with
-/// `.filenameCollision`, which is what `LocationRuntime` checks before a create.
+/// **Hidden names hold their slot:** a rename to one of them fails with
+/// `.filenameCollision`, which is what `LocationRuntime` checks before a rename, and a
+/// create there is written beside it as a conflict copy (docs/design/writes.md).
 ///
 /// Four kinds of entry get no row at all rather than a hidden one, because they are not
 /// items the Mac ever sees: `.` and `..`, anything that is not a file, directory or
