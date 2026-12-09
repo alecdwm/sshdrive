@@ -413,6 +413,9 @@ it**.
    clears it.
 4. If the extension was closed in step 1, ask it to reopen.
 
+`sshdrive status` names the restore, or the emptied index, and what the walk after it did, until
+the location next starts ([the CLI](cli.md#how-status-is-built)).
+
 Replacing the file at the path is wrong twice over: the `-wal` and `-shm` sidecars belong to the old
 inode, so a stale WAL would be replayed into the new file on first open; and the extension's
 reader, which holds the database open across calls, would keep reading the unlinked file.
