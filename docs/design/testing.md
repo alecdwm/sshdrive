@@ -737,6 +737,7 @@ fault they apply.
 | K12 | The server is identified |
 | K13 | A dying connection records no budget |
 | K14 | An abrupt loss makes the cached budget suspect |
+| K15 | A child holds only its own stdin, stdout and stderr |
 
 ### L - paths, names and attributes
 

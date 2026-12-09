@@ -155,6 +155,27 @@ public enum Spawn {
             posix_spawn_file_actions_addclose(&actions, errPipe[0])
             posix_spawn_file_actions_addclose(&actions, errPipe[1])
         }
+        // The child holds these three and no other descriptor of ours. Anything else open
+        // here when it is spawned would reach it: our ends of other channels' pipes, and
+        // both ends of a pipe another thread is setting up for a child of its own. A pipe
+        // end held by a second child keeps the pipe open for as long as that child runs,
+        // and a channel's end of file, or the end of the input written to it, then waits
+        // for a process that has nothing to do with it (K15).
+        #if canImport(Darwin)
+            // `POSIX_SPAWN_CLOEXEC_DEFAULT`, among the flags below, closes in the child
+            // every descriptor these actions do not name, the standard three included.
+            // So a standard descriptor the child shares with this process is named as
+            // well, and only while it is open: naming a closed one fails the spawn.
+            let shared: [(fd: Int32, isSetUp: Bool)] = [
+                (0, wantsStdin || stdinFromDevNull), (1, wantsStdout), (2, wantsStderr),
+            ]
+            for (fd, isSetUp) in shared where !isSetUp && fcntl(fd, F_GETFD) != -1 {
+                posix_spawn_file_actions_addinherit_np(&actions, fd)
+            }
+        #else
+            // Last, once the actions above have put the child's three in place.
+            posix_spawn_file_actions_addclosefrom_np(&actions, 3)
+        #endif
 
         #if canImport(Darwin)
             var attributes: posix_spawnattr_t?
@@ -180,6 +201,10 @@ public enum Spawn {
         sigfillset(&allSignals)
         posix_spawnattr_setsigdefault(&attributes, &allSignals)
         var flags = Int32(POSIX_SPAWN_SETSIGMASK) | Int32(POSIX_SPAWN_SETSIGDEF)
+        #if canImport(Darwin)
+            // Only what the file actions name reaches the child (above).
+            flags |= Int32(POSIX_SPAWN_CLOEXEC_DEFAULT)
+        #endif
         // `joinProcessGroup` is the one test seam here: `ServerModel.FakeExecChannel`
         // puts every session of a `.sharedWith("tailscaled")` profile into one existing
         // group, which is the whole of `SQ-010` and the only way `kill -TERM -$$` versus
