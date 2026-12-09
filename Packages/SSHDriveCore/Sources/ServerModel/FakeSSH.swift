@@ -13,9 +13,10 @@ import SSHProcess
 ///
 /// - `SQ-038` OpenSSH's readconf **first-setting-wins** rule, on the command line as in a
 ///   config file and with `-p` and `-l` setting `Port` and `User`: writing
-///   `ProxyJump=none` *before* `ProxyCommand=…` really does discard the ProxyCommand and
-///   leave the master resolving the inner hostname itself, and an option a location
-///   brings never outweighs the destination the agent writes ahead of it.
+///   `ProxyJump=none` *before* `ProxyCommand=…` discards the ProxyCommand, as OpenSSH
+///   10.2p1 does, and leaves the master resolving the inner hostname itself, and an
+///   option a location brings never outweighs the destination the agent writes ahead of
+///   it.
 /// - `SQ-039` a `ProxyCommand` is percent-expanded **once** before `/bin/sh -c` sees it,
 ///   which is why a nested hop's `%h`/`%p` must be doubled per level.
 /// - `SQ-090` `ssh -G` prints the last `ProxyJump` hop as `[user@]host[:port]` and every

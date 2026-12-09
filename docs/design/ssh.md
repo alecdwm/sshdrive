@@ -360,8 +360,9 @@ it supplies its own hop, recursively for a multi-hop chain:
 ```
 
 - **`ProxyCommand` first, `ProxyJump=none` after.** Both keywords write the same field and `ssh`
-  takes the first; the reverse order discards the `ProxyCommand` outright and the master resolves a
-  hostname that only exists behind the bastion (SQ-038, gotcha 33).
+  takes the first. On OpenSSH 10.2p1 the reverse order discards the `ProxyCommand` outright and the
+  master resolves a hostname that only exists behind the bastion; 9.6p1 and 10.5p1 keep it in
+  either order, and this order works on all three (SQ-038, gotcha 33).
 - **Nested `%` is doubled once per level.** `ssh` percent-expands the whole `ProxyCommand` string
   before `/bin/sh -c` sees it, including a nested hop's tokens. Hop *n* carries `-W %h:%p`, hop
   *n-1* `-W %%h:%%p`, hop *n-2* `-W %%%%h:%%%%p`, and any other `%` in a nested value is doubled

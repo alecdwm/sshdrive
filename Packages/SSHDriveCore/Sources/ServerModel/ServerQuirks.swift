@@ -132,7 +132,7 @@ public enum ServerQuirks {
     public static let remoteVersionOnlyAtDebug1: ServerQuirkID = "SQ-036"
     /// A mux client never speaks to the server.
     public static let muxClientNeverSeesTheServer: ServerQuirkID = "SQ-037"
-    /// `ProxyJump=none` written before `ProxyCommand` discards the ProxyCommand.
+    /// `ProxyJump=none` written before `ProxyCommand` discards the ProxyCommand (10.2p1).
     public static let proxyJumpNoneBeforeProxyCommandWins: ServerQuirkID = "SQ-038"
     /// `ssh` percent-expands a `ProxyCommand` before `/bin/sh` sees it.
     public static let proxyCommandIsPercentExpanded: ServerQuirkID = "SQ-039"
