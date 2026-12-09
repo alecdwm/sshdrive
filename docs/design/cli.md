@@ -236,9 +236,14 @@ a pin marker, and each marker waits for a listing to find its path on the new se
 index](item-index.md#a-server-move), [pinning](pinning.md#where-markers-live)). `capabilities.json`
 keeps nothing the old server answered - the channel budget, the probe and the free space - and the
 server's version only as the move's own collect connection read it ([ssh](ssh.md#the-cache)), so
-the first connection probes the new server. An `ssh -G` that fails before or after counts as such a
-change. Any other change, a new key or another way to log in, reaches the same files: the domain,
-its cache and its pending uploads are kept, and only the connection restarts.
+the first connection probes the new server. A helper removal a `helper off` still owes the old
+server (`helperRemovalOwed`) is made over the location's connection to it when one is up, and is
+cleared in the same save as the move either way, so the new server is never asked to remove anything
+for the old one. Without a connection the old server keeps the helper, as `remove` leaves it for a
+location that is not connected, and `-v` says on which account and in which directory. An `ssh -G`
+that fails before or after counts as such a change. Any other change, a new key or another way to
+log in, reaches the same files: the domain, its cache and its pending uploads are kept, and only the
+connection restarts.
 
 A `set` of the host, port, user or identity, or of an option that runs the collect connection,
 can leave the location's old account or key behind, and with it keychain items the location

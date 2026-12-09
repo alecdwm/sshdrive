@@ -715,6 +715,11 @@ public enum LocationCommands {
             CommandRelay(relay, arguments: arguments).narrate(notes.last!)
             check = try await recheck(&updated, from: location, relay: relay)
         }
+        // A removal `helper off` still owes is owed to the server the location used then:
+        // a move to another server or account clears it in the same save
+        // (`helperLeftOnOldServer`).
+        let owedOnOldServer = change.movesServer && location.helperRemovalOwed
+        if owedOnOldServer { updated.helperRemovalOwed = false }
         var saved = updated
         try await save(saved, settling: check.collected, arguments: arguments, relay: relay)
 
@@ -724,6 +729,9 @@ public enum LocationCommands {
         // makes it on its next one. `-v` prints what went, why it stays, or that it waits.
         if key == .helper, saved.helperRemovalOwed {
             saved = await turnHelperOff(saved, was: location, notes: &notes)
+        }
+        if owedOnOldServer, let note = await helperLeftOnOldServer(location) {
+            notes.append(note)
         }
 
         let wasMounted = location.mounted
@@ -806,9 +814,15 @@ public enum LocationCommands {
             CommandRelay(relay, arguments: arguments).narrate(notes.last!)
             check = try await recheck(&updated, from: location, relay: relay)
         }
+        // As in `set`: a move clears a helper removal the old server is owed.
+        let owedOnOldServer = change.movesServer && location.helperRemovalOwed
+        if owedOnOldServer { updated.helperRemovalOwed = false }
         let saved = updated
         try await save(saved, settling: check.collected, arguments: arguments, relay: relay)
 
+        if owedOnOldServer, let note = await helperLeftOnOldServer(location) {
+            notes.append(note)
+        }
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
         if change.movesServer {
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
@@ -871,6 +885,42 @@ public enum LocationCommands {
             )
             return saved
         }
+    }
+
+    /// What a `set` that moves `location` to another server or account does with a helper
+    /// removal it still owes the old server (`helperRemovalOwed`), once the move is saved
+    /// with the debt cleared, so that no connection to the new server is ever asked to
+    /// remove anything for the old one. Over a connection to the old server that is still
+    /// up, the removal is made there by `remove`'s rule (`DomainManager.removeHelper`).
+    /// Without one the old server keeps the helper, as `remove` leaves it for a location
+    /// that is not connected, and the note `-v` prints says on which account and in which
+    /// directory: the one the last probe of the old server named, or the default. Nil when
+    /// the connection found nothing of this build to remove.
+    private static func helperLeftOnOldServer(_ location: Location) async -> String? {
+        let outcome = await AgentCommandContext.manager.removeHelper(of: location)
+        let account: String
+        if let resolved = await KeychainCleanup.CommandResolver().destination(of: location) {
+            account = "\(resolved)"
+        } else {
+            account = (location.user.map { "\($0)@" } ?? "") + location.host
+                + (location.port.map { ":\($0)" } ?? "")
+        }
+        let why: String
+        switch outcome {
+        case .removed(let files):
+            return files.isEmpty
+                ? nil : "Helper files removed from \(account): \(files.joined(separator: ", "))"
+        case .kept(let reason):
+            why = reason
+        case .notConnected:
+            why = helperNotConnected
+        }
+        let probed = capabilityCache.probe(locationID: location.id)?.probe.cacheDirectory ?? ""
+        let directory = probed.isEmpty ? "~/.cache/sshdrive" : probed
+        Log.agent.notice(
+            "\(location.id, privacy: .public): set moved \(location.displayName, privacy: .public) to another server and left the helper on \(account, privacy: .public) in \(directory, privacy: .public): \(why, privacy: .public)"
+        )
+        return "Helper kept for \(location.displayName) on \(account) in \(directory) (\(why))"
     }
 
     /// `ssh -G` of the location as it is and with the change made, compared. A location on

@@ -809,7 +809,9 @@ a watch refused with `ENOSPC` is tried again the same way.
   `ssh -G` fails ([cli](cli.md#set)). A location with `helper off`, or with a `watchMode` that stops
   below tier 2, does not count. The removal is made over the connection that is up, and for a
   location with none on its next connection, which `config.json` records so that an agent restart
-  does not lose it. It is made once, whatever it decides. `helper on` re-enables the helper.
+  does not lose it. It is made once, whatever it decides, and only on the server it is owed: a
+  `set` that moves the location to another server or account clears it, and without a connection
+  the old server keeps the helper ([cli](cli.md#set)). `helper on` re-enables the helper.
 - A deployment failure is never fatal: the location continues at the next tier and `status` says
   why. A transient one is retried on the ladder's backoff; a permanent one on the next connection
   or after 30 minutes, whichever is first.
