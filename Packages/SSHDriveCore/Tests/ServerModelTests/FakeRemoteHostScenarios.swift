@@ -6,8 +6,9 @@ import SFTP
 import SSHProcess
 @testable import ServerModel
 
-/// The fake host's own fidelity: its `sha256sum`, and its sweep held against a real `find`
-/// running the same `RemoteSweep.script` on a real tree.
+/// The fake host's own fidelity: its `sha256sum`, its sweep held against a real `find`
+/// running the same `RemoteSweep.script` on a real tree, and the deadline an exec open
+/// keeps over a stalled connection.
 ///
 /// The resilience suite trusts the fake host to answer the agent's scripts the way a
 /// server would. The sweep is the one answer with real semantics in it - batches, depth,
@@ -172,6 +173,54 @@ final class FakeRemoteHostScenarios: XCTestCase {
         }
     }
 
+    // MARK: An exec open over a stalled connection
+
+    /// An exec open over a half-open connection fails "shell output unusable" at its
+    /// readiness deadline, which is on the clock that counts sleep, as `SSHMaster`'s is: a
+    /// step of the wall clock forward does not end the wait early, and a step back does
+    /// not hold it past the deadline.
+    func testAStalledExecOpenWaitsOutItsDeadlineWhateverTheWallClockDoes() async throws {
+        let time = OffsetTime()
+        let host = FakeRemoteHost(profile: .debian, root: "/srv/data", clock: time)
+        defer { host.tearDown() }
+        guard case .connected(let master) = host.connect() else {
+            return XCTFail("the fake host refused a connection")
+        }
+        defer { master.shutdown() }
+        host.stallLiveConnections()
+
+        let deadline = 2.0
+        for step in [3600.0, -3600.0] {
+            let started = ContinuousClock.now
+            let open = Task {
+                try await master.openExecChannel(
+                    script: RemoteScript(body: "true"), readinessDeadline: deadline)
+            }
+            // Ends a wait the step holds open, so the assertion below fails instead of the
+            // suite hanging for the hour.
+            let cutOff = Task {
+                try? await Task.sleep(for: .seconds(10))
+                open.cancel()
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            time.offset += step
+            do {
+                _ = try await open.value
+                XCTFail("an exec channel opened over a stalled connection")
+            } catch let error as SSHProcessError {
+                guard case .shellOutputUnusable = error else {
+                    return XCTFail("\(error)")
+                }
+            }
+            cutOff.cancel()
+            let waited = (ContinuousClock.now - started) / .seconds(1)
+            XCTAssertGreaterThanOrEqual(
+                waited, deadline - 0.1, "a step of \(step) s ended the wait early")
+            XCTAssertLessThan(
+                waited, deadline + 3, "a step of \(step) s held the wait past its deadline")
+        }
+    }
+
     // MARK: Helpers
 
     private func makeTree(_ files: [String]) throws -> URL {
@@ -233,7 +282,8 @@ final class FakeRemoteHostScenarios: XCTestCase {
     }
 }
 
-/// The system clock, moved by hand: what a server's clock does between two sweeps.
+/// The system clock with its wall half moved by hand: what a server's clock does between
+/// two sweeps, or a step of the Mac's. The clock that counts sleep runs on untouched.
 private final class OffsetTime: TimeSource, @unchecked Sendable {
     private let lock = NSLock()
     private var _offset: Double = 0
