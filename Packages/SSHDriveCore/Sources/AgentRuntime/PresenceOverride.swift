@@ -8,7 +8,8 @@ import Config
 /// that can never be locked, so the real readings there are meaningless and the deadline
 /// re-arm cannot otherwise be exercised. The override is `idle=<seconds>,locked=<0|1>`,
 /// read from `<group container>/presence-override` and, failing that, from the
-/// `SSHDRIVE_PRESENCE_OVERRIDE` environment variable.
+/// `SSHDRIVE_PRESENCE_OVERRIDE` environment variable. The container is the agent's own,
+/// which its presence seam is made with.
 ///
 /// The file is the one that works. `launchctl setenv` does **not** reach a launchd agent
 /// on macOS 26 (`MQ-067`, measured 2026-09-04): the value is set in the user's session but
@@ -19,16 +20,19 @@ import Config
 /// It is read on every call, so writing the file is enough - no restart.
 public enum PresenceOverride {
 
-    public static var fileURL: URL? {
-        try? GroupContainer.requireURL().appendingPathComponent("presence-override")
+    public static func fileURL(in container: GroupContainer) -> URL? {
+        try? container.requireURL().appendingPathComponent("presence-override")
     }
 
     /// The override reading, or nil when none is set.
     public static func reading(
+        in container: GroupContainer,
         environment: [String: String] = ProcessInfo.processInfo.environment
     ) -> PresenceReading? {
         var text: String? = environment["SSHDRIVE_PRESENCE_OVERRIDE"]
-        if let url = fileURL, let fromFile = try? String(contentsOf: url, encoding: .utf8) {
+        if let url = fileURL(in: container),
+            let fromFile = try? String(contentsOf: url, encoding: .utf8)
+        {
             let trimmed = fromFile.trimmingCharacters(in: .whitespacesAndNewlines)
             if !trimmed.isEmpty { text = trimmed }
         }

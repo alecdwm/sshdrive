@@ -69,7 +69,7 @@ extension LocationRuntime {
     /// index is healthy". Rewritten after every marker change, a marker that went with a
     /// deleted item included (`noteDeletedMarkers`).
     public func writePinsSidecar() {
-        guard let url = try? GroupContainer.pinsURL(locationID: location.id),
+        guard let url = try? environment.container.pinsURL(locationID: location.id),
             let rows = try? exportPins()
         else { return }
         let payload: [String: Any] = [

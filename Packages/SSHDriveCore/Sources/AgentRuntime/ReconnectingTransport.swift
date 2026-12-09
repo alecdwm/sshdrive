@@ -490,6 +490,7 @@ public actor ConnectionGate {
         let hang = faultConnectHangMilliseconds
         let launcher = environment.launcher
         let clock = environment.clock
+        let capabilityCache = environment.capabilityCache
         let task = Task<(any LiveConnection, Int), Error> { [weak self] in
             do {
                 if hang > 0 {
@@ -507,7 +508,8 @@ public actor ConnectionGate {
                 }
                 let connected = try await launcher.connect(
                     location: location, askpassPath: askpassPath, askpass: askpass,
-                    uploadTag: uploadTag, reprobeChannels: false)
+                    uploadTag: uploadTag, reprobeChannels: false,
+                    capabilityCache: capabilityCache)
                 // A gate released while its attempt ran - the runtime dropped by `set` or
                 // `remove`, the agent shutting down - leaves this master to nobody, and
                 // nothing would ever run `-O exit` on it.
@@ -749,7 +751,7 @@ public actor ConnectionGate {
         // can report fewer channels than a healthy server allows. An abrupt loss of a
         // connection that was up is exactly the moment that produces one, so the cached
         // answer stops being evidence here and the next connect probes again.
-        CapabilityCache.markChannelBudgetSuspect(locationID: location.id)
+        environment.capabilityCache.markChannelBudgetSuspect(locationID: location.id)
         Log.ssh.notice(
             "\(self.location.id, privacy: .public): dropping the master - \(reason, privacy: .public)")
         await live.shutdown()

@@ -17,9 +17,6 @@ import XPCProtocols
 /// against a real shell and a real `find`. Nothing here needs a server: these are the
 /// decisions the agent makes about *when* and *how much* to ask, which are pure values and
 /// index state.
-///
-/// Serialized with the rest of `AgentScenarios`, because `Config.GroupContainer` is
-/// process-wide and each harness installs a container of its own.
 extension AgentScenarios {
 
     @Suite struct DetectionScenarios {

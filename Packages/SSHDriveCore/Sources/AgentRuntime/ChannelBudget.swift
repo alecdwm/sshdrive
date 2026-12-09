@@ -287,23 +287,29 @@ public enum ChannelProbe {
 ///
 /// Read-modify-write of a JSON object, touching only the keys it is given, so that the
 /// capability report and this file can each own their own keys without either overwriting
-/// the other.
-public enum CapabilityCache {
+/// the other. The file is in the container the cache was made with, which for the agent is
+/// its environment's (`AgentEnvironment.capabilityCache`).
+public struct CapabilityCache: Sendable {
+    public let container: GroupContainer
 
-    public static func read(locationID: String) -> [String: Any] {
-        guard let url = try? GroupContainer.capabilitiesURL(locationID: locationID),
+    public init(container: GroupContainer) {
+        self.container = container
+    }
+
+    public func read(locationID: String) -> [String: Any] {
+        guard let url = try? container.capabilitiesURL(locationID: locationID),
             let data = try? Data(contentsOf: url),
             let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any]
         else { return [:] }
         return object
     }
 
-    public static func merge(locationID: String, _ values: [String: Any]) {
+    public func merge(locationID: String, _ values: [String: Any]) {
         var object = read(locationID: locationID)
         for (key, value) in values { object[key] = value }
         do {
-            try GroupContainer.createDomainDirectory(locationID: locationID)
-            let url = try GroupContainer.capabilitiesURL(locationID: locationID)
+            try container.createDomainDirectory(locationID: locationID)
+            let url = try container.capabilitiesURL(locationID: locationID)
             let data = try JSONSerialization.data(
                 withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
             try data.write(to: url, options: .atomic)
@@ -318,7 +324,7 @@ public enum CapabilityCache {
     /// agent never sees a banner: its `ssh` runs at `LogLevel=ERROR`, which prints no
     /// remote version, and a mux client learns nothing at all because it speaks to the
     /// master's socket rather than to the server.
-    public static func channelBudget(locationID: String) -> ChannelBudget? {
+    public func channelBudget(locationID: String) -> ChannelBudget? {
         guard let stored = read(locationID: locationID)["channels"] as? [String: Any],
             let channels = stored["concurrentChannels"] as? Int
         else { return nil }
@@ -337,7 +343,7 @@ public enum CapabilityCache {
 
     /// Records a budget the server gave a clear answer for. An inconclusive one is never
     /// passed here.
-    public static func store(_ budget: ChannelBudget, locationID: String) {
+    public func store(_ budget: ChannelBudget, locationID: String) {
         guard budget.conclusive else { return }
         var values = budget.asJSON
         values["probedAt"] = Date().timeIntervalSince1970
@@ -346,7 +352,7 @@ public enum CapabilityCache {
     }
 
     /// Whether the cached budget is marked suspect.
-    public static func channelBudgetIsSuspect(locationID: String) -> Bool {
+    public func channelBudgetIsSuspect(locationID: String) -> Bool {
         (read(locationID: locationID)["channels"] as? [String: Any])?["suspect"] as? Bool == true
     }
 
@@ -357,7 +363,7 @@ public enum CapabilityCache {
     /// below the full three is re-probed on every connect anyway; this is what makes a
     /// full one be asked again too, so a location that probed in a bad moment does not keep
     /// that answer. Two extra channel opens on the next connect is the whole cost.
-    public static func markChannelBudgetSuspect(locationID: String) {
+    public func markChannelBudgetSuspect(locationID: String) {
         guard var channels = read(locationID: locationID)["channels"] as? [String: Any] else {
             return
         }
@@ -374,7 +380,7 @@ public enum CapabilityCache {
     /// server and does not replace one: where a probe is already stored only the SFTP
     /// extensions are refreshed, and where none is it is stored marked `unanswered`, so an
     /// offline `status` has something to print and nothing reads it as "no shell".
-    public static func storeProbe(
+    public func storeProbe(
         _ probe: ServerProbe.Result, extensions: SFTPServerExtensions,
         advertised: [String] = [], locationID: String
     ) {
@@ -419,7 +425,7 @@ public enum CapabilityCache {
 
     /// The cached probe, for a `status` that has no live connection: it is shown as
     /// `(cached; offline)` and no guesses are made from it.
-    public static func probe(locationID: String)
+    public func probe(locationID: String)
         -> (probe: ServerProbe.Result, extensions: SFTPServerExtensions, probedAt: Date)?
     {
         guard let stored = read(locationID: locationID)["probe"] as? [String: Any] else {
@@ -452,7 +458,7 @@ public enum CapabilityCache {
 
     /// The last probe the server actually answered, for a connection whose own probe went
     /// unanswered: the ladder decides on this until the re-check answers.
-    public static func lastAnsweredProbe(locationID: String) -> ServerProbe.Result? {
+    public func lastAnsweredProbe(locationID: String) -> ServerProbe.Result? {
         guard let cached = probe(locationID: locationID)?.probe, !cached.unanswered else {
             return nil
         }
@@ -466,7 +472,7 @@ public enum CapabilityCache {
     /// connection already exists - the probe, on every connection and on `--probe` - and
     /// read from here afterwards. A `capabilities.json` with no free-space key yields no
     /// line, which is what `status` prints as "unknown".
-    public static func storeFreeSpace(_ space: ServerFreeSpace, locationID: String) {
+    public func storeFreeSpace(_ space: ServerFreeSpace, locationID: String) {
         merge(
             locationID: locationID,
             [
@@ -478,7 +484,7 @@ public enum CapabilityCache {
             ])
     }
 
-    public static func freeSpace(locationID: String) -> ServerFreeSpace? {
+    public func freeSpace(locationID: String) -> ServerFreeSpace? {
         guard let stored = read(locationID: locationID)["freeSpace"] as? [String: Any],
             let total = CapabilityCache.double(stored["totalBytes"]), total > 0
         else { return nil }
@@ -501,38 +507,43 @@ public enum CapabilityCache {
     /// The server's identification string, captured once by the collect connection
     /// (`add`, `set host|user|port|identity`), which is the only `ssh` the agent
     /// runs that ever sees one.
-    public static func storeServerVersion(_ version: String?, locationID: String) {
+    public func storeServerVersion(_ version: String?, locationID: String) {
         guard let version, !version.isEmpty else { return }
         merge(locationID: locationID, ["serverVersion": version])
     }
 
-    public static func serverVersion(locationID: String) -> String? {
+    public func serverVersion(locationID: String) -> String? {
         read(locationID: locationID)["serverVersion"] as? String
     }
 
     /// What names the server software in `status`: the captured banner plus the SFTP
     /// extension fingerprint, which every connection has for free.
-    public static func software(locationID: String) -> ServerSoftware {
+    public func software(locationID: String) -> ServerSoftware {
         ServerSoftware(
             banner: serverVersion(locationID: locationID),
             advertisedExtensions: advertisedExtensions(locationID: locationID))
     }
 
     /// Every extension name the last connection's SSH_FXP_VERSION carried.
-    public static func advertisedExtensions(locationID: String) -> [String] {
+    public func advertisedExtensions(locationID: String) -> [String] {
         guard let stored = read(locationID: locationID)["probe"] as? [String: Any] else {
             return []
         }
         return stored["sftpExtensionsAdvertised"] as? [String] ?? []
     }
 
-    public static func forgetChannelBudget(locationID: String) {
+    public func forgetChannelBudget(locationID: String) {
         var object = read(locationID: locationID)
         object.removeValue(forKey: "channels")
-        guard let url = try? GroupContainer.capabilitiesURL(locationID: locationID),
+        guard let url = try? container.capabilitiesURL(locationID: locationID),
             let data = try? JSONSerialization.data(
                 withJSONObject: object, options: [.prettyPrinted, .sortedKeys])
         else { return }
         try? data.write(to: url, options: .atomic)
     }
+}
+
+extension AgentEnvironment {
+    /// `capabilities.json` in this agent's own container.
+    public var capabilityCache: CapabilityCache { CapabilityCache(container: container) }
 }

@@ -52,9 +52,9 @@ extension AgentScenarios {
 
             // Nothing was probed, so nothing is cached: the connect attempt fails and
             // docs/design/offline.md's breaker tries again.
-            #expect(CapabilityCache.channelBudget(locationID: location.id) == nil)
-            CapabilityCache.store(.forConcurrentChannels(2), locationID: location.id)
-            #expect(CapabilityCache.channelBudget(locationID: location.id)?.concurrentChannels == 2)
+            #expect(harness.capabilityCache.channelBudget(locationID: location.id) == nil)
+            harness.capabilityCache.store(.forConcurrentChannels(2), locationID: location.id)
+            #expect(harness.capabilityCache.channelBudget(locationID: location.id)?.concurrentChannels == 2)
         }
 
         /// **K14** - an abrupt loss makes the cached budget suspect.
@@ -72,8 +72,8 @@ extension AgentScenarios {
             let location = try await harness.addLocation(nickname: "nas")
 
             // A hand-poisoned "MaxSessions 1", exactly as the field failure recorded it.
-            CapabilityCache.store(.forConcurrentChannels(1), locationID: location.id)
-            #expect(CapabilityCache.channelBudget(locationID: location.id)?.concurrentChannels == 1)
+            harness.capabilityCache.store(.forConcurrentChannels(1), locationID: location.id)
+            #expect(harness.capabilityCache.channelBudget(locationID: location.id)?.concurrentChannels == 1)
 
             _ = try await harness.manager.runtime(for: location)
             let gate = try #require(await harness.manager.gate(locationID: location.id))
@@ -81,18 +81,18 @@ extension AgentScenarios {
             await harness.settle { harness.launcher.attempts > 1 }
 
             #expect(
-                CapabilityCache.channelBudget(locationID: location.id) == nil,
+                harness.capabilityCache.channelBudget(locationID: location.id) == nil,
                 "K14: the cache is not believed after an abrupt loss")
-            let stored = CapabilityCache.read(locationID: location.id)["channels"] as? [String: Any]
+            let stored = harness.capabilityCache.read(locationID: location.id)["channels"] as? [String: Any]
             #expect(
                 stored?["concurrentChannels"] as? Int == 1,
                 "K14: the values stay in the file, so an offline status still has something to print")
             #expect(stored?["suspect"] as? Bool == true)
 
             // And the will-sleep drop does it too, which is the other abrupt loss.
-            CapabilityCache.store(.forConcurrentChannels(1), locationID: location.id)
+            harness.capabilityCache.store(.forConcurrentChannels(1), locationID: location.id)
             await gate.willSleep()
-            #expect(CapabilityCache.channelBudget(locationID: location.id) == nil)
+            #expect(harness.capabilityCache.channelBudget(locationID: location.id) == nil)
             await harness.manager.dropRuntime(locationID: location.id)
         }
     }

@@ -67,7 +67,7 @@ extension AgentScenarios.ResilienceScenarios {
             harness.host.severConnections()
             try await Self.runUntilReconnected(harness, within: 180)
             try await harness.run(for: 5)
-            let cached = CapabilityCache.channelBudget(locationID: harness.location.id)
+            let cached = harness.capabilityCache.channelBudget(locationID: harness.location.id)
             #expect(
                 cached == nil || cached == .unrestricted,
                 "a stalled probe channel was cached as a budget of \(cached?.concurrentChannels ?? -1)")
@@ -108,7 +108,7 @@ extension AgentScenarios.ResilienceScenarios {
             Self.changeTheServer(harness)
             try await Self.runUntilReconnected(harness, within: 180)
             try await harness.run(for: 30)
-            let cached = CapabilityCache.probe(locationID: harness.location.id)?.probe
+            let cached = harness.capabilityCache.probe(locationID: harness.location.id)?.probe
             #expect(
                 cached?.hasShellAccess == true,
                 "capabilities.json says no shell access after a stalled probe: \(cached?.failure ?? "no probe")")

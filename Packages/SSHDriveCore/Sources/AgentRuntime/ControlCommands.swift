@@ -17,6 +17,11 @@ import ProviderCore
 /// cache and pin commands, the agent's lifecycle and the whole `debug` group are here.
 public enum ControlCommands {
 
+    /// The container of the agent the command runs against.
+    private static var container: GroupContainer {
+        AgentCommandContext.manager.environment.container
+    }
+
     public static func run(
         command: String, arguments: [String: String], relay: (any TerminalRelaying)? = nil
     ) async throws -> Data {
@@ -575,7 +580,7 @@ public enum ControlCommands {
                 await AgentCommandContext.manager.signalWorkingSet(locationID: location.id)
             }
             var readerReport: [String: Any] = ["location": location.displayName]
-            if let url = try? GroupContainer.readerStateURL(locationID: location.id),
+            if let url = try? container.readerStateURL(locationID: location.id),
                 let data = try? Data(contentsOf: url),
                 let object = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any]
             {
@@ -735,7 +740,7 @@ public enum ControlCommands {
                     + "or run: open -g -a \"SSH Drive\"")
 
         // The app group container, which is where the index and config.json live.
-        if let url = GroupContainer.url {
+        if let url = container.url {
             let writable = FileManager.default.isWritableFile(atPath: url.path)
             check("app group container", writable, url.path,
                   remedy: writable ? nil : "The container exists but is not writable.")
@@ -931,10 +936,10 @@ public enum ControlCommands {
     }
 
     private static func readerStates() async -> [ReaderStateLine] {
-        guard let file = try? await ConfigAccess().load() else { return [] }
+        guard let file = try? await ConfigAccess(container: container).load() else { return [] }
         var lines: [ReaderStateLine] = []
         for location in file.locations where location.mounted {
-            guard let url = try? GroupContainer.readerStateURL(locationID: location.id) else {
+            guard let url = try? container.readerStateURL(locationID: location.id) else {
                 continue
             }
             let report: ReaderStateReport
@@ -1061,7 +1066,7 @@ public enum ControlCommands {
         try await AgentCommandContext.manager.mutateConfiguration { file in
             file.locations.removeAll { $0.id == location.id }
         }
-        if let url = try? GroupContainer.domainURL(locationID: location.id) {
+        if let url = try? container.domainURL(locationID: location.id) {
             try? FileManager.default.removeItem(at: url)
         }
         return try json(["removed": location.id])

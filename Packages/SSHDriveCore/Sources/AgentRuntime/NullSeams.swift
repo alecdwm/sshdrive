@@ -172,7 +172,7 @@ public struct InMemoryKeychainDiagnostics: KeychainDiagnosing {
 struct UnconfiguredLauncher: TransportLauncher {
     func connect(
         location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
-        uploadTag: String, reprobeChannels: Bool
+        uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
     ) async throws -> any LiveConnection {
         throw SSHProcessError.connectionFailed(
             classification: .transient, stderr: "the agent is not configured")
@@ -199,7 +199,8 @@ extension AgentEnvironment {
         bundle: UnconfiguredBundle(),
         keychain: InMemoryKeychainDiagnostics(store: InMemorySecretsStore()),
         launcher: UnconfiguredLauncher(),
-        endpoint: UnconfiguredEndpoint())
+        endpoint: UnconfiguredEndpoint(),
+        container: .unavailable)
 }
 
 /// What `main.swift` calls once, before the role switch and whatever the role: the

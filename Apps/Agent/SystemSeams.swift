@@ -203,14 +203,17 @@ final class NWPathNetworkGate: NetworkPathObserving, @unchecked Sendable {
 /// VM's console session reports an idle time that only grows and a screen that can never
 /// be locked.
 struct CoreGraphicsPresence: PresenceReporting {
+    /// The agent's container, which holds the override file.
+    let container: GroupContainer
+
     func read() -> PresenceReading {
-        if let override = PresenceOverride.reading() { return override }
+        if let override = PresenceOverride.reading(in: container) { return override }
         return PresenceReading(
             secondsSinceLastInputEvent: Self.secondsSinceLastInputEvent(),
             screenLocked: Self.screenIsLocked())
     }
 
-    var isOverridden: Bool { PresenceOverride.reading() != nil }
+    var isOverridden: Bool { PresenceOverride.reading(in: container) != nil }
 
     static func secondsSinceLastInputEvent() -> TimeInterval {
         // `.combinedSessionState` is the one that sees events from every process in the
@@ -526,7 +529,9 @@ struct ProcessAgentEndpoint: AgentEndpoint {
 extension AgentEnvironment {
     /// Every Darwin adapter in one value. `main.swift` installs it before anything else.
     static var runningOnMacOS: AgentEnvironment {
-        AgentEnvironment(
+        // The app group's own container, from the entitlement.
+        let container = GroupContainer(locator: SystemGroupContainerLocator())
+        return AgentEnvironment(
             replica: FileProviderReplica(),
             secrets: KeychainSecretsStore(
                 accessGroup: SSHDriveIdentifiers.keychainAccessGroup),
@@ -534,13 +539,14 @@ extension AgentEnvironment {
             launchd: LaunchctlControl(),
             power: IOKitPowerEvents.shared,
             network: NWPathNetworkGate.shared,
-            presence: CoreGraphicsPresence(),
+            presence: CoreGraphicsPresence(container: container),
             screenLock: DistributedScreenLockObserver.shared,
             peers: PeerExecutable(),
             readerPeers: ExtensionPeers.shared,
             bundle: RunningBundle(),
             keychain: KeychainDiagnostics(),
             launcher: SSHTransportLauncher(),
-            endpoint: ProcessAgentEndpoint())
+            endpoint: ProcessAgentEndpoint(),
+            container: container)
     }
 }

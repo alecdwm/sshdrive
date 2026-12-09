@@ -66,8 +66,9 @@ public final class ConfigStore {
         try data.write(to: url, options: .atomic)
     }
 
-    public convenience init() throws {
-        self.init(url: try GroupContainer.configURL())
+    /// `config.json` in `container`.
+    public convenience init(container: GroupContainer) throws {
+        self.init(url: try container.configURL())
     }
 
     /// Loads the file, creating a fresh one on first run.

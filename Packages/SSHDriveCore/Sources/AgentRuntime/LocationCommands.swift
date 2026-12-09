@@ -17,6 +17,15 @@ import ProviderCore
 /// be the terminal the collect connection's prompts are relayed to.
 public enum LocationCommands {
 
+    /// The container of the agent the command runs against, and its `capabilities.json`.
+    private static var container: GroupContainer {
+        AgentCommandContext.manager.environment.container
+    }
+
+    private static var capabilityCache: CapabilityCache {
+        AgentCommandContext.manager.environment.capabilityCache
+    }
+
     /// The terminal, with the CLI's verbosity applied.
     ///
     /// The CLI prints nothing of its own when a command succeeds, and the narration a
@@ -194,7 +203,7 @@ public enum LocationCommands {
             // The one `ssh` that ever sees the server's identification string has just
             // run. It is written after the location exists, so an `add` that failed to
             // authenticate leaves no domain directory behind.
-            CapabilityCache.storeServerVersion(
+            capabilityCache.storeServerVersion(
                 collector.remoteSoftwareVersion, locationID: created.id)
 
             terminal.narrate("Connecting for real, from the stored answers.")
@@ -249,7 +258,7 @@ public enum LocationCommands {
             try? await AgentCommandContext.manager.mutateConfiguration { file in
                 file.locations.removeAll { $0.id == created.id }
             }
-            if let url = try? GroupContainer.domainURL(locationID: created.id) {
+            if let url = try? container.domainURL(locationID: created.id) {
                 try? FileManager.default.removeItem(at: url)
             }
             // With the config entry gone, the items the collect connection used are settled
@@ -371,7 +380,7 @@ public enum LocationCommands {
     /// The "Server free space" line for a location with no runtime up: whatever the last
     /// probe left in `capabilities.json`, with its age, or `unknown`.
     static func cachedFreeSpace(locationID: String) async -> String {
-        guard let space = CapabilityCache.freeSpace(locationID: locationID) else {
+        guard let space = capabilityCache.freeSpace(locationID: locationID) else {
             return ServerFreeSpace.unknownSentence
         }
         return space.sentence(now: AgentCommandContext.manager.environment.clock.now())
@@ -460,8 +469,8 @@ public enum LocationCommands {
             report["notShown"] = (try? await runtime.notShown())?.map {
                 ["path": $0.path, "reason": $0.reason]
             } ?? []
-        } else if let cached = CapabilityCache.probe(locationID: location.id) {
-            let budget = CapabilityCache.channelBudget(locationID: location.id) ?? .unrestricted
+        } else if let cached = capabilityCache.probe(locationID: location.id) {
+            let budget = capabilityCache.channelBudget(locationID: location.id) ?? .unrestricted
             report["capabilities"] = CapabilityReport.make(
                 probe: cached.probe, extensions: cached.extensions, location: location,
                 allowsExecChannel: budget.allowsExecChannel, probedAt: cached.probedAt,
@@ -574,7 +583,7 @@ public enum LocationCommands {
                     config.locations.removeAll { $0.id == location.id }
                 }
                 if !keepFiles,
-                    let url = try? GroupContainer.domainURL(locationID: location.id)
+                    let url = try? container.domainURL(locationID: location.id)
                 {
                     try? FileManager.default.removeItem(at: url)
                 }
@@ -705,7 +714,7 @@ public enum LocationCommands {
             // does not need it.
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
         }
-        if key.dropsIndex, let url = try? GroupContainer.domainURL(locationID: location.id) {
+        if key.dropsIndex, let url = try? container.domainURL(locationID: location.id) {
             // A new root invalidates every path in the index.
             try? FileManager.default.removeItem(at: url)
         }
@@ -911,7 +920,7 @@ public enum LocationCommands {
             broker: AgentCommandContext.manager.secrets.broker, relay: relay)
         let outcome = await AddFlow.run(
             masked: masked, note: { [weak relay] in relay?.note($0) }, runner: collector)
-        CapabilityCache.storeServerVersion(
+        capabilityCache.storeServerVersion(
             collector.remoteSoftwareVersion, locationID: location.id)
         return (
             outcome.authenticated, outcome.agentDependent, outcome.failure,
@@ -1194,17 +1203,17 @@ public enum LocationCommands {
         let detector = await manager.detector(locationID: location.id)
 
         guard let runtime else {
-            if let cached = CapabilityCache.probe(locationID: location.id) {
-                let budget = CapabilityCache.channelBudget(locationID: location.id) ?? .unrestricted
+            if let cached = capabilityCache.probe(locationID: location.id) {
+                let budget = capabilityCache.channelBudget(locationID: location.id) ?? .unrestricted
                 row.fields["capabilities"] = CapabilityReport.make(
                     probe: cached.probe, extensions: cached.extensions, location: location,
                     allowsExecChannel: budget.allowsExecChannel, probedAt: cached.probedAt,
                     cached: true,
                     freeSpace: await cachedFreeSpace(locationID: location.id),
-                    advertisedExtensions: CapabilityCache.advertisedExtensions(
+                    advertisedExtensions: capabilityCache.advertisedExtensions(
                         locationID: location.id),
                     helper: helperState(location: location, cached: cached.probe),
-                    software: CapabilityCache.software(locationID: location.id)).asJSON
+                    software: capabilityCache.software(locationID: location.id)).asJSON
                 row.fields["channels"] = budget.asJSON
             }
             if let detector { row.fields["watch"] = await detector.status() }
@@ -1386,7 +1395,7 @@ public enum LocationCommands {
             freeSpaceSentence = await runtime.freeSpaceDescription()
         }
         guard let live = probe else {
-            guard let cached = CapabilityCache.probe(locationID: location.id) else {
+            guard let cached = capabilityCache.probe(locationID: location.id) else {
                 throw SSHDriveAgentError.notImplemented.asNSError("no probe for this location")
             }
             return CapabilityReport.make(
@@ -1394,10 +1403,10 @@ public enum LocationCommands {
                 allowsExecChannel: allowsExecChannel,
                 probedAt: cached.probedAt, cached: true,
                 freeSpace: freeSpaceSentence,
-                advertisedExtensions: CapabilityCache.advertisedExtensions(
+                advertisedExtensions: capabilityCache.advertisedExtensions(
                     locationID: location.id),
                 helper: helperState(location: location, cached: cached.probe),
-                software: CapabilityCache.software(locationID: location.id))
+                software: capabilityCache.software(locationID: location.id))
         }
         // Read from `capabilities.json`, never from the wire: `--probe` has already
         // refreshed it above if that is what this call is, and `status` on its own may
@@ -1408,12 +1417,12 @@ public enum LocationCommands {
         return CapabilityReport.make(
             probe: live.probe, extensions: live.extensions, location: location,
             allowsExecChannel: allowsExecChannel,
-            probedAt: CapabilityCache.probe(locationID: location.id)?.probedAt ?? Date(),
+            probedAt: capabilityCache.probe(locationID: location.id)?.probedAt ?? Date(),
             cached: false, freeSpace: freeSpace,
-            advertisedExtensions: CapabilityCache.advertisedExtensions(locationID: location.id),
+            advertisedExtensions: capabilityCache.advertisedExtensions(locationID: location.id),
             activeTier: status?["tier"] as? String,
             helper: await liveHelperState(location: location, runtime: runtime, status: status),
-            software: CapabilityCache.software(locationID: location.id))
+            software: capabilityCache.software(locationID: location.id))
     }
 
     /// Where tier 2 has got to, for a location that is up.
