@@ -47,9 +47,12 @@ pub struct Watcher {
     watched: HashMap<i32, Vec<u8>>,
     /// A `MOVED_FROM` waiting for its `MOVED_TO`, by cookie.
     pending_moves: HashMap<u32, Vec<u8>>,
-    /// Directories a watch was refused on for want of permission, tried again every
-    /// `RETRY_INTERVAL` until the root set changes (`SQ-091`).
+    /// Directories a watch was refused on for want of permission or of watches, tried
+    /// again every `RETRY_INTERVAL` until the root set changes (`SQ-091`, `SQ-092`).
     refused: BTreeSet<Vec<u8>>,
+    /// A watch was refused for want of watches or of kernel memory since the retry pass
+    /// began, and the rest of the pass would be refused the same way.
+    exhausted: bool,
     /// Watched directories an event arrived in while the account could not read or
     /// search them, by watch descriptor. The agent's listing of such a directory fails,
     /// so each is reported as `rescan` once the account can (`SQ-091`).
@@ -59,6 +62,10 @@ pub struct Watcher {
     retry_at: Instant,
     /// Set when a watch could not be established; the agent's answer is a sweep.
     pub complaint: Option<String>,
+    /// How many watches the kernel grants before refusing with `ENOSPC`, as
+    /// `max_user_watches` would, so a test can run out of them.
+    #[cfg(test)]
+    watch_limit: Option<usize>,
 }
 
 impl Watcher {
@@ -74,10 +81,13 @@ impl Watcher {
             watched: HashMap::new(),
             pending_moves: HashMap::new(),
             refused: BTreeSet::new(),
+            exhausted: false,
             owed: BTreeMap::new(),
             accessible: HashMap::new(),
             retry_at: Instant::now() + walk::RETRY_INTERVAL,
             complaint: None,
+            #[cfg(test)]
+            watch_limit: None,
         })
     }
 
@@ -137,30 +147,73 @@ impl Watcher {
     fn add_one(&mut self, relative: &[u8]) -> bool {
         let absolute = paths::absolute(&self.root, relative);
         let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return false };
-        let wd = unsafe { libc::inotify_add_watch(self.fd, c.as_ptr(), MASK) };
-        if wd < 0 {
-            let error = std::io::Error::last_os_error();
-            // EACCES is a directory the account cannot read, or cannot reach for want of
-            // search permission above it. It is tried again until it can be watched
-            // (`retry`), with one complaint when it is first refused, not one a try.
-            if error.raw_os_error() == Some(libc::EACCES)
-                && !self.refused.insert(relative.to_vec())
-            {
+        let wd = match self.add_watch(&c, relative) {
+            Ok(wd) => wd,
+            Err(error) => {
+                // A watch refused for want of permission or of watches is tried again
+                // until it can be had (`retry`), with one complaint when it is first
+                // refused, not one a try. EACCES is a directory the account cannot read,
+                // or cannot reach for want of search permission above it (`SQ-091`);
+                // ENOSPC is `max_user_watches`, a limit per user that other programs'
+                // watches count against too, and ENOMEM the kernel's memory for them
+                // (`SQ-092`). Until then the agent is told to sweep, because the watch
+                // set is incomplete.
+                let reason = match error.raw_os_error() {
+                    Some(libc::EACCES) => error.to_string(),
+                    Some(libc::ENOSPC) => {
+                        self.exhausted = true;
+                        "the inotify watch limit (fs.inotify.max_user_watches) is reached"
+                            .to_string()
+                    }
+                    Some(libc::ENOMEM) => {
+                        self.exhausted = true;
+                        error.to_string()
+                    }
+                    _ => {
+                        self.complain(format!(
+                            "could not watch {}: {}",
+                            String::from_utf8_lossy(relative),
+                            error
+                        ));
+                        return false;
+                    }
+                };
+                if self.refused.insert(relative.to_vec()) {
+                    self.complain(format!(
+                        "could not watch {}: {}",
+                        String::from_utf8_lossy(relative),
+                        reason
+                    ));
+                }
                 return false;
             }
-            // ENOSPC is `max_user_watches`. The location keeps running, but the agent
-            // is told to sweep, because the watch set is then incomplete.
-            if self.complaint.is_none() {
-                self.complaint = Some(format!(
-                    "could not watch {}: {}",
-                    String::from_utf8_lossy(relative),
-                    error
-                ));
-            }
-            return false;
-        }
+        };
         self.refused.remove(relative);
         self.watched.insert(wd, relative.to_vec()).is_none()
+    }
+
+    #[cfg_attr(not(test), allow(unused_variables))]
+    fn add_watch(&self, path: &std::ffi::CStr, relative: &[u8]) -> std::io::Result<i32> {
+        #[cfg(test)]
+        if let Some(limit) = self.watch_limit {
+            // The kernel counts a second watch on a watched inode as the first one.
+            if self.watched.len() >= limit && !self.watched.values().any(|w| w == relative) {
+                return Err(std::io::Error::from_raw_os_error(libc::ENOSPC));
+            }
+        }
+        let wd = unsafe { libc::inotify_add_watch(self.fd, path.as_ptr(), MASK) };
+        if wd < 0 {
+            Err(std::io::Error::last_os_error())
+        } else {
+            Ok(wd)
+        }
+    }
+
+    /// Keeps the first complaint of a poll; the agent's answer to any of them is a sweep.
+    fn complain(&mut self, complaint: String) {
+        if self.complaint.is_none() {
+            self.complaint = Some(complaint);
+        }
     }
 
     /// Waits up to `timeout` for events and drains everything queued, coalesced. `tick` is
@@ -195,14 +248,25 @@ impl Watcher {
     }
 
     /// Tries again every directory refused a watch and every directory owed a `rescan`
-    /// (`SQ-091`). A refused directory that can be watched now is, with everything under
-    /// it a recursive watch reaches, and each directory that gains a watch is reported as
-    /// `rescan`: nothing saw what changed in it while it had none. An owed directory is
-    /// reported once the account can read and search it. One that has gone is dropped,
-    /// since the watch on the directory it sat in reports that.
+    /// (`SQ-091`, `SQ-092`). A refused directory that can be watched now is, with
+    /// everything under it a recursive watch reaches, and each directory that gains a
+    /// watch is reported as `rescan`: nothing saw what changed in it while it had none.
+    /// An owed directory is reported once the account can read and search it. One that
+    /// has gone is dropped, since the watch on the directory it sat in reports that. The
+    /// pass ends at the first watch refused for want of watches, and a directory is
+    /// walked only once its own watch is in place, so a retry that cannot succeed costs
+    /// next to nothing.
     fn retry(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         self.retry_at = Instant::now() + walk::RETRY_INTERVAL;
+        self.exhausted = false;
         for directory in self.refused.clone() {
+            if self.exhausted {
+                break;
+            }
+            // Watched since the pass began, by the walk of a directory above it.
+            if !self.refused.contains(&directory) {
+                continue;
+            }
             match std::fs::symlink_metadata(paths::absolute(&self.root, &directory)) {
                 Ok(metadata) if metadata.is_dir() => {}
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
@@ -211,15 +275,14 @@ impl Watcher {
                     continue;
                 }
             }
-            let added = if self.roots.is_walked(&directory) {
-                self.add_tree(&directory, true, tick)
-            } else if self.add_one(&directory) {
-                vec![directory]
-            } else {
-                Vec::new()
-            };
-            for directory in added {
-                out.push_rescan(directory);
+            if !self.add_one(&directory) {
+                continue;
+            }
+            out.push_rescan(directory.clone());
+            if self.roots.is_walked(&directory) {
+                for below in self.add_tree(&directory, true, tick) {
+                    out.push_rescan(below);
+                }
             }
         }
         for (wd, directory) in self.owed.clone() {
@@ -841,6 +904,49 @@ mod tests {
         let seen = ops(&drain(&mut watcher));
         assert!(!seen.iter().any(|(op, _)| op == "rescan"), "{seen:?}");
         assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
+    }
+
+    // SQ-092: a watch refused for want of watches is tried again as watches come free.
+
+    /// Past `max_user_watches` a watch is refused with `ENOSPC`, complained about once
+    /// and tried again quietly, the retry stopping at the first refusal. A watched
+    /// directory that is deleted gives its watch back, and the next retry watches a
+    /// refused directory with it and reports it as `rescan`.
+    #[test]
+    fn a_directory_refused_for_want_of_watches_is_watched_once_one_comes_free() {
+        let temp = Temp::new("watch-limit");
+        for name in ["a", "b", "c", "d", "e"] {
+            fs::create_dir_all(temp.0.join("docs").join(name)).unwrap();
+        }
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.watch_limit = Some(4);
+        hold_retry(&mut watcher);
+        watcher.set_roots(RootSet { recursive: vec![b"docs".to_vec()], ..Default::default() }, &mut || {});
+        let reasons: Vec<String> = drain(&mut watcher)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Overflow { reason } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(
+            reasons[0].ends_with(": the inotify watch limit (fs.inotify.max_user_watches) is reached"),
+            "{reasons:?}"
+        );
+        assert_eq!((watcher.watch_count(), watcher.refused.len()), (4, 2));
+        assert!(drain_retrying(&mut watcher).is_empty(), "still refused, and quietly");
+
+        let watched = watcher.watched.values().find(|p| p.as_slice() != b"docs").unwrap().clone();
+        let watched = String::from_utf8(watched).unwrap();
+        fs::remove_dir(temp.0.join(&watched)).unwrap();
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("delete", &watched)]);
+        let next = String::from_utf8(watcher.refused.iter().next().unwrap().clone()).unwrap();
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", &next)]);
+        assert_eq!((watcher.watch_count(), watcher.refused.len()), (4, 1));
+        fs::write(temp.0.join(&next).join("new.txt"), b"n").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&pair("create", &format!("{next}/new.txt"))), "{seen:?}");
     }
 
     #[test]

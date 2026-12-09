@@ -24,6 +24,11 @@
 //! directory above it can be searched again, so a watch whose last reading was not
 //! complete is read again every `RETRY_INTERVAL`, as a directory whose watch was refused
 //! is tried again.
+//!
+//! Every watch holds a descriptor, so the watch set is as large as the descriptor limit
+//! allows, less `RESERVE` (`SQ-092`). A directory past that is refused like one without
+//! read permission, and tried again as descriptors come free: a watched directory that
+//! is deleted closes its own.
 
 #![cfg(any(
     target_os = "freebsd",
@@ -34,6 +39,7 @@
 ))]
 
 use crate::fsmeta;
+use crate::limits;
 use crate::paths::{self, RootSet};
 use crate::proto::{Coalescer, Meta, Op};
 use crate::walk;
@@ -48,6 +54,10 @@ pub const MECHANISM: &str = "kqueue + 60s sweep";
 
 /// How often the content sweep runs.
 pub const SWEEP_INTERVAL: Duration = Duration::from_secs(60);
+
+/// Descriptors kept back from the watch set: the standard streams, the kqueue itself,
+/// and the one a reading or a walk holds while it reads a directory.
+const RESERVE: u64 = 32;
 
 #[cfg(target_os = "macos")]
 const OPEN_FLAGS: libc::c_int = 0x8000 /* O_EVTONLY */ | libc::O_CLOEXEC;
@@ -101,11 +111,16 @@ pub struct Watcher {
     root: PathBuf,
     roots: RootSet,
     watches: HashMap<RawFd, Watch>,
-    /// Directories a watch was refused on for want of permission, each with whether the
-    /// watch is recursive, tried again every `RETRY_INTERVAL` until the root set changes
-    /// (`SQ-091`).
+    /// The descriptor of each watched directory, by its path.
+    by_path: HashMap<Vec<u8>, RawFd>,
+    /// Directories a watch was refused on for want of permission or of descriptors, each
+    /// with whether the watch is recursive, tried again every `RETRY_INTERVAL` until the
+    /// root set changes (`SQ-091`, `SQ-092`).
     refused: BTreeMap<Vec<u8>, bool>,
     retry_at: Instant,
+    /// How many descriptors the process may hold, and how many of them the watch set may.
+    limit: u64,
+    budget: usize,
     last_sweep: Instant,
     swept_at: i64,
     pub complaint: Option<String>,
@@ -117,13 +132,17 @@ impl Watcher {
         if kq < 0 {
             return Err(std::io::Error::last_os_error());
         }
+        let limit = limits::current();
         Ok(Watcher {
             kq,
             root: root.to_path_buf(),
             roots: RootSet::default(),
             watches: HashMap::new(),
+            by_path: HashMap::new(),
             refused: BTreeMap::new(),
             retry_at: Instant::now() + walk::RETRY_INTERVAL,
+            limit,
+            budget: limit.saturating_sub(RESERVE) as usize,
             // The first sweep runs at once: it is what establishes the baseline the
             // agent's own index is diffed against after a restart.
             last_sweep: Instant::now() - SWEEP_INTERVAL,
@@ -143,6 +162,7 @@ impl Watcher {
         for (fd, _) in self.watches.drain() {
             unsafe { libc::close(fd) };
         }
+        self.by_path.clear();
         self.refused.clear();
         self.roots = roots;
         let shallow = self.roots.shallow.clone();
@@ -179,7 +199,13 @@ impl Watcher {
 
     /// Puts a watch on one directory and reads it. True when it had none before.
     fn add_one(&mut self, relative: &[u8], recursive: bool) -> bool {
-        if self.watches.values().any(|w| w.relative == relative) {
+        if self.by_path.contains_key(relative) {
+            self.refused.remove(relative);
+            return false;
+        }
+        if self.watches.len() >= self.budget {
+            let reason = format!("no descriptor to spare under the limit of {}", self.limit);
+            self.refuse(relative, recursive, reason);
             return false;
         }
         let absolute = paths::absolute(&self.root, relative);
@@ -190,17 +216,10 @@ impl Watcher {
         let fd = unsafe { libc::open(c.as_ptr(), OPEN_FLAGS | libc::O_NOFOLLOW) };
         if fd < 0 {
             let error = std::io::Error::last_os_error();
-            // EACCES is a directory without read permission, or one the account cannot
-            // reach for want of search permission above it. It is tried again until it
-            // can be watched (`retry_refused`), with one complaint when it is first
-            // refused, not one a try.
-            if error.raw_os_error() == Some(libc::EACCES)
-                && self.refused.insert(relative.to_vec(), recursive).is_some()
-            {
-                return false;
-            }
-            if self.complaint.is_none() {
-                self.complaint = Some(format!(
+            if is_worth_retrying(&error) {
+                self.refuse(relative, recursive, error);
+            } else {
+                self.complain(format!(
                     "could not watch {}: {}",
                     String::from_utf8_lossy(relative),
                     error
@@ -215,8 +234,10 @@ impl Watcher {
         let Some(identity) = identity else {
             let error = std::io::Error::last_os_error();
             unsafe { libc::close(fd) };
-            if self.complaint.is_none() {
-                self.complaint = Some(format!(
+            if is_worth_retrying(&error) {
+                self.refuse(relative, recursive, error);
+            } else {
+                self.complain(format!(
                     "could not register {}: {}",
                     String::from_utf8_lossy(relative),
                     error
@@ -236,8 +257,29 @@ impl Watcher {
             watch.incomplete = false;
         }
         self.refused.remove(relative);
+        self.by_path.insert(relative.to_vec(), fd);
         self.watches.insert(fd, watch);
         true
+    }
+
+    /// Records a directory a watch was refused on, to be tried again every
+    /// `RETRY_INTERVAL` (`retry_refused`), with one complaint when it is first refused,
+    /// not one a try.
+    fn refuse(&mut self, relative: &[u8], recursive: bool, reason: impl std::fmt::Display) {
+        if self.refused.insert(relative.to_vec(), recursive).is_none() {
+            self.complain(format!(
+                "could not watch {}: {}",
+                String::from_utf8_lossy(relative),
+                reason
+            ));
+        }
+    }
+
+    /// Keeps the first complaint of a poll; the agent's answer to any of them is a sweep.
+    fn complain(&mut self, complaint: String) {
+        if self.complaint.is_none() {
+            self.complaint = Some(complaint);
+        }
     }
 
     /// Reads a watched directory through its path.
@@ -336,6 +378,7 @@ impl Watcher {
                 // in reports that, where that directory is watched; a root's need not be,
                 // so a root seen going only here says so itself.
                 self.watches.remove(&fd);
+                self.by_path.remove(&relative);
                 unsafe { libc::close(fd) };
                 if self.roots.is_root(&relative) && !self.parent_is_watched(&relative) {
                     out.push_root_gone(relative);
@@ -436,13 +479,22 @@ impl Watcher {
         }
     }
 
-    /// Tries again every directory a watch was refused on (`SQ-091`). One that can be
-    /// watched now is, with everything under it a recursive watch reaches, and each
+    /// Tries again every directory a watch was refused on (`SQ-091`, `SQ-092`). One that
+    /// can be watched now is, with everything under it a recursive watch reaches, and each
     /// directory that gains a watch is reported as `rescan`: nothing saw what changed in
     /// it while it had none. One that has gone is dropped, since the watch on the
-    /// directory it sat in reports that.
+    /// directory it sat in reports that. The pass ends when the watch set has no
+    /// descriptor to spare, and a directory is walked only once its own watch is in place,
+    /// so a retry that cannot succeed costs next to nothing.
     fn retry_refused(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         for (directory, recursive) in self.refused.clone() {
+            if self.watches.len() >= self.budget {
+                return;
+            }
+            // Watched since the pass began, by the walk of a directory above it.
+            if !self.refused.contains_key(&directory) {
+                continue;
+            }
             match std::fs::symlink_metadata(paths::absolute(&self.root, &directory)) {
                 Ok(metadata) if metadata.is_dir() => {}
                 Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
@@ -451,8 +503,14 @@ impl Watcher {
                     continue;
                 }
             }
-            for directory in self.watch_tree(&directory, recursive, tick) {
-                out.push_rescan(directory);
+            if !self.add_one(&directory, recursive) {
+                continue;
+            }
+            out.push_rescan(directory.clone());
+            if recursive {
+                for below in self.watch_tree(&directory, true, tick) {
+                    out.push_rescan(below);
+                }
             }
         }
     }
@@ -484,9 +542,16 @@ impl Watcher {
     }
 
     fn parent_is_watched(&self, relative: &[u8]) -> bool {
-        paths::parent(relative)
-            .is_some_and(|parent| self.watches.values().any(|watch| watch.relative == parent))
+        paths::parent(relative).is_some_and(|parent| self.by_path.contains_key(parent))
     }
+}
+
+/// An `open` or `kevent` failure that can clear up while the directory stays where it
+/// is: `EACCES` is a directory without read permission, or one the account cannot reach
+/// for want of search permission above it (`SQ-091`); `EMFILE`, `ENFILE` and `ENOMEM`
+/// are descriptors or kernel memory running out (`SQ-092`).
+fn is_worth_retrying(error: &std::io::Error) -> bool {
+    matches!(error.raw_os_error(), Some(libc::EACCES | libc::EMFILE | libc::ENFILE | libc::ENOMEM))
 }
 
 /// The device and inode of the file a descriptor is open on.
@@ -764,6 +829,50 @@ mod tests {
         fs::write(locked.join("deep/new.txt"), b"n").unwrap();
         let seen = ops(&drain(&mut watcher));
         assert!(seen.contains(&pair("create", "docs/locked/deep/new.txt")), "{seen:?}");
+    }
+
+    // SQ-092: past the descriptor budget a watch is refused, and tried again as
+    // descriptors come free.
+
+    /// The watch set holds as many descriptors as the limit allows, less a reserve. A
+    /// directory past that is refused, complained about once and tried again quietly. A
+    /// watched directory that is deleted closes its descriptor, and the next retry
+    /// watches a refused directory with it and reports it as `rescan`.
+    #[test]
+    fn a_directory_past_the_descriptor_budget_is_watched_once_a_descriptor_comes_free() {
+        let temp = Temp::new("budget");
+        for name in ["a", "b", "c", "d", "e"] {
+            fs::create_dir_all(temp.0.join("docs").join(name)).unwrap();
+        }
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        watcher.budget = 4;
+        hold_retry(&mut watcher);
+        watcher.set_roots(
+            RootSet { recursive: vec![b"docs".to_vec()], ..Default::default() },
+            &mut || {},
+        );
+        let reasons: Vec<String> = drain(&mut watcher)
+            .into_iter()
+            .filter_map(|e| match e {
+                Event::Overflow { reason } => Some(reason),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(reasons.len(), 1, "{reasons:?}");
+        assert!(reasons[0].contains(": no descriptor to spare under the limit of "), "{reasons:?}");
+        assert_eq!((watcher.watch_count(), watcher.refused.len()), (4, 2));
+        assert!(drain_retrying(&mut watcher).is_empty(), "still refused, and quietly");
+
+        let watched = watcher.by_path.keys().find(|p| p.as_slice() != b"docs").unwrap().clone();
+        let watched = String::from_utf8(watched).unwrap();
+        fs::remove_dir(temp.0.join(&watched)).unwrap();
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("delete", &watched)]);
+        let next = String::from_utf8(watcher.refused.keys().next().unwrap().clone()).unwrap();
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", &next)]);
+        assert_eq!((watcher.watch_count(), watcher.refused.len()), (4, 1));
+        fs::write(temp.0.join(&next).join("new.txt"), b"n").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&pair("create", &format!("{next}/new.txt"))), "{seen:?}");
     }
 
     /// A directory that cannot be read because the one above it cannot be searched gets

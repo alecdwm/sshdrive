@@ -18,6 +18,7 @@
 mod control;
 mod fsmeta;
 mod json;
+mod limits;
 mod paths;
 mod proto;
 mod sha256;
@@ -199,6 +200,8 @@ fn sweep(options: Options) -> i32 {
 }
 
 fn watch(options: Options) -> i32 {
+    // Before the watcher is made: the kqueue build sizes its watch set from the limit.
+    limits::raise();
     let mut watcher = match watcher_impl::Watcher::new(&options.root) {
         Ok(watcher) => watcher,
         Err(error) => {
