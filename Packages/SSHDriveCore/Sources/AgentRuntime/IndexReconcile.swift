@@ -710,89 +710,14 @@ enum IndexReconcile {
                 break
             }
 
-            let entries: [URL]
-            do {
-                entries = try FileManager.default.contentsOfDirectory(
-                    at: directory.url,
-                    // `.isSymbolicLinkKey` is the "do not descend" guard: a walk that
-                    // followed a link would leave the mount, and a link to an ancestor
-                    // would not terminate. `.skipsHiddenFiles` is deliberately NOT set -
-                    // a dotfile has a row like anything else.
-                    includingPropertiesForKeys: [.isSymbolicLinkKey],
-                    options: [])
-            } catch {
-                report.errors.append(
-                    "listing \(directory.path.description) failed: \(error.localizedDescription)")
-                continue
-            }
-            if directory.path.isRoot || !entries.isEmpty { listed.append(directory.path) }
-
-            // Pass one, off the database: one `lstat` and one question to the system per
-            // entry. Both are slow enough that holding a write transaction across them
-            // would keep the index locked for the whole directory.
-            var resolved: [ResolvedEntry] = []
-            for entry in entries {
-                if BootClocks.uptime() >= expiry {
-                    report.hitLimit = "deadline"
-                    break
-                }
-                if report.walked >= itemCap {
-                    report.hitLimit = "item cap"
-                    break
-                }
-                report.walked += 1
-
-                let name = entry.lastPathComponent
-                let nameBytes = Data(name.utf8)
-                guard let childPath = try? directory.path.appending(component: nameBytes) else {
-                    // The `RelativePath` chokepoint has the last word on what can be a
-                    // path component. A name it rejects can never be addressed, so it
-                    // gets no row.
-                    continue
-                }
-                if NameVisibility.isUploadTemporary(nameBytes) { continue }
-
-                // `Foundation.stat`, because the bare name is also the function.
-                var buffer = Foundation.stat()
-                guard lstat(entry.path, &buffer) == 0 else {
-                    report.errors.append(
-                        "lstat \(childPath.description) failed: \(String(cString: strerror(errno)))")
-                    continue
-                }
-                let type = fileType(of: buffer)
-                // Sockets, FIFOs and device nodes are never enumerated and never get a
-                // row. Nothing in the replica should be one.
-                guard type != .other else { continue }
-
-                let isSymbolicLink = type == .symlink
-                guard
-                    let identifier = await replicaIdentifier(
-                        at: entry, locationID: locationID, expiry: expiry, replica: replica)
-                else {
-                    report.errors.append(
-                        "the system has no identifier for \(childPath.description)")
-                    continue
-                }
-
-                // `readlink`, not `open`: reading a link's target never materializes
-                // anything, and the target the replica holds is the Mac-side string the
-                // symlink policy already rewrote. `link_target` is set from the replica
-                // only when the entry really is a link.
-                var target: String?
-                if isSymbolicLink {
-                    target = try? FileManager.default.destinationOfSymbolicLink(
-                        atPath: entry.path)
-                }
-
-                resolved.append(
-                    ResolvedEntry(
-                        url: entry,
-                        path: childPath,
-                        identifier: identifier,
-                        attributes: attributes(
-                            from: buffer, type: type, identity: identity, symlinkTarget: target),
-                        isDSStore: NameVisibility.isDSStore(nameBytes)))
-            }
+            guard
+                let read = await readMountDirectory(
+                    directory.url, path: directory.path, locationID: locationID,
+                    identity: identity, replica: replica, expiry: expiry, itemCap: itemCap,
+                    report: &report)
+            else { continue }
+            if directory.path.isRoot || read.hadEntries { listed.append(directory.path) }
+            let resolved = read.entries
 
             // Pass two: one transaction for the directory, which is what every multi-row
             // change takes.
@@ -951,6 +876,245 @@ enum IndexReconcile {
         }
     }
 
+    // MARK: 4 - the walk after an anchor expiry
+
+    /// What the walk after an anchor expiry did, for its log line.
+    struct ExpiryWalkReport: Sendable {
+        /// Replica entries visited.
+        var walked = 0
+        /// Items without a row, anchored so the working set reports them deleted.
+        var anchored = 0
+        /// Items without a row that the pending set lists, left alone.
+        var pending = 0
+        /// "deadline" | "item cap" | nil.
+        var hitLimit: String?
+        var errors: [String] = []
+        var seconds: Double = 0
+    }
+
+    /// After an expiry of the working-set anchor, anchors every item the system holds in
+    /// the mount and the index does not, so the working set reports each one deleted
+    /// (`A13`).
+    ///
+    /// The system learns of a deletion only from the anchor written with it. An expired
+    /// anchor is one pruned before the system read it, and the fresh anchor it is handed
+    /// starts after every anchor that is left, so a deletion among the ones it never read
+    /// reaches it no other way: the row is gone, so no listing or sweep names it and the
+    /// re-anchor has nothing to anchor, and the item would stay in Finder.
+    ///
+    /// The walk reads the mount as the reconcile walk does, and goes down only into
+    /// directories the index holds, since a directory without a row goes with everything
+    /// in it. It writes `modified` anchors, which the working set reports as a deletion for
+    /// as long as no row has the identifier, so a row that comes back before the system
+    /// reads one is reported as the item it is. It writes nothing else and leaves
+    /// `meta.reconciling` alone, and it anchors nothing while the flag is set, when a
+    /// missing row means a rebuild that has not reached it.
+    ///
+    /// It leaves alone an item the pending set lists, read before the walk and again after
+    /// it, because a new file waiting for its `createItem` has no row yet and reporting it
+    /// deleted would take it from the user; a `.DS_Store`, which the system keeps in the
+    /// mount and never gives the extension (`MQ-046`); and everything, when the pending set
+    /// cannot be read. Each identifier is looked up again in the transaction that anchors
+    /// it, so a `createItem` that finished during the walk is not anchored.
+    static func anchorItemsWithoutRows(
+        locationID: String,
+        writer: IndexWriter,
+        replica: any ReplicaControlling,
+        deadline: TimeInterval = 300,
+        itemCap: Int = 500_000,
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> ExpiryWalkReport {
+        let began = BootClocks.uptime()
+        let expiry = began + deadline
+        var walk = Report()
+        var result = ExpiryWalkReport()
+        var candidates: [String] = []
+
+        func finished() -> ExpiryWalkReport {
+            var out = result
+            out.walked = walk.walked
+            out.hitLimit = walk.hitLimit
+            out.errors = walk.errors + result.errors
+            out.seconds = BootClocks.uptime() - began
+            return out
+        }
+
+        guard !writer.isReconciling else {
+            result.errors.append("meta.reconciling is set, so the walk did not run")
+            return finished()
+        }
+        guard let before = await replica.pendingItems(locationID: locationID) else {
+            result.errors.append("the pending set could not be read, so the walk did not run")
+            return finished()
+        }
+        var pending = Set(before.map(\.identifier))
+        guard let mount = await mountURL(locationID: locationID, replica: replica) else {
+            result.errors.append(
+                "the mount under ~/Library/CloudStorage could not be resolved, so the walk did not run"
+            )
+            return finished()
+        }
+
+        var stack: [(url: URL, path: RelativePath)] = [(mount, .root)]
+        while let directory = stack.popLast() {
+            if BootClocks.uptime() >= expiry {
+                walk.hitLimit = "deadline"
+                break
+            }
+            guard
+                let read = await readMountDirectory(
+                    directory.url, path: directory.path, locationID: locationID,
+                    identity: .unknown, replica: replica, expiry: expiry, itemCap: itemCap,
+                    report: &walk)
+            else { continue }
+            for entry in read.entries where !entry.isDSStore {
+                let row: IndexItem?
+                do {
+                    row = try writer.item(identifier: entry.identifier)
+                } catch {
+                    walk.errors.append(
+                        "reading the row for \(entry.path.description) failed: \(error.localizedDescription)"
+                    )
+                    continue
+                }
+                if row != nil {
+                    if entry.attributes.type == .directory {
+                        stack.append((entry.url, entry.path))
+                    }
+                } else if pending.contains(entry.identifier) {
+                    result.pending += 1
+                } else {
+                    candidates.append(entry.identifier)
+                }
+            }
+            if walk.hitLimit != nil { break }
+        }
+
+        guard let after = await replica.pendingItems(locationID: locationID) else {
+            result.errors.append("the pending set could not be read again, so nothing was anchored")
+            return finished()
+        }
+        pending.formUnion(after.map(\.identifier))
+        do {
+            try writer.batch {
+                guard !writer.isReconciling else {
+                    result.errors.append("meta.reconciling was set during the walk, so nothing was anchored")
+                    return
+                }
+                for identifier in candidates {
+                    if pending.contains(identifier) {
+                        result.pending += 1
+                        continue
+                    }
+                    guard try writer.item(identifier: identifier) == nil else { continue }
+                    try writer.appendAnchor(identifier: identifier, kind: .modified)
+                    result.anchored += 1
+                }
+            }
+        } catch {
+            result.anchored = 0
+            result.errors.append("writing the anchors failed: \(error.localizedDescription)")
+        }
+        return finished()
+    }
+
+    // MARK: The replica
+
+    /// One directory of the mount, read as every walk of it reads one: `readdir`, then for
+    /// each entry one `lstat` and one question to the system, and never an open, which would
+    /// materialize a dataless file. An entry the `RelativePath` chokepoint rejects, an upload
+    /// temporary and a socket, FIFO or device node are left out. Nil when the directory cannot
+    /// be listed; `hadEntries` is whether it held any entry at all. A walk that reaches its
+    /// deadline or its item cap stops part-way, with `report.hitLimit` saying which.
+    private static func readMountDirectory(
+        _ url: URL, path: RelativePath, locationID: String, identity: ServerIdentity,
+        replica: any ReplicaControlling, expiry: Double, itemCap: Int, report: inout Report,
+        isolation: isolated (any Actor)? = #isolation
+    ) async -> (entries: [ResolvedEntry], hadEntries: Bool)? {
+        let entries: [URL]
+        do {
+            entries = try FileManager.default.contentsOfDirectory(
+                at: url,
+                // `.isSymbolicLinkKey` is the "do not descend" guard: a walk that
+                // followed a link would leave the mount, and a link to an ancestor
+                // would not terminate. `.skipsHiddenFiles` is deliberately NOT set -
+                // a dotfile has a row like anything else.
+                includingPropertiesForKeys: [.isSymbolicLinkKey],
+                options: [])
+        } catch {
+            report.errors.append(
+                "listing \(path.description) failed: \(error.localizedDescription)")
+            return nil
+        }
+
+        // Pass one, off the database: one `lstat` and one question to the system per
+        // entry. Both are slow enough that holding a write transaction across them
+        // would keep the index locked for the whole directory.
+        var resolved: [ResolvedEntry] = []
+        for entry in entries {
+            if BootClocks.uptime() >= expiry {
+                report.hitLimit = "deadline"
+                break
+            }
+            if report.walked >= itemCap {
+                report.hitLimit = "item cap"
+                break
+            }
+            report.walked += 1
+
+            let name = entry.lastPathComponent
+            let nameBytes = Data(name.utf8)
+            guard let childPath = try? path.appending(component: nameBytes) else {
+                // The `RelativePath` chokepoint has the last word on what can be a path
+                // component. A name it rejects can never be addressed, so it gets no row.
+                continue
+            }
+            if NameVisibility.isUploadTemporary(nameBytes) { continue }
+
+            // `Foundation.stat`, because the bare name is also the function.
+            var buffer = Foundation.stat()
+            guard lstat(entry.path, &buffer) == 0 else {
+                report.errors.append(
+                    "lstat \(childPath.description) failed: \(String(cString: strerror(errno)))")
+                continue
+            }
+            let type = fileType(of: buffer)
+            // Sockets, FIFOs and device nodes are never enumerated and never get a
+            // row. Nothing in the replica should be one.
+            guard type != .other else { continue }
+
+            let isSymbolicLink = type == .symlink
+            guard
+                let identifier = await replicaIdentifier(
+                    at: entry, locationID: locationID, expiry: expiry, replica: replica)
+            else {
+                report.errors.append(
+                    "the system has no identifier for \(childPath.description)")
+                continue
+            }
+
+            // `readlink`, not `open`: reading a link's target never materializes
+            // anything, and the target the replica holds is the Mac-side string the
+            // symlink policy already rewrote. `link_target` is set from the replica
+            // only when the entry really is a link.
+            var target: String?
+            if isSymbolicLink {
+                target = try? FileManager.default.destinationOfSymbolicLink(
+                    atPath: entry.path)
+            }
+
+            resolved.append(
+                ResolvedEntry(
+                    url: entry,
+                    path: childPath,
+                    identifier: identifier,
+                    attributes: attributes(
+                        from: buffer, type: type, identity: identity, symlinkTarget: target),
+                    isDSStore: NameVisibility.isDSStore(nameBytes)))
+        }
+        return (resolved, !entries.isEmpty)
+    }
+
     /// One replica entry, resolved off the database.
     private struct ResolvedEntry {
         var url: URL
@@ -959,8 +1123,6 @@ enum IndexReconcile {
         var attributes: SFTPFileAttributes
         var isDSStore: Bool
     }
-
-    // MARK: The replica
 
     /// The mount under `~/Library/CloudStorage`, which is the only place the walk reads.
     private static func mountURL(

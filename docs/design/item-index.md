@@ -319,13 +319,15 @@ current sequence number as the anchor (`MQ-002`).
   tells the agent over XPC, one call per expiry. Expiry alone is lossy: what changed between the
   pruned anchor and the fresh one is in no listing the system will ask for. The agent treats it
   like a reconnect ([change detection](change-detection.md)): one full sweep of the root set at
-  once, every difference from the index becoming an anchor after the fresh one, and then the
-  [re-anchor](#re-anchor).
+  once, every difference from the index becoming an anchor after the fresh one, then the
+  [re-anchor](#re-anchor), and then a [walk of the mount](#the-walk-after-an-expiry) for the
+  deletions the system never read.
 - **A container enumerator** hands out the same sequence number and its `enumerateChanges` never
   expires it: a folder refresh is a fresh listing diffed against the index, whatever anchor the
   system holds.
 - **An anchor whose identifier has no row** is reported as a deletion. Only a deletion removes a
-  row, so the deletion anchor that removed it is further along the same stream.
+  row, so the deletion anchor that removed it is further along the same stream or, for one the
+  [walk after an expiry](#the-walk-after-an-expiry) wrote, was pruned before the system read it.
 
 ### Re-anchor
 
@@ -350,13 +352,36 @@ holds, in one transaction (`anchorEveryRow`).
   before it did. Expiring every anchor (a [restore](#restore), a rebuild,
   `sshdrive debug anchor expire`) resets the count.
 - **A deletion whose anchor was pruned is the one change it cannot carry.** The row has gone, so
-  there is nothing to anchor, and the system keeps the item. An `item(for:)` for its identifier
-  clears it: the reader finds no row, checks that no rebuild is in progress
-  ([the meta check](extension.md#the-meta-check)) and answers `.noSuchItem`, an agent asked in the
-  reader's place answers the same, and the system deletes the item (`MQ-011`). When the system
-  asks is its own decision, and it has not been measured. Nothing else clears it: a fetch of the
-  item fails and leaves it in place (`MQ-012`), and the folder it is in is not listed again
-  (`MQ-001`).
+  there is nothing to anchor. An `item(for:)` for its identifier would clear it: the reader finds
+  no row, checks that no rebuild is in progress ([the meta check](extension.md#the-meta-check))
+  and answers `.noSuchItem`, an agent asked in the reader's place answers the same, and the
+  system deletes the item (`MQ-011`). But when the system asks is its own decision, and it has
+  not been measured; a fetch of the item fails and leaves it in place (`MQ-012`), and the folder
+  it is in is not listed again (`MQ-001`). The walk that follows the re-anchor carries it.
+
+### The walk after an expiry
+
+After the re-anchor the agent walks the mount under `~/Library/CloudStorage` as the
+[reconcile walk](#reconcile-against-the-replica) reads it - `readdir`, `lstat` and one
+`getIdentifierForUserVisibleFile(at:)` per entry, never an open - and writes an anchor for
+every item whose identifier has no row. The working set reports an anchor with no row as a
+deletion, and one whose row has come back by the time the system reads it as that item, so a
+row written in the meantime is never reported deleted. The working set is signalled again for
+what the walk anchors (`A13`).
+
+- **It goes down only into directories the index holds.** A directory without a row goes with
+  everything in it.
+- **It writes the anchors and nothing else,** and leaves `meta.reconciling` alone. While the flag
+  is set a missing row means a rebuild that has not reached it, so the walk anchors nothing, and
+  it reads the flag again in the transaction that writes the anchors.
+- **What it leaves alone:** an item the pending set lists, read before the walk and again after
+  it, since a new file waiting for its `createItem` has no row yet and reporting it deleted would
+  take it from the user; a `.DS_Store`, which the system keeps in the mount and never gives the
+  extension (`MQ-046`); and everything when the pending set cannot be read. Each identifier is
+  looked up again in the transaction that anchors it, so a `createItem` that finished during the
+  walk is not anchored.
+- **It is bounded like the reconcile walk,** by a deadline and an item cap, and what it found
+  before either stopped it is still anchored.
 
 ### When the reader is not usable
 

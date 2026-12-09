@@ -929,8 +929,11 @@ public actor DomainManager {
     /// A change the index already held when its anchor was pruned is no difference, so
     /// after the walk every row the system holds is anchored again
     /// (`LocationRuntime.anchorEveryRow`), whether the walk finished or not: the re-anchor
-    /// needs nothing from the server. The working set is signalled for both. Answers how
-    /// many changes the walk made.
+    /// needs nothing from the server. The working set is signalled for both. A deletion
+    /// whose anchor was pruned has no row to anchor, so the mount is walked after that for
+    /// every item the index no longer holds, and the working set is signalled again for
+    /// what it anchors (`LocationRuntime.anchorItemsWithoutRows`). Answers how many changes
+    /// the catch-up walk made.
     ///
     /// Not isolated to this actor, like the XPC call it answers: the walk lists every root,
     /// and nothing on this actor waits for it.
@@ -960,6 +963,11 @@ public actor DomainManager {
             "\(locationID, privacy: .public): the catch-up sweep after an anchor expiry (fresh anchor \(freshAnchor, privacy: .public)) found \(changes, privacy: .public) change(s); \(reanchored, privacy: .public) row(s) anchored again"
         )
         if changes > 0 || reanchored > 0 { await signalWorkingSet(locationID: locationID) }
+        // After the signal, so the rows the system holds are not kept waiting for a walk
+        // of the whole mount.
+        if await runtime.anchorItemsWithoutRows() > 0 {
+            await signalWorkingSet(locationID: locationID)
+        }
         if let failure { throw failure }
         return changes
     }
