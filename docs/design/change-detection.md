@@ -122,9 +122,11 @@ reaches that directory's row without a listing of its parent.
 A directory that cannot be listed (permission denied, a failure status, a connection that has
 gone) costs that directory and nothing else: the cycle lists the rest. A listing the connection
 failed is one of the cycle's errors, which `status` prints under the last cycle line
-([cli](cli.md#layout)); it says nothing about the directory. Any other failure is the
-directory's own. The index keeps it in `listing_errors`, with the time the directory's listing
-first failed and what the last failed listing met, and `status` names the directory until:
+([cli](cli.md#layout)); it says nothing about the directory, and the sweep whose hit it was for
+stores no server time ([the window](#the-window-comes-from-the-servers-clock)). Any other
+failure is the directory's own. The index keeps it in `listing_errors`, with the time the
+directory's listing first failed and what the last failed listing met, and `status` names the
+directory until:
 
 - a listing of it succeeds, whatever made it: a cycle, a hit, the guard's re-check, or Finder
   enumerating it;
@@ -301,6 +303,14 @@ server that tier 1 otherwise does not. It is not used.
   counts on the same clock as the one that stored it; across a reboot, which starts that clock
   again, the minutes are counted on the wall clock (`R35`).
 - A truncated sweep stores nothing, so the next window still covers what it missed.
+- Neither does a sweep with a hit whose listing the connection failed (`H26`). The change the hit
+  found is in no row, and a window opened at that sweep's time would never print it again. A
+  listing that failed for the directory's own sake holds nothing back, since the index keeps the
+  directory's error until it lists ([what every tier produces](#what-every-tier-produces)), and
+  neither does a directory the sweep cannot read ([below](#a-directory-the-sweep-cannot-read)).
+- At tier 2 only a full sweep stores the value, so what a batch of helper events could not list
+  for want of a connection is inside the next full sweep's window: the one the stream's end asks
+  for when the connection went, and the 30-minute insurance pass at the latest.
 
 A window starting at a time read off the Mac's clock would miss every change on a server running
 a few minutes behind until the 30-minute insurance sweep. Duplicates from the overlap are harmless

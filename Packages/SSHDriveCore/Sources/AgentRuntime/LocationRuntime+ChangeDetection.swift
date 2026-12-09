@@ -28,6 +28,10 @@ extension LocationRuntime {
         /// A directory that could not be listed for a reason of its own is not here: the
         /// index keeps its error until it lists (`listOne`).
         public var errors: [String] = []
+        /// How many listings the connection failed. A sweep with any stores no server
+        /// stamp: the change a hit's listing was for is in no row, and the next window
+        /// has to reach back for it (`ChangeDetector.runSweep`).
+        public var listingsLostToTheConnection = 0
         /// The rows changed or deleted, by identifier, and the directories they sit in: a
         /// change to what a directory holds is a change to the directory. What the retry
         /// of a `.cannotSynchronize` failure asks about the item and its directory
@@ -53,6 +57,7 @@ extension LocationRuntime {
             released += result.released.count
             if let failure = result.failure {
                 if !result.failureIsKept { errors.append(failure) }
+                if result.failedOnTheConnection { listingsLostToTheConnection += 1 }
             } else {
                 listedDirectories += 1
             }
@@ -494,7 +499,9 @@ extension LocationRuntime {
                 ? "the location root" : String(decoding: pathBytes, as: UTF8.self)
             var result = ReconcileResult()
             result.failure = "could not list \(name): \(error.localizedDescription)"
-            if !LocationRuntime.isConnectionFailure(error) {
+            if LocationRuntime.isConnectionFailure(error) {
+                result.failedOnTheConnection = true
+            } else {
                 do {
                     try index.noteListingError(
                         path: directory, error: error.localizedDescription,

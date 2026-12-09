@@ -633,6 +633,9 @@ public actor LocationRuntime {
         /// keeps it until the directory lists (`IndexWriter.noteListingError`), so it is
         /// not one of the cycle's errors as well.
         public var failureIsKept = false
+        /// The connection failed the listing (`isConnectionFailure`): it says nothing
+        /// about the directory, and whatever the listing was for is in no row yet.
+        public var failedOnTheConnection = false
 
         public init() {}
     }
