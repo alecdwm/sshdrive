@@ -484,8 +484,8 @@ form. The first line is name, destination, mounted, state word and cache TTL. Be
 3. channel budget
 4. the identity the probe found
 5. names not shown
-6. change-detection tier with cadence, cycle and root counts, its last cycle, and the directories
-   it cannot list
+6. change-detection tier with cadence, cycle and root counts, its last cycle, the directories it
+   cannot list, and those a sweep cannot read
 7. cache and the next eviction pass
 8. pins
 9. held deletions
@@ -547,11 +547,22 @@ in path order, and a last line counts the rest. `status --json` carries them as
 `watch.listingErrors`, each with its `path`, its `error` and `firstFailed`, a time of day, and the
 total as `watch.listingErrorCount`.
 
+A directory a sweep could not read has a `sweep cannot read` line, with how long ago a sweep first
+named it, until the agent has listed it after a sweep can read it again; a change made in it
+meanwhile is found then and not before
+([change detection](change-detection.md#a-directory-the-sweep-cannot-read)). These are the
+index's `unreadable` entries, so they too survive an agent restart. The agent sends the first five
+in path order, and a last line counts the rest. `status --json` carries them as
+`watch.unreadable`, each with its `path` and `firstSeen`, a time of day, and the total as
+`watch.unreadableCount`. One directory can have both lines: a `chmod 000` is a change the sweep
+finds, whose listing then fails, and the directory is one the sweep names from then on.
+
 ```
          last cycle 12s ago: 0 changed, 0 deleted, 0 held, 41 listed, 0.48s
          cannot list Media/private (first failed 3h ago): Permission denied.
-         cannot list Media/private/2023 (first failed 3h ago): Permission denied.
          cannot list Projects/old (first failed 2d ago): Failure
+         sweep cannot read Media/private (first seen 3h ago)
+         sweep cannot read Media/scans (first seen 20m ago)
 ```
 
 ```

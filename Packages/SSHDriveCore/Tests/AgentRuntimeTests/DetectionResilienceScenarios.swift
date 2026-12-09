@@ -1950,6 +1950,81 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
+        // MARK: H25 - the directories the sweep cannot read, on status
+
+        /// **H25** - `status` names each directory a sweep cannot read, with when a sweep
+        /// first named it, until the agent has listed it after a sweep can, and an agent
+        /// restart keeps them. They are H22's `unreadable` entries: a change made in such a
+        /// directory is not found until then, and the user is the one who can give the
+        /// account its permission back.
+        @Test func h25StatusNamesTheDirectoriesTheSweepCannotRead() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                try await harness.start()
+                let host = harness.host
+                host.makeDirectory("docs/A")
+                host.makeDirectory("docs/A/D")
+                host.writeFile("docs/A/D/d.txt", text: "delta\n")
+                try await Self.control(harness, "pin", ["name": "nas", "path": "docs/A/D"])
+                try await harness.run(for: 130)
+                #expect(await Self.unreadableOnStatus(harness).isEmpty, "H25: nothing named yet")
+
+                host.changeMode("docs/A", to: 0)
+                let before = harness.clock.now()
+                let named = try await harness.run(
+                    until: {
+                        await Self.unreadableOnStatus(harness).map(\.path) == ["docs/A", "docs/A/D"]
+                    },
+                    within: 700)
+                #expect(named, "H25: status names both directories")
+                let first = await Self.unreadableOnStatus(harness)
+                #expect(
+                    first.allSatisfy { $0.firstSeen >= before - 1 && $0.firstSeen <= harness.clock.now() + 1 },
+                    "H25: each with the time a sweep first named it: \(first), from \(before)")
+                var watch = (try await Self.status(harness))["watch"] as? [String: Any] ?? [:]
+                #expect(watch["unreadableCount"] as? Int == 2, "H25: \(watch)")
+
+                // Later sweeps that name them again, and an agent restart, move nothing.
+                try await harness.run(for: 700)
+                try await harness.restartAgent()
+                try await harness.run(for: 130)
+                let now = await Self.unreadableOnStatus(harness)
+                #expect(
+                    now.map(\.path) == first.map(\.path)
+                        && zip(now, first).allSatisfy { abs($0.firstSeen - $1.firstSeen) < 1 },
+                    "H25: after sweeps and an agent restart: \(now), first \(first)")
+
+                // Readable again: the agent lists both, and status no longer names them.
+                host.changeMode("docs/A", to: 0o755)
+                let listed = try await harness.run(
+                    until: { await Self.unreadableOnStatus(harness).isEmpty }, within: 700)
+                #expect(listed, "H25: gone from status once listed")
+                watch = (try await Self.status(harness))["watch"] as? [String: Any] ?? [:]
+                #expect(watch["unreadable"] == nil && watch["unreadableCount"] == nil, "H25: \(watch)")
+                #expect(await Self.unreadable(harness).isEmpty, "H25: and from the index")
+                await Self.expectConverged(harness, "H25")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// One `sweep cannot read` entry of `status`.
+        struct UnreadableEntry: Equatable {
+            var path: String
+            var firstSeen: Double
+        }
+
+        /// The directories a sweep cannot read as `status` reports them, from the agent
+        /// running now.
+        private static func unreadableOnStatus(_ harness: ResilienceHarness) async -> [UnreadableEntry] {
+            let watch = (try? await status(harness))?["watch"] as? [String: Any] ?? [:]
+            return (watch["unreadable"] as? [[String: Any]] ?? []).map {
+                UnreadableEntry(
+                    path: $0["path"] as? String ?? "?", firstSeen: $0["firstSeen"] as? Double ?? 0)
+            }
+        }
+
         /// One `cannot list` entry of `status`.
         struct ListingError: Equatable {
             var path: String

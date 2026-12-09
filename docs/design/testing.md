@@ -686,6 +686,7 @@ fault they apply.
 | H22 | A directory the sweep cannot read is listed once it can |
 | H23 | The sweep names every directory it cannot read |
 | H24 | A directory's listing error stays on `status` until the directory lists, is deleted or is no longer watched, across an agent restart |
+| H25 | `status` names each directory a sweep cannot read, with when a sweep first named it, until it is listed, across an agent restart |
 | H27 | A full sweep asked for while a cycle lists runs as soon as that cycle ends |
 
 ### J - remote execution and the helper

@@ -1190,19 +1190,10 @@ public final class IndexWriter {
     }
 
     public func unreadableRows() throws -> [UnreadableRow] {
-        let statement = try connection.prepare(
-            "SELECT path, first_seen, first_seen_continuous, first_seen_boot FROM unreadable ORDER BY path")
+        let statement = try connection.prepare(Self.unreadableQuery)
         defer { statement.reset() }
         var out: [UnreadableRow] = []
-        while try statement.step() {
-            out.append(
-                UnreadableRow(
-                    path: statement.data(0) ?? Data(),
-                    firstSeen: StoredTime(
-                        wall: statement.double(1),
-                        continuous: statement.doubleOrNil(2),
-                        boot: statement.string(3))))
-        }
+        while try statement.step() { out.append(Self.decodeUnreadable(statement)) }
         return out
     }
 
@@ -1263,7 +1254,19 @@ public final class IndexWriter {
         try statement.run()
     }
 
-    /// The query and the decoding the read-only `IndexReader` shares for `status`.
+    /// The queries and the decoding the read-only `IndexReader` shares for `status`.
+    static let unreadableQuery =
+        "SELECT path, first_seen, first_seen_continuous, first_seen_boot FROM unreadable ORDER BY path"
+
+    static func decodeUnreadable(_ statement: SQLiteStatement) -> UnreadableRow {
+        UnreadableRow(
+            path: statement.data(0) ?? Data(),
+            firstSeen: StoredTime(
+                wall: statement.double(1),
+                continuous: statement.doubleOrNil(2),
+                boot: statement.string(3)))
+    }
+
     static let listingErrorQuery = """
         SELECT path, error, first_failed, first_failed_continuous, first_failed_boot
         FROM listing_errors ORDER BY path

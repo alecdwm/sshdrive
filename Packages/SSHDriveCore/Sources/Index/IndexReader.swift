@@ -314,6 +314,17 @@ public final class IndexReader {
         return Int(statement.int(0))
     }
 
+    /// The directories a sweep could not read and the agent has not listed since it can,
+    /// in path order (docs/design/change-detection.md), for the watch lines of `status`.
+    public func unreadableRows() throws -> [IndexWriter.UnreadableRow] {
+        try checkMeta()
+        let statement = try database().prepare(IndexWriter.unreadableQuery)
+        defer { statement.reset() }
+        var out: [IndexWriter.UnreadableRow] = []
+        while try statement.step() { out.append(IndexWriter.decodeUnreadable(statement)) }
+        return out
+    }
+
     /// The directories whose last listing failed for a reason of their own, in path order
     /// (docs/design/change-detection.md), for the watch lines of `status`.
     public func listingErrorRows() throws -> [IndexWriter.ListingErrorRow] {

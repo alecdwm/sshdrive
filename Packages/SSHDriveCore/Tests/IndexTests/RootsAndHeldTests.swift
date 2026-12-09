@@ -410,9 +410,12 @@ final class RootsAndHeldTests: XCTestCase {
         try writer.forgetUnreadable(path: bytes("docs/B"))
         XCTAssertEqual(try writer.unreadableRows().map(\.path), [bytes("docs/A")])
 
-        // A new writer on the same file, as an agent restart opens it.
+        // A new writer on the same file, as an agent restart opens it, and the read-only
+        // reader `status` takes them from.
         let reopened = try IndexWriter(path: indexPath)
         XCTAssertEqual(try reopened.unreadableRows().map(\.path), [bytes("docs/A")])
+        let reader = try IndexReader(path: indexPath)
+        XCTAssertEqual(try reader.unreadableRows(), try reopened.unreadableRows())
     }
 
     /// A directory's row and its entry go together, and a move takes the entries under
