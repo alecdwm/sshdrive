@@ -207,7 +207,7 @@ extension AgentScenarios {
         @Test func n6StatusNeverDialsAndNeverWaits() async throws {
             let harness = try AgentHarness(clock: VirtualAgentClock())
             let location = try await harness.addLocation(nickname: "nas")
-            let runtime = try await harness.manager.runtime(for: location)
+            _ = try await harness.manager.runtime(for: location)
             await harness.quiesceConnects()
 
             // 1. Connected. The probe already paid for the one `statvfs` (`applyConnection`),

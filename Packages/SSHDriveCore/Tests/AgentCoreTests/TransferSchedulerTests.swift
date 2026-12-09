@@ -219,8 +219,7 @@ final class TransferSchedulerTests: XCTestCase {
         }
         await fulfillment(of: [running], timeout: 5)
 
-        var answered = false
-        _ = try await scheduler.run(transferID: "meta", kind: .metadata) { _ in answered = true }
+        let answered = try await scheduler.run(transferID: "meta", kind: .metadata) { _ in true }
         XCTAssertTrue(answered, "a metadata call goes straight through a full scheduler")
 
         await gate.release()

@@ -191,18 +191,18 @@ public final class FakeSSHD: @unchecked Sendable {
         if let reason = FakeSSHD.unavailabilityReason(for: profile) {
             throw ServerModelUnavailable(reason: reason)
         }
-        lock.lock()
-        let used = openSessions + reservedSessions
-        guard used < profile.maxSessions else {
-            lock.unlock()
+        let admitted = lock.withLock { () -> Bool in
+            guard openSessions + reservedSessions < profile.maxSessions else { return false }
+            openSessions += 1
+            return true
+        }
+        guard admitted else {
             throw SSHProcessError.channelFailed(
                 classification: .channelLimitReached,
                 stderr: OpenSSHPrompts.sessionRefused + "\r\n")
         }
-        openSessions += 1
-        lock.unlock()
 
-        func release() { lock.withLock { openSessions -= 1 } }
+        @Sendable func release() { lock.withLock { openSessions -= 1 } }
 
         // `SQ-013`: a ForceCommand account answers an exec channel with a plain sentence
         // or with SFTP framing, never with a shell.

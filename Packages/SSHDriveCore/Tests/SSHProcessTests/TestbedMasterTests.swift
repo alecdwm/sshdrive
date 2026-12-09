@@ -195,7 +195,7 @@ final class TestbedMasterTests: XCTestCase {
     func testOrphanSweepRemovesLeftoverSockets() async throws {
         try Testbed.skipUnlessEnabled()
         let path = ControlSocket.path(forLocationID: "ffffffff-0000-0000-0000-000000000000")
-        FileManager.default.createFile(atPath: path, contents: Data())
+        _ = FileManager.default.createFile(atPath: path, contents: Data())
         defer { try? FileManager.default.removeItem(atPath: path) }
         _ = ControlSocket.sweepOrphans(environment: Testbed.environment)
         XCTAssertFalse(FileManager.default.fileExists(atPath: path))

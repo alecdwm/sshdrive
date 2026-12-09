@@ -26,13 +26,13 @@ final class AddFlowTests: XCTestCase {
         init(_ results: [AddFlow.AttemptResult]) { self.results = results }
 
         func run(_ attempt: AddFlow.Attempt) async -> AddFlow.AttemptResult {
-            lock.lock()
-            defer { lock.unlock() }
-            attempts.append(attempt)
-            guard !results.isEmpty else {
-                return AddFlow.AttemptResult(authenticated: false, classification: .transient)
+            lock.withLock { () -> AddFlow.AttemptResult in
+                attempts.append(attempt)
+                guard !results.isEmpty else {
+                    return AddFlow.AttemptResult(authenticated: false, classification: .transient)
+                }
+                return results.removeFirst()
             }
-            return results.removeFirst()
         }
     }
 

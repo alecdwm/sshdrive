@@ -163,16 +163,17 @@ public final class FakeLiveConnection: LiveConnection, @unchecked Sendable {
 
     public func shutdown() async {
         if let shutdownHold { await shutdownHold.wait() }
-        lock.lock()
-        _shutdowns += 1
-        _alive = false
-        lock.unlock()
+        lock.withLock {
+            _shutdowns += 1
+            _alive = false
+        }
     }
 
     public func isMasterAlive() async -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        _aliveChecks += 1
-        return _alive
+        lock.withLock {
+            _aliveChecks += 1
+            return _alive
+        }
     }
 
     // MARK: SFTPTransport, forwarded
@@ -268,7 +269,7 @@ public final class FakeLiveConnection: LiveConnection, @unchecked Sendable {
     }
     public func statvfs(_ path: RelativePath) async throws -> SFTPFilesystemStats {
         noteCall()
-        lock.lock(); _statvfs += 1; lock.unlock()
+        lock.withLock { _statvfs += 1 }
         return try await inner.statvfs(path)
     }
 }
@@ -336,19 +337,15 @@ public final class FakeTransportLauncher: TransportLauncher, @unchecked Sendable
         location: Location, askpassPath: String?, askpass: (any AskpassTokenProviding)?,
         uploadTag: String, reprobeChannels: Bool, capabilityCache: CapabilityCache
     ) async throws -> any LiveConnection {
-        lock.lock()
-        _attempts += 1
-        let failure = _failure
-        let budget = _budget
-        let probe = _probe
-        let factory = transportFactory
-        lock.unlock()
-        if let failure { throw failure }
+        let scripted = lock.withLock {
+            _attempts += 1
+            return (failure: _failure, budget: _budget, probe: _probe, factory: transportFactory)
+        }
+        if let failure = scripted.failure { throw failure }
         let connection = FakeLiveConnection(
-            transport: factory(location), budget: budget, probe: probe, uploadTag: uploadTag)
-        lock.lock()
-        _connections.append(connection)
-        lock.unlock()
+            transport: scripted.factory(location), budget: scripted.budget, probe: scripted.probe,
+            uploadTag: uploadTag)
+        lock.withLock { _connections.append(connection) }
         return connection
     }
 }

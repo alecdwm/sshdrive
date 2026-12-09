@@ -1008,7 +1008,7 @@ extension AgentScenarios {
         ) async throws -> Task<Void, Error> {
             let (identifier, _) = try await runtime.identifier(forPath: file(index))
             let destination = harness.container.appendingPathComponent("fetch-\(index)")
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             let transferID = file(index)
             return Task {

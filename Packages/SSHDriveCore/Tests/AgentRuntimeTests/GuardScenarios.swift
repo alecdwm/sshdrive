@@ -52,7 +52,7 @@ extension AgentScenarios {
             // from `item(for:)` deletes the user's file, which is the whole thing the hold
             // exists to prevent (`MQ-011`, `MQ-012`).
             let destination = harness.container.appendingPathComponent("fetch.tmp")
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             defer { try? handle.close() }
             let (photoIdentifier, _) = try await runtime.identifier(forPath: Self.photo(0))

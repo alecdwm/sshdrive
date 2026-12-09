@@ -346,8 +346,7 @@ public enum Spawn {
             wantsStdout: true, wantsStderr: true,
             stdinFromDevNull: true, newProcessGroup: newProcessGroup
         )
-        let lock = NSLock()
-        var out = Data(), err = Data()
+        let captured = CapturedOutput()
         let group = DispatchGroup()
         for (fd, isOut) in [(process.stdoutFD, true), (process.stderrFD, false)] {
             group.enter()
@@ -356,9 +355,7 @@ public enum Spawn {
                 while true {
                     let n = chunk.withUnsafeMutableBytes { sshRead(fd, $0.baseAddress, $0.count) }
                     if n > 0 {
-                        lock.lock()
-                        if isOut { out.append(contentsOf: chunk[0 ..< n]) } else { err.append(contentsOf: chunk[0 ..< n]) }
-                        lock.unlock()
+                        captured.append(chunk[0 ..< n], toStdout: isOut)
                         continue
                     }
                     if n < 0, errno == EINTR { continue }
@@ -369,24 +366,41 @@ public enum Spawn {
             }
         }
         let deadline = DispatchTime.now() + timeout
-        var exit: ProcessExit?
         let waiter = DispatchGroup()
         waiter.enter()
         DispatchQueue.global().async {
-            let result = process.wait()
-            lock.lock(); exit = result; lock.unlock()
+            captured.finish(process.wait())
             waiter.leave()
         }
         if waiter.wait(timeout: deadline) == .timedOut {
             terminate(process, grace: 1)
             _ = waiter.wait(timeout: .now() + 3)
             _ = group.wait(timeout: .now() + 3)
-            lock.lock(); let o = out, e = err; lock.unlock()
+            let (o, e, _) = captured.snapshot()
             throw SSHProcessError.timedOut(command: argv.joined(separator: " "), stdout: o, stderr: e)
         }
         _ = group.wait(timeout: .now() + 5)
-        lock.lock(); let o = out, e = err, code = exit ?? ProcessExit(status: -1, signal: nil); lock.unlock()
-        return (code, o, e)
+        let (o, e, exit) = captured.snapshot()
+        return (exit ?? ProcessExit(status: -1, signal: nil), o, e)
+    }
+}
+
+/// What `Spawn.capture`'s two readers and its waiter hand back, under one lock.
+private final class CapturedOutput: @unchecked Sendable {
+    private let lock = NSLock()
+    private var stdout = Data(), stderr = Data()
+    private var exit: ProcessExit?
+
+    func append(_ bytes: ArraySlice<UInt8>, toStdout: Bool) {
+        lock.withLock {
+            if toStdout { stdout.append(contentsOf: bytes) } else { stderr.append(contentsOf: bytes) }
+        }
+    }
+
+    func finish(_ result: ProcessExit) { lock.withLock { exit = result } }
+
+    func snapshot() -> (stdout: Data, stderr: Data, exit: ProcessExit?) {
+        lock.withLock { (stdout, stderr, exit) }
     }
 }
 

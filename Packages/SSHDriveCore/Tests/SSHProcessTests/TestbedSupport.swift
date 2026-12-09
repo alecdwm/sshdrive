@@ -45,7 +45,7 @@ enum Testbed {
             try FileManager.default.setAttributes(
                 [.posixPermissions: 0o755], ofItemAtPath: scriptPath
             )
-            FileManager.default.createFile(atPath: logPath, contents: Data())
+            _ = FileManager.default.createFile(atPath: logPath, contents: Data())
         }
 
         /// `SSH_ASKPASS_REQUIRE=force` is what makes ssh use the program with no tty and
@@ -62,7 +62,7 @@ enum Testbed {
                 .split(separator: "\n").map(String.init) ?? []
         }
 
-        func resetLog() { FileManager.default.createFile(atPath: logPath, contents: Data()) }
+        func resetLog() { _ = FileManager.default.createFile(atPath: logPath, contents: Data()) }
 
         func remove() { try? FileManager.default.removeItem(at: directory) }
     }

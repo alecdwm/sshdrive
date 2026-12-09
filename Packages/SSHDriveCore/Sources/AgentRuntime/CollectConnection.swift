@@ -58,12 +58,12 @@ final class CollectConnection: AddFlow.AttemptRunning, @unchecked Sendable {
     /// One attempt. Installs the responder, spawns the master, waits for the socket, and
     /// takes everything the broker's session recorded back off it.
     func run(_ attempt: AddFlow.Attempt) async -> AddFlow.AttemptResult {
-        lock.lock()
-        answeredByUser = []
-        hostKeyDeclined = false
-        sawPasswordPrompt = false
-        unanswered = []
-        lock.unlock()
+        lock.withLock {
+            answeredByUser = []
+            hostKeyDeclined = false
+            sawPasswordPrompt = false
+            unanswered = []
+        }
 
         var target = request.target
         // The first pass runs `IdentityAgent=none` so `ssh` can use only key files,
@@ -146,12 +146,9 @@ final class CollectConnection: AddFlow.AttemptRunning, @unchecked Sendable {
         await master.shutdown()
         ControlSocket.unlink(socket)
 
-        lock.lock()
-        let byUser = answeredByUser
-        let declined = hostKeyDeclined
-        let sawPassword = sawPasswordPrompt
-        let missed = unanswered
-        lock.unlock()
+        let (byUser, declined, sawPassword, missed) = lock.withLock {
+            (answeredByUser, hostKeyDeclined, sawPasswordPrompt, unanswered)
+        }
 
         let used = token.map { broker.usedAnswers(token: $0) } ?? []
         let fromStore = used.map(\.key.account).filter { !byUser.contains($0) }

@@ -35,7 +35,7 @@ extension AgentScenarios {
             // One file, fetched, so the index has a `last_fetch` to measure from.
             let (identifier, _) = try await runtime.identifier(forPath: "README.txt")
             let destination = harness.container.appendingPathComponent("g1.tmp")
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             _ = try await runtime.fetchContents(
                 identifier: identifier, into: handle, transferID: "g1", kind: .foreground)
@@ -1321,7 +1321,7 @@ extension AgentScenarios {
             named: String
         ) async throws {
             let destination = harness.container.appendingPathComponent("\(named).tmp")
-            FileManager.default.createFile(atPath: destination.path, contents: nil)
+            _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             _ = try await runtime.fetchContents(
                 identifier: identifier, into: handle, transferID: named, kind: .foreground)

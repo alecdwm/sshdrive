@@ -115,11 +115,12 @@ public final class FakeLaunchd: LaunchdControlling, @unchecked Sendable {
     public init(probesBeforeGone: Int = 0) { self.remaining = probesBeforeGone }
 
     public func serviceIsLoaded(label: String) async -> Bool {
-        lock.lock(); defer { lock.unlock() }
-        probes += 1
-        guard remaining > 0 else { return false }
-        remaining -= 1
-        return true
+        lock.withLock {
+            probes += 1
+            guard remaining > 0 else { return false }
+            remaining -= 1
+            return true
+        }
     }
 }
 
@@ -148,18 +149,18 @@ public final class ScriptedPower: PowerObserving, @unchecked Sendable {
     }
 
     public func sleepNow() async {
-        lock.lock()
-        willSleepCount += 1
-        let hook = onWillSleep
-        lock.unlock()
+        let hook = lock.withLock {
+            willSleepCount += 1
+            return onWillSleep
+        }
         await hook?()
     }
 
     public func wake() async {
-        lock.lock()
-        didWakeCount += 1
-        let hook = onDidWake
-        lock.unlock()
+        let hook = lock.withLock {
+            didWakeCount += 1
+            return onDidWake
+        }
         await hook?()
     }
 
@@ -183,12 +184,13 @@ public final class ScriptedNetwork: NetworkPathObserving, @unchecked Sendable {
     }
 
     public func setAvailable(_ value: Bool) async {
-        lock.lock()
-        guard value != available else { lock.unlock(); return }
-        available = value
-        changes += 1
-        let hook = onChange
-        lock.unlock()
+        let (changed, hook) = lock.withLock { () -> (Bool, (@Sendable (Bool) async -> Void)?) in
+            guard value != available else { return (false, nil) }
+            available = value
+            changes += 1
+            return (true, onChange)
+        }
+        guard changed else { return }
         await hook?(value)
     }
 
@@ -252,18 +254,18 @@ public final class ScriptedScreenLock: ScreenLockObserving, @unchecked Sendable 
     }
 
     public func unlock() async {
-        lock.lock()
-        unlocks += 1
-        let hook = onUnlocked
-        lock.unlock()
+        let hook = lock.withLock {
+            unlocks += 1
+            return onUnlocked
+        }
         await hook?()
     }
 
     public func lockScreen() async {
-        lock.lock()
-        locks += 1
-        let hook = onLocked
-        lock.unlock()
+        let hook = lock.withLock {
+            locks += 1
+            return onLocked
+        }
         await hook?()
     }
 
