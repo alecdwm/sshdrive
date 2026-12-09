@@ -83,10 +83,11 @@ pub enum Event {
         path: Vec<u8>,
     },
     /// The helper cannot say what changed in this watched directory: it could not read it
-    /// in full, or it has read it in full for the first time since the watch began and
-    /// has no earlier reading to compare with. Nothing in the directory is reported
-    /// deleted. The agent lists it: a listing that fails keeps every row, and one that
-    /// succeeds goes through the mass-deletion guard.
+    /// in full, it has read it in full for the first time since the watch began and has
+    /// no earlier reading to compare with, it has just been watched after its watch was
+    /// refused, or changes arrived in it while the account could not read or search it.
+    /// Nothing in the directory is reported deleted. The agent lists it: a listing that
+    /// fails keeps every row, and one that succeeds goes through the mass-deletion guard.
     Rescan {
         path: Vec<u8>,
     },
@@ -263,8 +264,6 @@ impl Coalescer {
         }
     }
 
-    // The inotify build reads no directory to say what changed in it.
-    #[cfg_attr(target_os = "linux", allow(dead_code))]
     pub fn push_rescan(&mut self, path: Vec<u8>) {
         if !self.rescans.contains(&path) {
             self.rescans.push(path);

@@ -20,7 +20,10 @@
 //! from the directory the watch is on. A directory that cannot be read in full - no read
 //! permission, no search permission, an error part-way through, no descriptor to spare -
 //! is reported as `rescan` and its last complete reading is kept (`SQ-091`): read as
-//! empty, it would report every entry in it deleted.
+//! empty, it would report every entry in it deleted. Nothing tells a watch that a
+//! directory above it can be searched again, so a watch whose last reading was not
+//! complete is read again every `RETRY_INTERVAL`, as a directory whose watch was refused
+//! is tried again.
 
 #![cfg(any(
     target_os = "freebsd",
@@ -34,7 +37,7 @@ use crate::fsmeta;
 use crate::paths::{self, RootSet};
 use crate::proto::{Coalescer, Meta, Op};
 use crate::walk;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::os::unix::io::RawFd;
@@ -75,6 +78,9 @@ struct Watch {
     /// The last complete reading, or `None` while there has been none since the watch
     /// began.
     snapshot: Option<HashMap<Vec<u8>, Entry>>,
+    /// The last reading was not complete, and the directory is read again every
+    /// `RETRY_INTERVAL` until one is.
+    incomplete: bool,
 }
 
 /// One attempt to read a watched directory.
@@ -95,6 +101,11 @@ pub struct Watcher {
     root: PathBuf,
     roots: RootSet,
     watches: HashMap<RawFd, Watch>,
+    /// Directories a watch was refused on for want of permission, each with whether the
+    /// watch is recursive, tried again every `RETRY_INTERVAL` until the root set changes
+    /// (`SQ-091`).
+    refused: BTreeMap<Vec<u8>, bool>,
+    retry_at: Instant,
     last_sweep: Instant,
     swept_at: i64,
     pub complaint: Option<String>,
@@ -111,6 +122,8 @@ impl Watcher {
             root: root.to_path_buf(),
             roots: RootSet::default(),
             watches: HashMap::new(),
+            refused: BTreeMap::new(),
+            retry_at: Instant::now() + walk::RETRY_INTERVAL,
             // The first sweep runs at once: it is what establishes the baseline the
             // agent's own index is diffed against after a restart.
             last_sweep: Instant::now() - SWEEP_INTERVAL,
@@ -130,20 +143,15 @@ impl Watcher {
         for (fd, _) in self.watches.drain() {
             unsafe { libc::close(fd) };
         }
+        self.refused.clear();
         self.roots = roots;
         let shallow = self.roots.shallow.clone();
         let recursive = self.roots.recursive.clone();
         for root in shallow {
-            for directory in walk::directories_under(&self.root, &root, &self.roots, false, tick) {
-                tick();
-                self.add_one(&directory, false);
-            }
+            self.watch_tree(&root, false, tick);
         }
         for root in recursive {
-            for directory in walk::directories_under(&self.root, &root, &self.roots, true, tick) {
-                tick();
-                self.add_one(&directory, true);
-            }
+            self.watch_tree(&root, true, tick);
         }
         // A root-set change resets the sweep clock too: the new roots have never been
         // looked at, and the agent is entitled to their current state now rather than in
@@ -151,25 +159,54 @@ impl Watcher {
         self.last_sweep = Instant::now() - SWEEP_INTERVAL;
     }
 
-    fn add_one(&mut self, relative: &[u8], recursive: bool) {
+    /// Watches every directory the walk from `start` reaches, and returns those that had
+    /// no watch before.
+    fn watch_tree(
+        &mut self,
+        start: &[u8],
+        recursive: bool,
+        tick: &mut dyn FnMut(),
+    ) -> Vec<Vec<u8>> {
+        let mut added = Vec::new();
+        for directory in walk::directories_under(&self.root, start, &self.roots, recursive, tick) {
+            tick();
+            if self.add_one(&directory, recursive) {
+                added.push(directory);
+            }
+        }
+        added
+    }
+
+    /// Puts a watch on one directory and reads it. True when it had none before.
+    fn add_one(&mut self, relative: &[u8], recursive: bool) -> bool {
         if self.watches.values().any(|w| w.relative == relative) {
-            return;
+            return false;
         }
         let absolute = paths::absolute(&self.root, relative);
-        let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return };
+        let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return false };
         // O_NOFOLLOW: a directory replaced by a symlink out of the root is not opened
         // (docs/design/security.md), the same rule the inotify build gets from
         // IN_DONT_FOLLOW.
         let fd = unsafe { libc::open(c.as_ptr(), OPEN_FLAGS | libc::O_NOFOLLOW) };
         if fd < 0 {
+            let error = std::io::Error::last_os_error();
+            // EACCES is a directory without read permission, or one the account cannot
+            // reach for want of search permission above it. It is tried again until it
+            // can be watched (`retry_refused`), with one complaint when it is first
+            // refused, not one a try.
+            if error.raw_os_error() == Some(libc::EACCES)
+                && self.refused.insert(relative.to_vec(), recursive).is_some()
+            {
+                return false;
+            }
             if self.complaint.is_none() {
                 self.complaint = Some(format!(
                     "could not watch {}: {}",
                     String::from_utf8_lossy(relative),
-                    std::io::Error::last_os_error()
+                    error
                 ));
             }
-            return;
+            return false;
         }
         let change = new_kevent(fd, libc::EV_ADD | libc::EV_CLEAR, FFLAGS);
         let registered =
@@ -185,13 +222,22 @@ impl Watcher {
                     error
                 ));
             }
-            return;
+            return false;
         };
-        let mut watch = Watch { relative: relative.to_vec(), recursive, identity, snapshot: None };
+        let mut watch = Watch {
+            relative: relative.to_vec(),
+            recursive,
+            identity,
+            snapshot: None,
+            incomplete: true,
+        };
         if let Reading::Complete(snapshot) = self.read(&watch) {
             watch.snapshot = Some(snapshot);
+            watch.incomplete = false;
         }
+        self.refused.remove(relative);
         self.watches.insert(fd, watch);
+        true
     }
 
     /// Reads a watched directory through its path.
@@ -263,14 +309,29 @@ impl Watcher {
         let count = unsafe {
             libc::kevent(self.kq, std::ptr::null(), 0, events.as_mut_ptr(), events.len() as _, &spec)
         };
+        // Every watch an event arrived on, with the event's flags, and when the retry is
+        // due every watch whose last reading was not complete, with none.
+        let mut due: Vec<(RawFd, Option<u32>)> = events
+            .iter()
+            .take(count.max(0) as usize)
+            .map(|event| (event.ident as RawFd, Some(event.fflags)))
+            .collect();
+        let retrying = Instant::now() >= self.retry_at;
+        if retrying {
+            self.retry_at = Instant::now() + walk::RETRY_INTERVAL;
+            for (fd, watch) in &self.watches {
+                if watch.incomplete && !due.iter().any(|(event, _)| event == fd) {
+                    due.push((*fd, None));
+                }
+            }
+        }
         let mut removed: Vec<(Vec<u8>, Entry)> = Vec::new();
         let mut added: Vec<(Vec<u8>, Entry)> = Vec::new();
-        for event in events.iter().take(count.max(0) as usize) {
-            let fd = event.ident as RawFd;
+        for (fd, fflags) in due {
             let Some(watch) = self.watches.get(&fd) else { continue };
             let relative = watch.relative.clone();
             let recursive = watch.recursive;
-            if event.fflags & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0 {
+            if fflags.unwrap_or(0) & (libc::NOTE_DELETE | libc::NOTE_RENAME) != 0 {
                 // The watched directory itself went. The snapshot of the directory it sat
                 // in reports that, where that directory is watched; a root's need not be,
                 // so a root seen going only here says so itself.
@@ -284,23 +345,30 @@ impl Watcher {
             let fresh = match self.read(watch) {
                 Reading::Complete(fresh) => fresh,
                 Reading::Unreadable => {
-                    out.push_rescan(relative);
+                    // An event in a directory the helper cannot read: the agent lists it,
+                    // and the listing fails and keeps every row. A retry that still cannot
+                    // read it has nothing new to say.
+                    if fflags.is_some() {
+                        out.push_rescan(relative);
+                    }
+                    if let Some(watch) = self.watches.get_mut(&fd) {
+                        watch.incomplete = true;
+                    }
                     continue;
                 }
                 Reading::Moved => continue,
             };
             let Some(watch) = self.watches.get_mut(&fd) else { continue };
+            watch.incomplete = false;
             let Some(previous) = watch.snapshot.replace(fresh.clone()) else {
                 // The first complete reading since the watch began, with nothing to
                 // compare it with: the agent lists the directory, and a recursive watch
-                // now reaches the directories under it.
+                // now reaches the directories under it, each listed as well, since
+                // nothing saw what changed in one that had no watch.
                 out.push_rescan(relative.clone());
                 if recursive {
-                    for directory in
-                        walk::directories_under(&self.root, &relative, &self.roots, true, tick)
-                    {
-                        tick();
-                        self.add_one(&directory, true);
+                    for directory in self.watch_tree(&relative, true, tick) {
+                        out.push_rescan(directory);
                     }
                 }
                 continue;
@@ -327,12 +395,7 @@ impl Watcher {
             if recursive {
                 for (path, entry) in &added {
                     if entry.is_dir && self.roots.is_walked(path) {
-                        let directories =
-                            walk::directories_under(&self.root, path, &self.roots, true, tick);
-                        for directory in directories {
-                            tick();
-                            self.add_one(&directory, true);
-                        }
+                        self.watch_tree(path, true, tick);
                     }
                 }
             }
@@ -362,11 +425,35 @@ impl Watcher {
             out.push(Op::Create, path, meta);
         }
 
+        if retrying {
+            self.retry_refused(out, tick);
+        }
         if self.last_sweep.elapsed() >= SWEEP_INTERVAL {
             self.run_sweep(out, tick);
         }
         if let Some(complaint) = self.complaint.take() {
             out.push_overflow(complaint);
+        }
+    }
+
+    /// Tries again every directory a watch was refused on (`SQ-091`). One that can be
+    /// watched now is, with everything under it a recursive watch reaches, and each
+    /// directory that gains a watch is reported as `rescan`: nothing saw what changed in
+    /// it while it had none. One that has gone is dropped, since the watch on the
+    /// directory it sat in reports that.
+    fn retry_refused(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
+        for (directory, recursive) in self.refused.clone() {
+            match std::fs::symlink_metadata(paths::absolute(&self.root, &directory)) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                _ => {
+                    self.refused.remove(&directory);
+                    continue;
+                }
+            }
+            for directory in self.watch_tree(&directory, recursive, tick) {
+                out.push_rescan(directory);
+            }
         }
     }
 
@@ -517,6 +604,12 @@ mod tests {
         (op.to_string(), path.to_string())
     }
 
+    /// Puts the retry of refused watches and incomplete readings out of a test's reach,
+    /// so it runs only where the test asks for it.
+    fn hold_retry(watcher: &mut Watcher) {
+        watcher.retry_at = Instant::now() + Duration::from_secs(3600);
+    }
+
     /// A pinned directory `docs` holding `a.txt` and `sub/{c,d}.txt`, under a location
     /// root watched one level deep, as the agent sends a pin. The first poll's content
     /// sweep is drained before the test acts.
@@ -527,6 +620,7 @@ mod tests {
         fs::write(temp.0.join("docs/sub/c.txt"), b"c").unwrap();
         fs::write(temp.0.join("docs/sub/d.txt"), b"d").unwrap();
         let mut watcher = Watcher::new(&temp.0).unwrap();
+        hold_retry(&mut watcher);
         watcher.set_roots(
             RootSet { shallow: vec![Vec::new()], recursive: vec![b"docs".to_vec()], ..Default::default() },
             &mut || {},
@@ -603,7 +697,8 @@ mod tests {
 
     /// A directory that could not be searched when its watch began has no reading to
     /// compare its first one with. Its first complete reading sends the agent to list
-    /// it, and the recursive watch then reaches the directory under it.
+    /// it, and the recursive watch then reaches the directory under it, which is listed
+    /// too: nothing watched it until now.
     #[test]
     fn a_directory_first_read_after_its_watch_began_is_rescanned_and_walked() {
         if skipped_as_root() {
@@ -614,14 +709,92 @@ mod tests {
         fs::write(temp.0.join("docs/sub/c.txt"), b"c").unwrap();
         chmod(&temp.0.join("docs/sub"), 0o644);
         let mut watcher = Watcher::new(&temp.0).unwrap();
+        hold_retry(&mut watcher);
         watcher.set_roots(RootSet { recursive: vec![b"docs".to_vec()], ..Default::default() }, &mut || {});
         drain(&mut watcher);
         chmod(&temp.0.join("docs/sub"), 0o755);
         let seen = ops(&drain(&mut watcher));
-        assert_eq!(seen, vec![pair("rescan", "docs/sub")]);
+        assert_eq!(seen, vec![pair("rescan", "docs/sub"), pair("rescan", "docs/sub/inner")]);
         fs::write(temp.0.join("docs/sub/inner/new.txt"), b"n").unwrap();
         let seen = ops(&drain(&mut watcher));
         assert!(seen.contains(&pair("create", "docs/sub/inner/new.txt")), "{seen:?}");
+    }
+
+    /// Drains with the retry of refused watches and incomplete readings due.
+    fn drain_retrying(watcher: &mut Watcher) -> Vec<Event> {
+        watcher.retry_at = Instant::now();
+        let events = drain(watcher);
+        hold_retry(watcher);
+        events
+    }
+
+    /// A directory without read permission when the root set arrives cannot be opened,
+    /// and nothing tells the helper its mode came back. It is tried again, quietly, and
+    /// once it can be watched it is, with the directory under it, and both are reported
+    /// as `rescan`.
+    #[test]
+    fn a_directory_refused_a_watch_is_watched_and_rescanned_once_it_can_be_read() {
+        if skipped_as_root() {
+            return;
+        }
+        let temp = Temp::new("refused");
+        let locked = temp.0.join("docs/locked");
+        fs::create_dir_all(locked.join("deep")).unwrap();
+        fs::write(locked.join("l.txt"), b"l").unwrap();
+        chmod(&locked, 0o000);
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        hold_retry(&mut watcher);
+        watcher.set_roots(
+            RootSet { shallow: vec![Vec::new()], recursive: vec![b"docs".to_vec()], ..Default::default() },
+            &mut || {},
+        );
+        let complained = drain(&mut watcher).into_iter().any(|e| match e {
+            Event::Overflow { reason } => reason.starts_with("could not watch docs/locked"),
+            _ => false,
+        });
+        assert!(complained);
+        let seen = drain_retrying(&mut watcher);
+        assert!(seen.is_empty(), "still refused, and complained about once: {seen:?}");
+
+        chmod(&locked, 0o755);
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.is_empty(), "nothing watches it to see the mode come back: {seen:?}");
+        let seen = ops(&drain_retrying(&mut watcher));
+        assert_eq!(seen, vec![pair("rescan", "docs/locked"), pair("rescan", "docs/locked/deep")]);
+        fs::write(locked.join("deep/new.txt"), b"n").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&pair("create", "docs/locked/deep/new.txt")), "{seen:?}");
+    }
+
+    /// A directory that cannot be read because the one above it cannot be searched gets
+    /// no event when that one can be again. Its reading is tried again, and what changed
+    /// in it meanwhile - here a file created through a descriptor opened before - is
+    /// reported by the diff of its two complete readings.
+    #[test]
+    fn a_directory_whose_reading_failed_is_read_again_until_it_succeeds() {
+        use std::os::unix::io::AsRawFd;
+        if skipped_as_root() {
+            return;
+        }
+        let (temp, mut watcher) = pinned_tree("read-again");
+        let docs = temp.0.join("docs");
+        let sub = fs::File::open(docs.join("sub")).unwrap();
+        chmod(&docs, 0o644);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("rescan", "docs")]);
+        let name = std::ffi::CString::new("e.txt").unwrap();
+        let flags = libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(sub.as_raw_fd(), name.as_ptr(), flags, 0o644) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        unsafe { libc::close(fd) };
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("rescan", "docs/sub")]);
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "nothing new to say");
+
+        chmod(&docs, 0o755);
+        let seen = ops(&drain(&mut watcher));
+        assert!(!seen.iter().any(|(_, path)| path.starts_with("docs/sub/")), "{seen:?}");
+        let seen = ops(&drain_retrying(&mut watcher));
+        assert_eq!(seen, vec![pair("create", "docs/sub/e.txt")]);
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once");
     }
 
     /// A reading through a path that names another directory now - a directory above

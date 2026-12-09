@@ -20,10 +20,10 @@ use crate::fsmeta;
 use crate::paths::{self, RootSet};
 use crate::proto::{Coalescer, Meta, Op};
 use crate::walk;
-use std::collections::HashMap;
+use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::os::unix::ffi::OsStrExt;
 use std::path::{Path, PathBuf};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 const MASK: u32 = libc::IN_CREATE
     | libc::IN_DELETE
@@ -47,6 +47,16 @@ pub struct Watcher {
     watched: HashMap<i32, Vec<u8>>,
     /// A `MOVED_FROM` waiting for its `MOVED_TO`, by cookie.
     pending_moves: HashMap<u32, Vec<u8>>,
+    /// Directories a watch was refused on for want of permission, tried again every
+    /// `RETRY_INTERVAL` until the root set changes (`SQ-091`).
+    refused: BTreeSet<Vec<u8>>,
+    /// Watched directories an event arrived in while the account could not read or
+    /// search them, by watch descriptor. The agent's listing of such a directory fails,
+    /// so each is reported as `rescan` once the account can (`SQ-091`).
+    owed: BTreeMap<i32, Vec<u8>>,
+    /// Whether the account can read and search each directory asked about in this poll.
+    accessible: HashMap<Vec<u8>, bool>,
+    retry_at: Instant,
     /// Set when a watch could not be established; the agent's answer is a sweep.
     pub complaint: Option<String>,
 }
@@ -63,6 +73,10 @@ impl Watcher {
             roots: RootSet::default(),
             watched: HashMap::new(),
             pending_moves: HashMap::new(),
+            refused: BTreeSet::new(),
+            owed: BTreeMap::new(),
+            accessible: HashMap::new(),
+            retry_at: Instant::now() + walk::RETRY_INTERVAL,
             complaint: None,
         })
     }
@@ -88,6 +102,8 @@ impl Watcher {
         }
         self.watched.clear();
         self.pending_moves.clear();
+        self.refused.clear();
+        self.owed.clear();
         self.roots = roots;
         let shallow = self.roots.shallow.clone();
         let recursive = self.roots.recursive.clone();
@@ -99,19 +115,39 @@ impl Watcher {
         }
     }
 
-    fn add_tree(&mut self, start: &[u8], recursive: bool, tick: &mut dyn FnMut()) {
+    /// Watches every directory the walk from `start` reaches, and returns those that had
+    /// no watch before.
+    fn add_tree(
+        &mut self,
+        start: &[u8],
+        recursive: bool,
+        tick: &mut dyn FnMut(),
+    ) -> Vec<Vec<u8>> {
+        let mut added = Vec::new();
         for directory in walk::directories_under(&self.root, start, &self.roots, recursive, tick) {
             tick();
-            self.add_one(&directory);
+            if self.add_one(&directory) {
+                added.push(directory);
+            }
         }
+        added
     }
 
-    fn add_one(&mut self, relative: &[u8]) {
+    /// Puts a watch on one directory. True when it had none before.
+    fn add_one(&mut self, relative: &[u8]) -> bool {
         let absolute = paths::absolute(&self.root, relative);
-        let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return };
+        let Ok(c) = std::ffi::CString::new(absolute.as_os_str().as_bytes()) else { return false };
         let wd = unsafe { libc::inotify_add_watch(self.fd, c.as_ptr(), MASK) };
         if wd < 0 {
             let error = std::io::Error::last_os_error();
+            // EACCES is a directory the account cannot read, or cannot reach for want of
+            // search permission above it. It is tried again until it can be watched
+            // (`retry`), with one complaint when it is first refused, not one a try.
+            if error.raw_os_error() == Some(libc::EACCES)
+                && !self.refused.insert(relative.to_vec())
+            {
+                return false;
+            }
             // ENOSPC is `max_user_watches`. The location keeps running, but the agent
             // is told to sweep, because the watch set is then incomplete.
             if self.complaint.is_none() {
@@ -121,9 +157,10 @@ impl Watcher {
                     error
                 ));
             }
-            return;
+            return false;
         }
-        self.watched.insert(wd, relative.to_vec());
+        self.refused.remove(relative);
+        self.watched.insert(wd, relative.to_vec()).is_none()
     }
 
     /// Waits up to `timeout` for events and drains everything queued, coalesced. `tick` is
@@ -132,6 +169,7 @@ impl Watcher {
     /// A complaint goes out on the first poll after it was recorded, whether or not any
     /// event came: one recorded by `set_roots` may have none to travel with.
     pub fn poll(&mut self, timeout: Duration, out: &mut Coalescer, tick: &mut dyn FnMut()) {
+        self.accessible.clear();
         let mut fds = libc::pollfd { fd: self.fd, events: libc::POLLIN, revents: 0 };
         let millis = timeout.as_millis().min(i32::MAX as u128) as i32;
         let ready = unsafe { libc::poll(&mut fds, 1, millis) };
@@ -148,9 +186,64 @@ impl Watcher {
             }
         }
         self.flush_pending_moves(out);
+        if Instant::now() >= self.retry_at {
+            self.retry(out, tick);
+        }
         if let Some(complaint) = self.complaint.take() {
             out.push_overflow(complaint);
         }
+    }
+
+    /// Tries again every directory refused a watch and every directory owed a `rescan`
+    /// (`SQ-091`). A refused directory that can be watched now is, with everything under
+    /// it a recursive watch reaches, and each directory that gains a watch is reported as
+    /// `rescan`: nothing saw what changed in it while it had none. An owed directory is
+    /// reported once the account can read and search it. One that has gone is dropped,
+    /// since the watch on the directory it sat in reports that.
+    fn retry(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
+        self.retry_at = Instant::now() + walk::RETRY_INTERVAL;
+        for directory in self.refused.clone() {
+            match std::fs::symlink_metadata(paths::absolute(&self.root, &directory)) {
+                Ok(metadata) if metadata.is_dir() => {}
+                Err(error) if error.kind() == std::io::ErrorKind::PermissionDenied => continue,
+                _ => {
+                    self.refused.remove(&directory);
+                    continue;
+                }
+            }
+            let added = if self.roots.is_walked(&directory) {
+                self.add_tree(&directory, true, tick)
+            } else if self.add_one(&directory) {
+                vec![directory]
+            } else {
+                Vec::new()
+            };
+            for directory in added {
+                out.push_rescan(directory);
+            }
+        }
+        for (wd, directory) in self.owed.clone() {
+            if self.watched.get(&wd) != Some(&directory) {
+                self.owed.remove(&wd);
+            } else if self.is_accessible(&directory) {
+                self.owed.remove(&wd);
+                out.push_rescan(directory);
+            }
+        }
+    }
+
+    /// Whether the account can read and search `directory`, which takes search
+    /// permission on every directory above it as well.
+    fn is_accessible(&mut self, directory: &[u8]) -> bool {
+        if let Some(&known) = self.accessible.get(directory) {
+            return known;
+        }
+        let absolute = paths::absolute(&self.root, directory);
+        let known = std::ffi::CString::new(absolute.as_os_str().as_bytes())
+            .map(|c| unsafe { libc::access(c.as_ptr(), libc::R_OK | libc::X_OK) } == 0)
+            .unwrap_or(true);
+        self.accessible.insert(directory.to_vec(), known);
+        known
     }
 
     /// The inotify record is a fixed header followed by a NUL-padded name. It is read as
@@ -209,6 +302,12 @@ impl Watcher {
         }
         if name.is_empty() || paths::is_ignored(name) {
             return;
+        }
+        // The kernel names the entry whatever the directory's mode, but the agent learns
+        // about a new name by listing the directory, which fails while the account cannot
+        // read or search it. It is listed again once the account can (`retry`).
+        if !self.is_accessible(&directory) {
+            self.owed.insert(wd, directory.clone());
         }
         // Every entry of a watched directory is reported, an excluded directory's own
         // entry included: an exclusion prunes the watch below it, and its creation,
@@ -357,9 +456,56 @@ mod tests {
                 Event::RootGone { path } => {
                     Some(("root_gone".to_string(), String::from_utf8_lossy(path).into_owned()))
                 }
+                Event::Rescan { path } => {
+                    Some(("rescan".to_string(), String::from_utf8_lossy(path).into_owned()))
+                }
                 _ => None,
             })
             .collect()
+    }
+
+    fn pair(op: &str, path: &str) -> (String, String) {
+        (op.to_string(), path.to_string())
+    }
+
+    fn chmod(path: &Path, mode: u32) {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(mode)).unwrap();
+    }
+
+    /// A mode takes nothing away from root, and the permission tests are about one that
+    /// does.
+    fn skipped_as_root() -> bool {
+        unsafe { libc::geteuid() == 0 }
+    }
+
+    /// Puts the retry of refused and owed directories out of a test's reach, so it runs
+    /// only where the test asks for it.
+    fn hold_retry(watcher: &mut Watcher) {
+        watcher.retry_at = Instant::now() + Duration::from_secs(3600);
+    }
+
+    /// Drains with the retry due.
+    fn drain_retrying(watcher: &mut Watcher) -> Vec<Event> {
+        watcher.retry_at = Instant::now();
+        let events = drain(watcher);
+        hold_retry(watcher);
+        events
+    }
+
+    /// A pinned `docs`, the location root watched one level deep, as the agent sends a
+    /// pin, and `docs/sub` holding `c.txt`.
+    fn pinned_tree(name: &str) -> (Temp, Watcher) {
+        let temp = Temp::new(name);
+        fs::create_dir_all(temp.0.join("docs/sub")).unwrap();
+        fs::write(temp.0.join("docs/sub/c.txt"), b"c").unwrap();
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        hold_retry(&mut watcher);
+        watcher.set_roots(
+            RootSet { shallow: vec![Vec::new()], recursive: vec![b"docs".to_vec()], ..Default::default() },
+            &mut || {},
+        );
+        (temp, watcher)
     }
 
     #[test]
@@ -613,6 +759,88 @@ mod tests {
             })
             .collect();
         assert_eq!(reasons, vec!["could not watch docs/locked: Permission denied (os error 13)".to_string()]);
+    }
+
+    // SQ-091: what changed in a directory while it could not be watched, or read, is
+    // listed once it can be.
+
+    /// A directory without read permission when the root set arrives gets no watch. It
+    /// is tried again, quietly, and once its mode is back it is watched with the
+    /// directory under it and both are reported as `rescan`.
+    #[test]
+    fn a_directory_refused_a_watch_is_watched_and_rescanned_once_it_can_be_read() {
+        if skipped_as_root() {
+            return;
+        }
+        let temp = Temp::new("refused");
+        let locked = temp.0.join("docs/locked");
+        fs::create_dir_all(locked.join("deep")).unwrap();
+        fs::write(locked.join("l.txt"), b"l").unwrap();
+        chmod(&locked, 0o000);
+        let mut watcher = Watcher::new(&temp.0).unwrap();
+        hold_retry(&mut watcher);
+        watcher.set_roots(RootSet { recursive: vec![b"docs".to_vec()], ..Default::default() }, &mut || {});
+        drain(&mut watcher);
+        let seen = drain_retrying(&mut watcher);
+        assert!(seen.is_empty(), "still refused, and complained about once: {seen:?}");
+
+        chmod(&locked, 0o755);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("modify", "docs/locked")]);
+        let seen = ops(&drain_retrying(&mut watcher));
+        assert_eq!(seen, vec![pair("rescan", "docs/locked"), pair("rescan", "docs/locked/deep")]);
+        fs::write(locked.join("deep/new.txt"), b"n").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&pair("create", "docs/locked/deep/new.txt")), "{seen:?}");
+    }
+
+    /// A file created in a directory the account cannot read is named by the watch, and
+    /// the agent's listing of the directory fails. The directory is reported as
+    /// `rescan` once the account can read it again, and not before.
+    #[test]
+    fn a_directory_changed_while_it_could_not_be_read_is_rescanned_once_it_can() {
+        if skipped_as_root() {
+            return;
+        }
+        let (temp, mut watcher) = pinned_tree("owed");
+        let sub = temp.0.join("docs/sub");
+        chmod(&sub, 0o311);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("modify", "docs/sub")]);
+        fs::write(sub.join("e.txt"), b"e").unwrap();
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&pair("create", "docs/sub/e.txt")), "{seen:?}");
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty());
+
+        chmod(&sub, 0o755);
+        assert_eq!(ops(&drain(&mut watcher)), vec![pair("modify", "docs/sub")]);
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
+        assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once");
+    }
+
+    /// The same where the directory above loses search permission, which raises nothing
+    /// on the watch below it: the file is created through a descriptor opened before.
+    #[test]
+    fn a_directory_changed_while_the_one_above_could_not_be_searched_is_rescanned() {
+        use std::os::unix::io::AsRawFd;
+        if skipped_as_root() {
+            return;
+        }
+        let (temp, mut watcher) = pinned_tree("owed-above");
+        let docs = temp.0.join("docs");
+        let sub = fs::File::open(docs.join("sub")).unwrap();
+        chmod(&docs, 0o644);
+        drain(&mut watcher);
+        let name = std::ffi::CString::new("e.txt").unwrap();
+        let flags = libc::O_CREAT | libc::O_WRONLY | libc::O_CLOEXEC;
+        let fd = unsafe { libc::openat(sub.as_raw_fd(), name.as_ptr(), flags, 0o644) };
+        assert!(fd >= 0, "{}", std::io::Error::last_os_error());
+        unsafe { libc::close(fd) };
+        let seen = ops(&drain(&mut watcher));
+        assert!(seen.contains(&pair("create", "docs/sub/e.txt")), "{seen:?}");
+
+        chmod(&docs, 0o755);
+        let seen = ops(&drain(&mut watcher));
+        assert!(!seen.iter().any(|(op, _)| op == "rescan"), "{seen:?}");
+        assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
     }
 
     #[test]

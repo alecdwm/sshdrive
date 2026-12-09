@@ -370,7 +370,8 @@ final class OneShotProcess: HostProcess, @unchecked Sendable {
 ///
 /// It is the inotify build (`helper/src/watch_inotify.rs`) on a Linux server and the
 /// kqueue build (`watch_kqueue.rs`) elsewhere, and the two differ where `SQ-091` says:
-/// in a watched directory the account cannot read in full (`kqueueReported(_:at:)`).
+/// in a watched directory the account cannot read in full (`kqueueReported(_:at:)`,
+/// `inotifyFollowUp(_:at:)`).
 final class HelperProcess: HostProcess, @unchecked Sendable {
 
     enum State { case starting, ready, exited }
@@ -406,6 +407,9 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     /// The kqueue build's watched directories it has not read in full since their watch
     /// began.
     private var neverRead: Set<Data> = []
+    /// The inotify build's watched directories a change arrived in while the account could
+    /// not read them in full.
+    private var owed: Set<Data> = []
     /// The ordinal of the master whose session runs this helper.
     var connection = 0
 
@@ -633,6 +637,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         for change in changes {
             let to = relative(change.path)
             if kqueue, kqueueReported(change, at: to) { continue }
+            defer { if !kqueue { inotifyFollowUp(change, at: to) } }
             switch change.kind {
             case .create, .modify:
                 guard let to, watched(to), let node = host.sftp.node(absolute: change.path)
@@ -661,6 +666,36 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         }
     }
 
+    // MARK: The inotify build (`SQ-091`)
+
+    /// The inotify build names every entry whatever its directory's mode, and the agent
+    /// learns about a new name by listing the directory, which fails while the account
+    /// cannot read or search it. So a change in a watched directory the account cannot
+    /// read in full leaves the directory owed a `rescan`, which the helper writes once the
+    /// account can. The helper checks every 15 s; the model writes it at once, after the
+    /// `modify` the directory's own mode change is reported as. As in the kqueue build, a
+    /// directory the real helper could not watch at all is modelled as watched.
+    private func inotifyFollowUp(_ change: FakeSFTPServer.Change, at path: Data?) {
+        var touched: [Data] = []
+        if let path { touched.append(path) }
+        if change.kind == .rename, let from = change.from.flatMap(relative) { touched.append(from) }
+        for entry in touched {
+            let parent = Self.parent(of: entry)
+            if hasWatch(parent), !readable(parent) {
+                _ = lock.withLock { owed.insert(parent) }
+            }
+        }
+        guard let path else { return }
+        switch change.kind {
+        case .modify where change.isDirectory && readable(path):
+            if lock.withLock({ owed.remove(path) != nil }) { emitRescan(path) }
+        case .delete:
+            lock.withLock { owed = owed.filter { !Self.isAtOrUnder($0, path) } }
+        default:
+            break
+        }
+    }
+
     // MARK: The kqueue build (`SQ-091`)
 
     /// A kqueue vnode event says only that a directory changed, so the kqueue build reads
@@ -674,8 +709,8 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     /// in between. Returns true when the change has been reported, or reports nothing.
     ///
     /// The real helper puts no watch on a directory it cannot open at all, one without
-    /// read permission when its root set arrives; the model watches it as one it could
-    /// open and not read.
+    /// read permission when its root set arrives, and tries it again every 15 s; the
+    /// model watches it as one it could open and not read, and answers at once.
     private func kqueueReported(_ change: FakeSFTPServer.Change, at path: Data?) -> Bool {
         switch change.kind {
         case .modify:
@@ -735,9 +770,11 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         host.sftp.children(absolute: absolute(directory)).mapValues(\.inode)
     }
 
-    /// The walk of a new root set: every watched directory starts with no reading, and
-    /// one it cannot read has none to compare its first complete one with.
+    /// The walk of a new root set, which starts either build afresh: nothing is owed a
+    /// `rescan`, every watched directory starts with no reading, and one the kqueue build
+    /// cannot read has none to compare its first complete one with.
     private func readWatchedDirectories() {
+        lock.withLock { owed = [] }
         guard kqueue else { return }
         let (shallow, recursive) = lock.withLock { (self.shallow, self.recursive) }
         var directories = Set(shallow)

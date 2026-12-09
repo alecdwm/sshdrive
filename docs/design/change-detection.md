@@ -565,14 +565,28 @@ plus a heartbeat every 15 s, and four more lines:
   guard: the root's own watch cannot tell a deletion from a rename, nor say where a renamed root
   went, so the agent lists the nearest directory the server still has ([scope](#scope)).
 - **`rescan`**, `{"op":"rescan","path":…}`, when the helper cannot say what changed in a
-  directory it watches. The kqueue build learns what changed by reading the directory and
-  comparing the reading with its last one, so a directory it cannot read in full - no read or
-  search permission, an error part-way through - is reported this way, and its last complete
-  reading is kept for the next comparison; so is the first complete reading of a directory it
-  could not read when its watch began (`SQ-091`). Read as empty, such a directory would be every
-  entry in it deleted, at once and past the guard. The agent lists the directory instead: a
-  listing that fails keeps every row, and one that succeeds goes through the guard. The inotify
-  build reads no directory to learn what changed and never writes it.
+  directory it watches. The agent lists the directory: a listing that fails keeps every row, and
+  one that succeeds goes through the guard (`SQ-091`).
+    - The kqueue build learns what changed by reading the directory and comparing the reading
+      with its last one, so a directory it cannot read in full - no read or search permission,
+      an error part-way through - is reported this way, and its last complete reading is kept
+      for the next comparison; so is the first complete reading of a directory it could not
+      read when its watch began. Read as empty, such a directory would be every entry in it
+      deleted, at once and past the guard.
+    - The inotify build names every entry whatever the directory's mode, but the agent learns
+      about a new name by listing the directory, and that listing fails while the account
+      cannot read or search it. A directory a change arrived in meanwhile is reported this way
+      once the account can.
+    - A watch refused for want of permission - on a directory without read permission, or one
+      under a directory without search permission - is tried again, and once it is in place
+      the directory and every directory under it that a recursive watch then reaches are
+      reported this way: nothing saw what changed in them before.
+    - Neither build can wait for a mode to come back: a refused directory has no watch of its
+      own, and a directory above a watched one regaining search permission raises nothing on
+      the watch below it. So every 15 s the helper tries the refused watches again, the kqueue
+      build reads again each directory whose last reading was not complete, and the inotify
+      build asks again about each directory a change arrived in while the account could not
+      read it.
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition
