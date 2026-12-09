@@ -1123,16 +1123,16 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
     private let server: FakeSFTPServer
     private let lock = NSLock()
     private var outbound = Data()
-    /// The parked reader, the size **it asked for**, and a ticket.
+    /// The parked reader, the size **it asked for**, its ticket and its deadline's timer.
     ///
-    /// Both of the extra fields are bugs this stream had. `ByteStream.read(upTo:)` is a
-    /// ceiling, and handing a reader more bytes than it asked for overran `SFTPClient`'s
-    /// buffer and surfaced as `SFTP reply could not be parsed; the channel is dead` -
-    /// a dead connection where nothing was wrong with either end. And a read that is
-    /// satisfied by data leaves its deadline timer armed, so the *next* read could be
-    /// failed `readTimedOut` by the previous read's timer; the ticket is what makes a
-    /// timer only ever able to time out its own read.
-    private var waiter: (continuation: CheckedContinuation<Data, Error>, limit: Int, ticket: Int)?
+    /// `ByteStream.read(upTo:)` is a ceiling: the reader is handed at most `limit` bytes
+    /// and the rest waits for its next read, because more than `SFTPClient` asked for
+    /// overruns its buffer and reads as `SFTP reply could not be parsed; the channel is
+    /// dead`. A read that ends before its deadline cancels the timer, as `HostStream`'s
+    /// does, so it leaves no sleeper on a driven clock; the ticket keeps a timer that has
+    /// already fired to its own read, never the one parked after it.
+    private var waiter: (continuation: CheckedContinuation<Data, Error>, limit: Int, ticket: Int,
+                         timer: Task<Void, Never>?)?
     private var nextTicket = 0
     private var scratch: [UInt8] = []
     private var closed = false
@@ -1168,6 +1168,7 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
         let pending = waiter
         waiter = nil
         lock.unlock()
+        pending?.timer?.cancel()
         pending?.continuation.resume(returning: Data())
     }
 
@@ -1189,24 +1190,21 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
             }
             nextTicket += 1
             let ticket = nextTicket
-            waiter = (continuation, count, ticket)
+            // Every read takes a deadline (`ByteStream`): a server that never answers must
+            // time the caller out, not hang it. `never` gets no timer. The timer is made
+            // under the lock, so one that goes off at once still finds this read parked.
+            let timer = deadline.timer { [weak self] in self?.timeOut(ticket: ticket) }
+            waiter = (continuation, count, ticket, timer)
             lock.unlock()
-            // Every read takes a deadline, without exception (`ByteStream`): a server
-            // that never answers must time the caller out, not hang it. The ticket is
-            // what keeps this timer to its own read: a read satisfied by data leaves its
-            // timer armed, and without the check it would fail whichever read happened to
-            // be parked when it fired.
-            _ = deadline.timer { [weak self] in
-                guard let self else { return }
-                self.lock.lock()
-                guard let pending = self.waiter, pending.ticket == ticket else {
-                    self.lock.unlock(); return
-                }
-                self.waiter = nil
-                self.lock.unlock()
-                pending.continuation.resume(throwing: ByteStreamError.readTimedOut)
-            }
         }
+    }
+
+    private func timeOut(ticket: Int) {
+        lock.lock()
+        guard let pending = waiter, pending.ticket == ticket else { lock.unlock(); return }
+        waiter = nil
+        lock.unlock()
+        pending.continuation.resume(throwing: ByteStreamError.readTimedOut)
     }
 
     public func write(_ data: Data) async throws {
@@ -1220,7 +1218,8 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
             replies.append(packet.packetType == .readdir ? releasingReaddirWindow(reply) : reply)
         }
         guard !replies.isEmpty else { return }
-        if let (continuation, handoff) = enqueue(replies) {
+        if let (continuation, handoff, timer) = enqueue(replies) {
+            timer?.cancel()
             continuation.resume(returning: handoff)
         }
     }
@@ -1255,7 +1254,10 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
             stoppedHoldingReaddirReplies = true
             return takeHeldReaddirReplies()
         }
-        guard !release.isEmpty, let (continuation, handoff) = enqueue(release) else { return }
+        guard !release.isEmpty, let (continuation, handoff, timer) = enqueue(release) else {
+            return
+        }
+        timer?.cancel()
         continuation.resume(returning: handoff)
     }
 
@@ -1280,8 +1282,11 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
 
     /// Queues the replies and hands the parked reader **at most what it asked for**,
     /// leaving the rest for its next read. A `ByteStream` read is `upTo:`, and a real
-    /// pipe never returns more than the buffer handed to it.
-    private func enqueue(_ replies: Data) -> (CheckedContinuation<Data, Error>, Data)? {
+    /// pipe never returns more than the buffer handed to it. Answers the reader's timer
+    /// with it, for the caller to cancel.
+    private func enqueue(_ replies: Data)
+        -> (CheckedContinuation<Data, Error>, Data, Task<Void, Never>?)?
+    {
         lock.withLock {
             outbound.append(replies)
             guard let pending = waiter else { return nil }
@@ -1289,7 +1294,7 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
             let take = min(outbound.count, pending.limit)
             let handoff = Data(outbound.prefix(take))
             outbound.removeFirst(take)
-            return (pending.continuation, handoff)
+            return (pending.continuation, handoff, pending.timer)
         }
     }
 
