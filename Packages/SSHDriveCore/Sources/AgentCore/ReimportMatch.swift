@@ -1,21 +1,24 @@
 import Foundation
 import SFTP
 
-/// What a `createItem` offered with `NSFileProviderCreateItemMayAlreadyExist` does with
-/// what the server holds at its path (docs/design/writes.md#reimported-items).
+/// What a `createItem` does with what the server already holds at its path: every create
+/// offered with `NSFileProviderCreateItemMayAlreadyExist`, and an ordinary create whose
+/// name the server holds (docs/design/writes.md#a-name-the-server-already-holds).
 ///
 /// The system sends the option for every item it finds on disk after
-/// `reimportItems(below:)`, and for the children of two directories it merges. An
-/// ordinary create answers a taken name with `.filenameCollision`, which the system
-/// retries for ever (`MQ-014`), so here the server's item is the answer wherever the disk's
-/// could be a copy of it, and bytes on disk that could be an edit the server never saw go
-/// to a conflict copy first. Nothing the disk holds is dropped unless it is dataless.
+/// `reimportItems(below:)`, and for the children of two directories it merges. A taken
+/// name answered `.filenameCollision` is retried for ever (`MQ-014`), and the error that
+/// carries the server's item makes the system rename the server's item (`MQ-093`), so
+/// here the server's item is the answer wherever the disk's could be a copy of it, and an
+/// item on disk that could be the user's own goes beside it as a conflict copy first.
+/// Nothing the disk holds is dropped unless it is dataless.
 public enum ReimportMatch: Equatable, Sendable {
     /// Nothing is at the path on the server: the ordinary create.
     case create
-    /// A file with no content on disk and nothing at the path on the server. It is
-    /// answered with no item and the system removes it from disk; it held nothing of the
-    /// user's.
+    /// A file with no content on disk, and nothing at the path on the server, or only an
+    /// item of another kind or one the Mac is not shown. It is answered with no item and
+    /// the system removes it from disk; it held nothing of the user's. Only a reimported
+    /// file is offered without its content.
     case refuse
     /// The server's item is the answer. `fetch` when the disk holds content the server
     /// has since replaced, which the system then fetches.
@@ -25,8 +28,11 @@ public enum ReimportMatch: Equatable, Sendable {
     /// the answer.
     case conflictCopy
     /// Another kind of item holds the name, or one the Mac is not shown: a name only
-    /// case or normalisation tells apart from another, or a link out of the share.
-    case collision
+    /// case or normalisation tells apart from another, or a link out of the share. The
+    /// disk's item is written beside it under the conflict copy's name and is the answer,
+    /// since the server's item cannot be: answered with an item of another kind, the
+    /// system would have to turn the disk's item into it, and a hidden one it may not see.
+    case divert
 
     /// What the system offers, read off the item template and the contents it passed.
     public struct Offered: Equatable, Sendable {
@@ -66,7 +72,8 @@ public enum ReimportMatch: Equatable, Sendable {
     ///   - server: the `lstat` of the path, nil when nothing is there.
     ///   - serverTarget: the server link's target as the Mac would be given it.
     ///   - serverHidden: the server's item is one the Mac is not shown.
-    ///   - recorded: the row the agent holds for the path, if any.
+    ///   - recorded: the row the agent holds for the path, for an item the system had on
+    ///     disk already; nil for an ordinary create, whose item is new.
     ///
     /// Size and whole-second mtime decide whether two files are one, as the conflict
     /// check does for a save. A file on disk that matches the row is the last version the
@@ -79,7 +86,9 @@ public enum ReimportMatch: Equatable, Sendable {
         guard let server else {
             return offered.type == .file && offered.size == nil ? .refuse : .create
         }
-        guard server.type == offered.type, !serverHidden else { return .collision }
+        guard server.type == offered.type, !serverHidden else {
+            return offered.type == .file && offered.size == nil ? .refuse : .divert
+        }
         switch offered.type {
         case .directory:
             return .adopt(fetch: false)

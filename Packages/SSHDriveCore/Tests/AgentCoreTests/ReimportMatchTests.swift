@@ -3,9 +3,10 @@ import SFTP
 
 @testable import AgentCore
 
-/// `ReimportMatch` (docs/design/writes.md#reimported-items): what a `createItem` offered
-/// with `mayAlreadyExist` does with what the server holds at its path. Scenario D17 runs
-/// it end to end; this pins the table.
+/// `ReimportMatch` (docs/design/writes.md#reimported-items,
+/// docs/design/writes.md#a-name-the-server-already-holds): what a `createItem` does with
+/// what the server holds at its path. Scenarios D17, D20 and D21 run it end to end; this
+/// pins the table.
 final class ReimportMatchTests: XCTestCase {
 
     private func server(
@@ -84,15 +85,29 @@ final class ReimportMatchTests: XCTestCase {
             ReimportMatch.decide(
                 offered: .init(type: .file, size: 1, mtime: 1), server: server(.directory),
                 recorded: nil),
-            .collision)
+            .divert)
         XCTAssertEqual(
             ReimportMatch.decide(
                 offered: .init(type: .directory), server: server(.file), recorded: nil),
-            .collision)
+            .divert)
         XCTAssertEqual(
             ReimportMatch.decide(
-                offered: .init(type: .symlink, symlinkTarget: "/etc"), server: server(.symlink),
+                offered: .init(type: .file, size: 1, mtime: 1), server: server(.symlink),
                 serverTarget: nil, serverHidden: true, recorded: nil),
-            .collision, "a link out of the share is never shown, so the name stays taken")
+            .divert, "a link out of the share is never shown, so its name is not the Mac's")
+        XCTAssertEqual(
+            ReimportMatch.decide(
+                offered: .init(type: .symlink, symlinkTarget: "a"), server: server(.symlink),
+                serverTarget: nil, serverHidden: true, recorded: nil),
+            .divert, "not even for a link")
+        XCTAssertEqual(
+            ReimportMatch.decide(
+                offered: .init(type: .file), server: server(.directory), recorded: row),
+            .refuse, "a dataless file has nothing to write beside another kind of item")
+        XCTAssertEqual(
+            ReimportMatch.decide(
+                offered: .init(type: .file), server: server(.file), serverHidden: true,
+                recorded: row),
+            .refuse, "nor beside one the Mac is not shown")
     }
 }

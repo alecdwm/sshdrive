@@ -909,11 +909,12 @@ answers it with a listing, and the guard applies to that.
 ### Pending uploads are always held
 
 Deletions of items the system has not uploaded are held as well. The system does not lose a
-pending edit on an item reported deleted: it re-offers it as a **`createItem`**. The path is still
-on the server - the deletion was wrong - so the create collides with `.filenameCollision` and is
-retried for ever with no alert ([writes](writes.md), `MQ-080`, `MQ-014`). The save never reaches
-the server, and since there are no tombstones the item also comes back under a new identifier,
-losing any pin or tag even if the create eventually succeeds.
+pending edit on an item reported deleted: it re-offers it as a **`createItem`** (`MQ-080`). The
+path is still on the server - the deletion was wrong - so the create meets the server's file, and
+the agent answers it with that file and writes the edit beside it as a conflict copy
+([writes](writes.md#a-name-the-server-already-holds)). The save reaches the server only under
+another name, and since there are no tombstones the item comes back under a new identifier,
+losing any pin or tag.
 
 `enumeratorForPendingItems()` lists more than uploads: an item whose download has not finished
 is in it too, and answers `isUploaded` false just as an edit does (`MQ-086`). What tells them

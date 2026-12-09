@@ -134,8 +134,8 @@ public actor LocationRuntime {
     private var versionMismatch = false
 
     /// `sshdrive debug fault <name> --collisions on`: every `createItem` fails
-    /// `.filenameCollision`, which is the error the `lstat`-after-`FAILURE` check raises
-    /// for real, and this is how to see what Finder draws for it.
+    /// `.filenameCollision`. The agent answers a name the server holds with a conflict
+    /// copy instead (`MQ-014`), so this is how to see what Finder draws for the error.
     private var createsCollide = false
 
     /// `sshdrive debug fault <name> --upload-delay MS`: holds every upload between the
@@ -926,8 +926,9 @@ public actor LocationRuntime {
             // rewrites.
             if !entry.unchanged { try writer.upsert(row) }
 
-            // A hidden row holds its name and nothing else: it is never enumerated, and a
-            // create or rename onto it fails `.filenameCollision`.
+            // A hidden row holds its name and nothing else: it is never enumerated, a
+            // rename onto it fails `.filenameCollision`, and a create there goes beside
+            // it as a conflict copy.
             // The row's own `hidden`, not the name rules': a link whose target leaves the
             // share is judged by `RowBuilder`, after the names have been sorted out.
             guard row.hidden == 0 else {
@@ -1267,26 +1268,25 @@ public actor LocationRuntime {
         public var evictAfterReply = false
     }
 
-    /// What a `createItem` offered with `mayAlreadyExist` produced
-    /// (docs/design/writes.md#reimported-items).
+    /// What a `createItem` produced (docs/design/writes.md#a-name-the-server-already-holds).
     public struct CreateResult {
-        /// Nil for an item the agent refuses (`ReimportMatch.refuse`): the system then
-        /// removes it from disk.
+        /// Nil for a dataless reimported file the agent refuses (`ReimportMatch.refuse`):
+        /// the system then removes it from disk.
         public var snapshot: SSHDriveItemSnapshot?
         /// The disk holds content that is not the answered item's, and the system is to
         /// fetch the item's own.
         public var shouldFetchContent = false
-        /// A conflict copy was written beside the item. It is a new sibling in a folder
-        /// the system has already listed, so its anchor needs a working-set signal.
+        /// A conflict copy was written, and its folder may hold an item the system has not
+        /// been given: the copy beside the item answered, or the server's item beside the
+        /// copy that is the answer. The folder has been listed already, so the anchor
+        /// needs a working-set signal.
         public var madeConflictCopy = false
         /// What happened, for the call journal.
         public var outcome = "created"
     }
 
-    /// `mkdir`, `symlink`, `.DS_Store`, or an upload: bytes into
-    /// `.sshdrive-upload-<mac8>-<uuid>` beside the destination and then a plain,
-    /// non-overwriting `rename` into place, with the mode and the modification date set
-    /// back afterwards and the row built from the `lstat` that follows.
+    /// An ordinary create, answered with the item alone, as `debug` and the scenarios
+    /// make one.
     public func createItem(
         parentIdentifier: String,
         filename: String,
@@ -1300,29 +1300,31 @@ public actor LocationRuntime {
         transferID: String = UUID().uuidString,
         progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }
     ) async throws -> SSHDriveItemSnapshot {
-        let (path, parentRow) = try prepareCreate(
-            parentIdentifier: parentIdentifier, filename: filename)
-        let local = LocalAttributes(xattrs: extendedAttributes ?? [:], tagData: tagData)
-
-        // A `.DS_Store` succeeds locally and is never uploaded. Finder keeps working, the
-        // server stays clean.
-        if NameVisibility.isDSStore(Data(filename.utf8)) {
-            return try swallowLocalOnly(
-                at: path, parent: parentRow, contents: contents, localAttributes: local)
+        let result = try await createItem(
+            parentIdentifier: parentIdentifier, filename: filename, isDirectory: isDirectory,
+            symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
+            modificationDate: modificationDate, extendedAttributes: extendedAttributes,
+            tagData: tagData, mayAlreadyExist: false, contents: contents,
+            transferID: transferID, progress: progress)
+        // Only a reimported file is ever dataless, so an ordinary create always has an
+        // item to answer with.
+        guard let snapshot = result.snapshot else {
+            throw LocationRuntime.mapped(SFTPError.failure("No item was created for \(filename)."))
         }
-        return try await createOnServer(
-            at: path, parent: parentRow, isDirectory: isDirectory, symlinkTarget: symlinkTarget,
-            fileSystemFlags: fileSystemFlags, modificationDate: modificationDate,
-            localAttributes: local, contents: contents, transferID: transferID,
-            progress: progress)
+        return snapshot
     }
 
-    /// A `createItem` with the system's options. With `mayAlreadyExist` - every item the
-    /// system finds on disk after `reimportItems(below:)`, and the children of two
-    /// directories it merges - the path is `lstat`ed first and `ReimportMatch` decides:
-    /// the item the server already has there is the answer when it is the same kind, and
-    /// content on disk that may be an edit is written beside it as a conflict copy
-    /// (docs/design/writes.md#reimported-items).
+    /// `mkdir`, `symlink`, `.DS_Store`, or an upload: bytes into
+    /// `.sshdrive-upload-<mac8>-<uuid>` beside the destination and then a plain,
+    /// non-overwriting `rename` into place, with the mode and the modification date set
+    /// back afterwards and the row built from the `lstat` that follows.
+    ///
+    /// A name the server already holds is settled by `settleCreate` rather than answered
+    /// `.filenameCollision`, which the system retries for ever (`MQ-014`). An ordinary
+    /// create learns of it from its own refusal. One offered with `mayAlreadyExist` -
+    /// every item the system finds on disk after `reimportItems(below:)`, and the
+    /// children of two directories it merges - `lstat`s the path first, since a dataless
+    /// file has nothing to create (docs/design/writes.md#reimported-items).
     public func createItem(
         parentIdentifier: String,
         filename: String,
@@ -1337,18 +1339,12 @@ public actor LocationRuntime {
         transferID: String = UUID().uuidString,
         progress: @escaping @Sendable (Int64, Int64) -> Void = { _, _ in }
     ) async throws -> CreateResult {
-        guard mayAlreadyExist else {
-            return CreateResult(
-                snapshot: try await createItem(
-                    parentIdentifier: parentIdentifier, filename: filename,
-                    isDirectory: isDirectory, symlinkTarget: symlinkTarget,
-                    fileSystemFlags: fileSystemFlags, modificationDate: modificationDate,
-                    extendedAttributes: extendedAttributes, tagData: tagData,
-                    contents: contents, transferID: transferID, progress: progress))
-        }
         let (path, parentRow) = try prepareCreate(
             parentIdentifier: parentIdentifier, filename: filename)
         let local = LocalAttributes(xattrs: extendedAttributes ?? [:], tagData: tagData)
+
+        // A `.DS_Store` succeeds locally and is never uploaded. Finder keeps working, the
+        // server stays clean.
         if NameVisibility.isDSStore(Data(filename.utf8)) {
             return CreateResult(
                 snapshot: try swallowLocalOnly(
@@ -1357,101 +1353,204 @@ public actor LocationRuntime {
         }
 
         do {
-            let server: SFTPFileAttributes?
-            do {
-                server = try await writer.stat(path)
-            } catch SFTPError.noSuchFile {
-                server = nil
-            }
-            let existing = try index.item(path: path.bytes)
-            // The server's row, built before anything is decided: a link's target is
-            // compared in the form the Mac was given it.
-            let serverRow = try server.map {
-                try makeRow(
-                    path: path, attributes: $0, parent: parentRow, existing: existing,
-                    localAttributes: extendedAttributes == nil && tagData == nil ? nil : local)
-            }
-            // The disk's size is read off the descriptor the system passed; the read
-            // that uploads it starts from the beginning again.
-            let size = try contents.map { handle -> Int64 in
-                let end = try handle.seekToEnd()
-                try handle.seek(toOffset: 0)
-                return Int64(end)
-            }
-            let offered = ReimportMatch.Offered(
-                type: isDirectory ? .directory : (symlinkTarget != nil ? .symlink : .file),
-                size: size, mtime: modificationDate, symlinkTarget: symlinkTarget)
-            let match = ReimportMatch.decide(
-                offered: offered, server: server,
-                serverTarget: serverRow?.linkTarget.map { String(decoding: $0, as: UTF8.self) },
-                serverHidden: (serverRow?.hidden ?? 0) != 0,
-                recorded: existing.map { ReimportMatch.Recorded(size: $0.size, mtime: $0.mtime) })
-            Log.agent.notice(
-                "\(self.location.id, privacy: .public): createItem \(path.description, privacy: .public) mayAlreadyExist: \(String(describing: match), privacy: .public)"
-            )
-
-            switch match {
-            case .create:
-                // A row still at the path is the item the server lost before a listing
-                // saw it go, and the disk's copy is that item: it keeps the identifier.
-                return CreateResult(
-                    snapshot: try await createOnServer(
-                        at: path, parent: parentRow, isDirectory: isDirectory,
-                        symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
-                        modificationDate: modificationDate, localAttributes: local,
-                        contents: contents, replacingRow: existing, transferID: transferID,
-                        progress: progress))
-            case .refuse:
-                return CreateResult(snapshot: nil, outcome: "refused: nothing on the server")
-            case .collision:
-                throw RemoteWriteError.filenameCollision(path.description)
-            case let .adopt(fetch):
-                guard let serverRow else { throw SFTPError.noSuchFile }
-                return CreateResult(
-                    snapshot: try adopt(serverRow, existing: existing),
-                    shouldFetchContent: fetch,
-                    outcome: fetch ? "adopted the server's newer item" : "adopted")
-            case .conflictCopy:
-                guard let serverRow else { throw SFTPError.noSuchFile }
-                let copy: RelativePath
-                let copyAttributes: SFTPFileAttributes
-                if let symlinkTarget {
-                    (copy, copyAttributes) = try await writer.symlinkConflictCopy(
-                        target: symlinkTarget, beside: path, roots: symlinkRoots)
-                } else {
-                    let mode = LocationRuntime.uploadMode(fileSystemFlags: fileSystemFlags)
-                    let source = contents.map { HandleSource(handle: $0) }
-                    (copy, copyAttributes) = try await scheduler.run(
-                        transferID: transferID, kind: .foreground
-                    ) { [writer] window in
-                        try await writer.uploadConflictCopy(
-                            beside: path, mode: mode, modificationDate: modificationDate,
-                            window: window, source: { try source?.next() ?? Data() }
-                        ) { written in progress(written, max(written, 1)) }
-                    }
+            if !mayAlreadyExist {
+                do {
+                    return CreateResult(
+                        snapshot: try await createOnServer(
+                            at: path, parent: parentRow, isDirectory: isDirectory,
+                            symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
+                            modificationDate: modificationDate, localAttributes: local,
+                            contents: contents, transferID: transferID, progress: progress))
+                } catch RemoteWriteError.filenameCollision {
+                    // The upload read the contents to the end, and the conflict copy
+                    // reads them again from the beginning.
+                    try contents?.seek(toOffset: 0)
                 }
-                var copyRow = try makeRow(
-                    path: copy, attributes: copyAttributes, parent: parentRow,
-                    existing: try index.item(path: copy.bytes), localAttributes: local)
-                copyRow.inode = nil
-                copyRow.mtimeNanoseconds = nil
-                try index.upsert(copyRow)
-                try index.appendAnchor(identifier: copyRow.identifier, kind: .modified)
-                Log.agent.error(
-                    "\(self.location.id, privacy: .public): \(path.description, privacy: .public) was offered back from disk unlike the server's; the disk's copy is in \(copy.description, privacy: .public) and the server's item was returned"
-                )
-                return CreateResult(
-                    snapshot: try adopt(serverRow, existing: existing),
-                    shouldFetchContent: symlinkTarget == nil, madeConflictCopy: true,
-                    outcome: "conflict copy")
             }
+            return try await settleCreate(
+                at: path, parent: parentRow, isDirectory: isDirectory,
+                symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
+                modificationDate: modificationDate, localAttributes: local,
+                attributesOffered: extendedAttributes != nil || tagData != nil,
+                reimported: mayAlreadyExist, contents: contents, transferID: transferID,
+                progress: progress)
         } catch let error as RemoteWriteError {
             throw LocationRuntime.mapped(error)
         } catch let error as SFTPError {
             throw LocationRuntime.mapped(error)
         } catch is CancellationError {
+            // The transfer's own Task was cancelled. Reported as the transport's
+            // `.cancelled` rather than Swift's error, so the extension maps it like any other.
             throw LocationRuntime.mapped(.cancelled)
         }
+    }
+
+    /// A create at a name the server may hold already: the path is `lstat`ed and
+    /// `ReimportMatch` decides. The server's item is the answer where the Mac's could be
+    /// a copy of it; the Mac's item is written beside it under the conflict copy's name
+    /// where it could be the user's own, and nothing on the server is renamed or replaced
+    /// (docs/design/writes.md#a-name-the-server-already-holds).
+    private func settleCreate(
+        at path: RelativePath,
+        parent parentRow: IndexItem,
+        isDirectory: Bool,
+        symlinkTarget: String?,
+        fileSystemFlags: UInt64?,
+        modificationDate: Int64?,
+        localAttributes local: LocalAttributes,
+        attributesOffered: Bool,
+        reimported: Bool,
+        contents: FileHandle?,
+        transferID: String,
+        progress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> CreateResult {
+        let server: SFTPFileAttributes?
+        do {
+            server = try await writer.stat(path)
+        } catch SFTPError.noSuchFile {
+            server = nil
+        }
+        let existing = try index.item(path: path.bytes)
+        // The server's row, built before anything is decided: a link's target is
+        // compared in the form the Mac was given it, and the row says whether the Mac is
+        // shown the item at all.
+        let serverRow = try server.map {
+            try makeRow(path: path, attributes: $0, parent: parentRow, existing: existing)
+        }
+        // The server's item as the answer. The disk's Finder tags and xattrs go with it
+        // where the disk's item is the server's - adopted, or reimported and kept beside
+        // it as a copy - and with the copy alone otherwise.
+        func serverAnswer(takingTheDisksAttributes: Bool) throws -> IndexItem {
+            guard let server, let serverRow else { throw SFTPError.noSuchFile }
+            guard takingTheDisksAttributes, attributesOffered else { return serverRow }
+            return try makeRow(
+                path: path, attributes: server, parent: parentRow, existing: existing,
+                localAttributes: local)
+        }
+        // The disk's size is read off the descriptor the system passed; the read that
+        // uploads it starts from the beginning again. A new file with no contents is an
+        // empty one: only a reimported file is ever dataless.
+        var size = try contents.map { handle -> Int64 in
+            let end = try handle.seekToEnd()
+            try handle.seek(toOffset: 0)
+            return Int64(end)
+        }
+        if size == nil, !reimported, !isDirectory, symlinkTarget == nil { size = 0 }
+        let offered = ReimportMatch.Offered(
+            type: isDirectory ? .directory : (symlinkTarget != nil ? .symlink : .file),
+            size: size, mtime: modificationDate, symlinkTarget: symlinkTarget)
+        // The row is the version the disk was last given only for an item the system had
+        // on disk already; a new item has none.
+        let match = ReimportMatch.decide(
+            offered: offered, server: server,
+            serverTarget: serverRow?.linkTarget.map { String(decoding: $0, as: UTF8.self) },
+            serverHidden: (serverRow?.hidden ?? 0) != 0,
+            recorded: reimported
+                ? existing.map { ReimportMatch.Recorded(size: $0.size, mtime: $0.mtime) } : nil)
+        Log.agent.notice(
+            "\(self.location.id, privacy: .public): createItem \(path.description, privacy: .public) \(reimported ? "mayAlreadyExist" : "met a taken name", privacy: .public): \(String(describing: match), privacy: .public)"
+        )
+
+        switch match {
+        case .create:
+            // A reimported item with a row still at the path is the item the server lost
+            // before a listing saw it go, and the disk's copy is that item: it keeps the
+            // identifier. A new item, and one at a name the Mac was not shown, gets an
+            // identifier of its own.
+            let replacing = reimported && existing?.hidden == 0 ? existing : nil
+            return CreateResult(
+                snapshot: try await createOnServer(
+                    at: path, parent: parentRow, isDirectory: isDirectory,
+                    symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
+                    modificationDate: modificationDate, localAttributes: local,
+                    contents: contents, replacingRow: replacing, transferID: transferID,
+                    progress: progress))
+        case .refuse:
+            return CreateResult(
+                snapshot: nil,
+                outcome: server == nil
+                    ? "refused: nothing on the server" : "refused: dataless, and the name is taken")
+        case let .adopt(fetch):
+            return CreateResult(
+                snapshot: try adopt(
+                    try serverAnswer(takingTheDisksAttributes: true), existing: existing),
+                shouldFetchContent: fetch,
+                outcome: fetch ? "adopted the server's newer item" : "adopted")
+        case .conflictCopy:
+            let answer = try serverAnswer(takingTheDisksAttributes: reimported)
+            let copy = try await writeConflictCopy(
+                beside: path, parent: parentRow, isDirectory: false,
+                symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
+                modificationDate: modificationDate, localAttributes: local, contents: contents,
+                transferID: transferID, progress: progress)
+            Log.agent.error(
+                "\(self.location.id, privacy: .public): \(path.description, privacy: .public) was offered unlike the server's item at the name; the Mac's copy is in \(String(decoding: copy.path, as: UTF8.self), privacy: .public) and the server's item was returned"
+            )
+            return CreateResult(
+                snapshot: try adopt(answer, existing: existing),
+                shouldFetchContent: symlinkTarget == nil, madeConflictCopy: true,
+                outcome: "conflict copy")
+        case .divert:
+            guard let serverRow else { throw SFTPError.noSuchFile }
+            let copy = try await writeConflictCopy(
+                beside: path, parent: parentRow, isDirectory: isDirectory,
+                symlinkTarget: symlinkTarget, fileSystemFlags: fileSystemFlags,
+                modificationDate: modificationDate, localAttributes: local, contents: contents,
+                transferID: transferID, progress: progress)
+            // The server's item keeps its name. One the Mac is shown is reported beside
+            // the copy; one it is not shown stays as it was.
+            if serverRow.hidden == 0 { _ = try adopt(serverRow, existing: existing) }
+            Log.agent.error(
+                "\(self.location.id, privacy: .public): \(path.description, privacy: .public) is held on the server by \(serverRow.hidden == 0 ? "another kind of item" : "an item the Mac is not shown", privacy: .public); the Mac's item is in \(String(decoding: copy.path, as: UTF8.self), privacy: .public) and was returned"
+            )
+            return CreateResult(
+                snapshot: LocationRuntime.snapshot(from: copy), madeConflictCopy: true,
+                outcome: "conflict copy: the name is taken")
+        }
+    }
+
+    /// The Mac's item, written beside `path` under the conflict copy's name, and its row,
+    /// with an anchor.
+    private func writeConflictCopy(
+        beside path: RelativePath,
+        parent parentRow: IndexItem,
+        isDirectory: Bool,
+        symlinkTarget: String?,
+        fileSystemFlags: UInt64?,
+        modificationDate: Int64?,
+        localAttributes local: LocalAttributes,
+        contents: FileHandle?,
+        transferID: String,
+        progress: @escaping @Sendable (Int64, Int64) -> Void
+    ) async throws -> IndexItem {
+        let copy: RelativePath
+        let attributes: SFTPFileAttributes
+        if isDirectory {
+            (copy, attributes) = try await writer.makeDirectoryConflictCopy(
+                beside: path, mode: 0o755)
+        } else if let symlinkTarget {
+            (copy, attributes) = try await writer.symlinkConflictCopy(
+                target: symlinkTarget, beside: path, roots: symlinkRoots)
+        } else {
+            let mode = LocationRuntime.uploadMode(fileSystemFlags: fileSystemFlags)
+            let source = contents.map { HandleSource(handle: $0) }
+            (copy, attributes) = try await scheduler.run(
+                transferID: transferID, kind: .foreground
+            ) { [writer] window in
+                try await writer.uploadConflictCopy(
+                    beside: path, mode: mode, modificationDate: modificationDate,
+                    window: window, source: { try source?.next() ?? Data() }
+                ) { written in progress(written, max(written, 1)) }
+            }
+        }
+        var row = try makeRow(
+            path: copy, attributes: attributes, parent: parentRow,
+            existing: try index.item(path: copy.bytes), localAttributes: local)
+        row.inode = nil
+        row.mtimeNanoseconds = nil
+        try index.upsert(row)
+        try index.appendAnchor(identifier: row.identifier, kind: .modified)
+        return row
     }
 
     /// The checks every create makes before it touches the server, and the path it is for.
@@ -1472,7 +1571,6 @@ public actor LocationRuntime {
         // Filenames arriving from the system pass through the RelativePath constructor
         // before anything else sees them.
         let path = try parentPath.appending(component: filename)
-        try refuseHiddenName(at: path)
         return (path, parentRow)
     }
 
@@ -1489,7 +1587,8 @@ public actor LocationRuntime {
     /// The create itself: `mkdir`, `symlink`, or an upload through a temp file and a
     /// non-overwriting `rename`. `replacingRow` is a row the index still holds at the
     /// path, whose identifier the new item takes; without one the item gets a new
-    /// identifier.
+    /// identifier. A taken name is `RemoteWriteError.filenameCollision`, which the caller
+    /// settles; every error reaches the caller unmapped.
     private func createOnServer(
         at path: RelativePath,
         parent parentRow: IndexItem,
@@ -1503,60 +1602,68 @@ public actor LocationRuntime {
         transferID: String,
         progress: @escaping @Sendable (Int64, Int64) -> Void
     ) async throws -> SSHDriveItemSnapshot {
-        do {
-            let attributes: SFTPFileAttributes
-            if isDirectory {
-                try await writer.makeDirectory(path, mode: 0o755)
-                attributes = try await writer.stat(path)
-            } else if let symlinkTarget {
-                // `ln -s` inside the mount arrives here, and an absolute or escaping
-                // target is refused: the link would be hidden the moment it was created.
-                _ = try await writer.makeSymlink(
-                    target: symlinkTarget, at: path, roots: symlinkRoots)
-                attributes = try await writer.stat(path)
-            } else {
-                // 0644 for an ordinary file, 0755 when the local one is executable, as
-                // `sftp put` does; the server's umask still applies, which is why the mode
-                // is set back after the rename.
-                let mode = LocationRuntime.uploadMode(fileSystemFlags: fileSystemFlags)
-                // A create with no contents is an empty file, which is what Finder's
-                // "New Document" and a shell `touch` both send.
-                let source = contents.map { HandleSource(handle: $0) }
-                let outcome = try await scheduler.run(
-                    transferID: transferID, kind: .foreground
-                ) { [writer] window in
-                    try await writer.upload(
-                        to: path, mode: mode, modificationDate: modificationDate,
-                        replacingExisting: false, base: nil, currentGeneration: 0,
-                        window: window, source: { try source?.next() ?? Data() }
-                    ) { written in progress(written, max(written, 1)) }
-                }
-                guard case let .landed(landed) = outcome else {
-                    // A create has no base version, so the conflict branch is unreachable.
-                    throw SFTPError.failure("Unexpected conflict on a create")
-                }
-                attributes = landed
+        let attributes: SFTPFileAttributes
+        if isDirectory {
+            try await writer.makeDirectory(path, mode: 0o755)
+            attributes = try await writer.stat(path)
+        } else if let symlinkTarget {
+            // `ln -s` inside the mount arrives here, and an absolute or escaping
+            // target is refused: the link would be hidden the moment it was created.
+            _ = try await writer.makeSymlink(
+                target: symlinkTarget, at: path, roots: symlinkRoots)
+            attributes = try await writer.stat(path)
+        } else {
+            // 0644 for an ordinary file, 0755 when the local one is executable, as
+            // `sftp put` does; the server's umask still applies, which is why the mode
+            // is set back after the rename.
+            let mode = LocationRuntime.uploadMode(fileSystemFlags: fileSystemFlags)
+            // A create with no contents is an empty file, which is what Finder's
+            // "New Document" and a shell `touch` both send.
+            let source = contents.map { HandleSource(handle: $0) }
+            let outcome = try await scheduler.run(
+                transferID: transferID, kind: .foreground
+            ) { [writer] window in
+                try await writer.upload(
+                    to: path, mode: mode, modificationDate: modificationDate,
+                    replacingExisting: false, base: nil, currentGeneration: 0,
+                    window: window, source: { try source?.next() ?? Data() }
+                ) { written in progress(written, max(written, 1)) }
             }
-            var row = try makeRow(
-                path: path, attributes: attributes, parent: parentRow, existing: replacingRow,
-                localAttributes: local)
-            // The inode and ns-mtime a rename gave the path cannot be read back over
-            // SFTP, so they are reset to null after every upload of ours and the next
-            // helper event or GNU sweep records whatever it finds.
-            row.inode = nil
-            row.mtimeNanoseconds = nil
-            try index.upsert(row)
-            try index.appendAnchor(identifier: row.identifier, kind: .modified)
-            return LocationRuntime.snapshot(from: row)
-        } catch let error as RemoteWriteError {
-            throw LocationRuntime.mapped(error)
-        } catch let error as SFTPError {
-            throw LocationRuntime.mapped(error)
-        } catch is CancellationError {
-            // The transfer's own Task was cancelled. Reported as the transport's
-            // `.cancelled` rather than Swift's error, so the extension maps it like any other.
-            throw LocationRuntime.mapped(.cancelled)
+            guard case let .landed(landed) = outcome else {
+                // A create has no base version, so the conflict branch is unreachable.
+                throw SFTPError.failure("Unexpected conflict on a create")
+            }
+            attributes = landed
         }
+        var row = try makeRow(
+            path: path, attributes: attributes, parent: parentRow, existing: replacingRow,
+            localAttributes: local)
+        // The inode and ns-mtime a rename gave the path cannot be read back over
+        // SFTP, so they are reset to null after every upload of ours and the next
+        // helper event or GNU sweep records whatever it finds.
+        row.inode = nil
+        row.mtimeNanoseconds = nil
+        // A hidden row still at the path held a name the server has since given up, as
+        // the create taking it shows. It goes as a listing would take it. A row waiting
+        // for its path after a server move goes with its marker and every waiting row
+        // beneath it: what was created there is a new item (docs/design/pinning.md).
+        if let stale = try index.item(path: path.bytes), stale.hidden != 0,
+            stale.identifier != row.identifier
+        {
+            if stale.hidden == RowBuilder.hiddenAwaitingPath {
+                for gone in try index.dropAwaitingRows(at: path.bytes, includingPath: true) {
+                    Log.agent.notice(
+                        "\(self.location.id, privacy: .public): the pin marker waiting for \(String(decoding: gone, as: UTF8.self), privacy: .public) went: an item was created at \(path.description, privacy: .public)"
+                    )
+                }
+                writePinsSidecar()
+            } else {
+                try index.delete(identifier: stale.identifier)
+            }
+        }
+        try index.upsert(row)
+        try index.appendAnchor(identifier: row.identifier, kind: .modified)
+        return LocationRuntime.snapshot(from: row)
     }
 
     /// 0644 for an ordinary file, 0755 when the local file is executable.
@@ -1811,10 +1918,11 @@ public actor LocationRuntime {
         return LocationRuntime.snapshot(from: updated)
     }
 
-    /// Hidden names hold their slot: a create or rename to one of them fails with
-    /// `.filenameCollision`. Without this the create would succeed on the server and the
+    /// Hidden names hold their slot: a rename to one of them fails with
+    /// `.filenameCollision`. Without this the rename would succeed on the server and the
     /// next listing would hide one of the two names again, which reads to the user as a
-    /// file that saved and then vanished.
+    /// file that saved and then vanished. A create there is settled as any taken name is
+    /// (docs/design/writes.md#a-name-the-server-already-holds).
     ///
     /// A row that waits for its path after a server move (`hidden = 4`) holds no slot:
     /// this server was never seen to have the path. What is created or moved there is a

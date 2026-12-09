@@ -46,7 +46,8 @@ copy. The returned item carries the version the final `lstat` read.
 |---|---|
 | SFTP failure classified as network-related: connect timeout, EOF, `ENETUNREACH`, DNS, `ssh` exiting with a connection error | `.serverUnreachable`, so the system queues and retries |
 | Auth or host-key failure | `.notAuthenticated`; the domain shows as needing attention and `sshdrive status` explains why |
-| Name held by a hidden symlink or a collision ([names and attributes](names-and-attributes.md), [symlinks](symlinks.md)) | `.filenameCollision` |
+| Rename onto a name the server holds, a hidden symlink's or a collision's included ([names and attributes](names-and-attributes.md), [symlinks](symlinks.md)) | `.filenameCollision` |
+| Create at a name the server holds | an item, with a conflict copy where the Mac's item could be the user's own ([writes](writes.md#a-name-the-server-already-holds)) |
 | Write fails with a bare `FAILURE`, then `statvfs@openssh.com` on its directory (where offered) shows a full or over-quota filesystem | `.insufficientQuota` |
 | Write fails with a bare `FAILURE`, anything else | ordinary sync error: the wire carries no errno ([the SFTP client](sftp.md)) |
 | Fetch whose file is still changing after one re-download | `.serverUnreachable` |

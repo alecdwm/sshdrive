@@ -299,6 +299,9 @@ public final class ModelAgent: AgentChannel {
         do {
             let parent = template.parentIdentifier.rawValue
             let siblings = try writer.children(ofParent: parent)
+            // A taken name. The agent settles it with an item and a conflict copy (D20,
+            // D21); the model answers `.filenameCollision`, the error D4 drives the
+            // system's retry with.
             if siblings.contains(where: { $0.filename == template.filename }) {
                 return completion(.failure(.filenameCollision))
             }

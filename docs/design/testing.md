@@ -602,6 +602,8 @@ fault they apply.
 | D17 | A reimported item is the server's, and an edit is kept |
 | D18 | Contents the extension could not open fail the change |
 | D19 | A content change with no contents uploads nothing |
+| D20 | A create at a name the server holds is the server's item |
+| D21 | A create the server's item cannot answer goes beside it |
 
 ### E - the index
 

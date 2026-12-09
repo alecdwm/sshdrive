@@ -28,8 +28,8 @@ public struct RowBuilder: Sendable {
     }
 
     /// `hidden = 1`: a symlink whose target leaves the share. It holds its name on the
-    /// server, so a create or rename onto it fails `.filenameCollision`
-    /// (docs/design/symlinks.md).
+    /// server: a rename onto it fails `.filenameCollision`, and a create there goes beside
+    /// it as a conflict copy (docs/design/symlinks.md).
     public static let hiddenEscapingLink: Int64 = 1
     /// `hidden = 3`: a local-only item, `.DS_Store` being the only one
     /// (docs/design/names-and-attributes.md).
