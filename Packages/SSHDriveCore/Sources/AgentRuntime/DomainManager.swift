@@ -553,6 +553,7 @@ public actor DomainManager {
         // `-O exit` on the master and the channel with it, so removing a location does
         // not leave an `ssh` behind.
         await runtime.shutdownTransport()
+        await runtime.closeIndex()
     }
 
     /// Everything this agent started on a server, shut down, before the process exits.
@@ -606,6 +607,7 @@ public actor DomainManager {
             for gate in gates { group.addTask { await gate.shutdown() } }
             for runtime in runtimes { group.addTask { await runtime.shutdownTransport() } }
         }
+        for runtime in runtimes { await runtime.closeIndex() }
         // And whatever is left. `SSHMaster.shutdown()` kills the child it spawned, so this
         // finds only masters the agent had lost track of - a restarted location can hold
         // two, and the second has no socket for the sweep to find on the next start. Safe

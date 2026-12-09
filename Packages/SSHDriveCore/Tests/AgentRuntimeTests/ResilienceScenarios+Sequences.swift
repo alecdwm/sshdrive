@@ -55,9 +55,7 @@ extension AgentScenarios.ResilienceScenarios {
             let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
             let backupURL = try harness.base.environment.container.indexBackupURL(
                 locationID: locationID)
-            // What the system holds: the items it was given, under their identifiers. The
-            // runtime is not kept past this: a runtime the test held would keep its
-            // connection to the index open through the restart.
+            // What the system holds: the items it was given, under their identifiers.
             let held = try await Self.openDocsAndPlaceTheReplica(harness)
             try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
             // The backup goes once the agent has stopped, which waits out one being written.
@@ -117,6 +115,41 @@ extension AgentScenarios.ResilienceScenarios {
             held[name] = identifier
         }
         return held
+    }
+
+    /// **R40**, a runtime a call still holds: the agent restarts while something holds the
+    /// old runtime, as a request in flight does. The shutdown closes its connection to the
+    /// index, so the new runtime empties the file without waiting on it, and the old
+    /// runtime's next call fails rather than read the emptied file.
+    @Test func r40ARuntimeACallStillHoldsDoesNotHoldUpTheRebuild() async throws {
+        await Self.scenario { harness in
+            try await harness.run(for: 10)
+            let locationID = harness.location.id
+            let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
+            let backupURL = try harness.base.environment.container.indexBackupURL(
+                locationID: locationID)
+            let old = try await harness.currentRuntime()
+            let identifier = try await old.identifier(forPath: "notes.txt").identifier
+            try harness.replica.placeInMount(
+                "notes.txt", identifier: identifier, locationID: locationID)
+            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
+            // The backup goes once the agent has stopped, which waits out one being written.
+            try await harness.restartAgent(whileStopped: {
+                try? FileManager.default.removeItem(at: backupURL)
+            })
+
+            let runtime = try await harness.currentRuntime()
+            #expect(await runtime.recoveryReport["state"] as? String == "rebuilt")
+            #expect(
+                await harness.indexRow("notes.txt")?.identifier == identifier,
+                "R40: the walk wrote the replica's file back")
+            await #expect(throws: (any Error).self, "R40: the old runtime's index is closed") {
+                _ = try await old.identifier(forPath: "notes.txt")
+            }
+            Self.changeTheServer(harness)
+            try await harness.run(for: Self.quiet)
+            await Self.expectConverged(harness)
+        }
     }
 
     /// **R40**, a start that cannot empty the index: the file will not open for writing at
