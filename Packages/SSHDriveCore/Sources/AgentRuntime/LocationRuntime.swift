@@ -1410,7 +1410,10 @@ public actor LocationRuntime {
         } catch SFTPError.noSuchFile {
             server = nil
         }
+        // A row that waits for its path after a server move is no item of this server's,
+        // and what it recorded is the old server's.
         let existing = try index.item(path: path.bytes)
+            .flatMap { $0.hidden == RowBuilder.hiddenAwaitingPath ? nil : $0 }
         // The server's row, built before anything is decided: a link's target is
         // compared in the form the Mac was given it, and the row says whether the Mac is
         // shown the item at all.
@@ -1471,9 +1474,10 @@ public actor LocationRuntime {
                 outcome: server == nil
                     ? "refused: nothing on the server" : "refused: dataless, and the name is taken")
         case let .adopt(fetch):
+            let answer = try serverAnswer(takingTheDisksAttributes: true)
+            try takeWaitingPath(path)
             return CreateResult(
-                snapshot: try adopt(
-                    try serverAnswer(takingTheDisksAttributes: true), existing: existing),
+                snapshot: try adopt(answer, existing: existing),
                 shouldFetchContent: fetch,
                 outcome: fetch ? "adopted the server's newer item" : "adopted")
         case .conflictCopy:
@@ -1486,6 +1490,7 @@ public actor LocationRuntime {
             Log.agent.error(
                 "\(self.location.id, privacy: .public): \(path.description, privacy: .public) was offered unlike the server's item at the name; the Mac's copy is in \(String(decoding: copy.path, as: UTF8.self), privacy: .public) and the server's item was returned"
             )
+            try takeWaitingPath(path)
             return CreateResult(
                 snapshot: try adopt(answer, existing: existing),
                 shouldFetchContent: symlinkTarget == nil, madeConflictCopy: true,
@@ -1499,7 +1504,10 @@ public actor LocationRuntime {
                 transferID: transferID, progress: progress)
             // The server's item keeps its name. One the Mac is shown is reported beside
             // the copy; one it is not shown stays as it was.
-            if serverRow.hidden == 0 { _ = try adopt(serverRow, existing: existing) }
+            if serverRow.hidden == 0 {
+                try takeWaitingPath(path)
+                _ = try adopt(serverRow, existing: existing)
+            }
             Log.agent.error(
                 "\(self.location.id, privacy: .public): \(path.description, privacy: .public) is held on the server by \(serverRow.hidden == 0 ? "another kind of item" : "an item the Mac is not shown", privacy: .public); the Mac's item is in \(String(decoding: copy.path, as: UTF8.self), privacy: .public) and was returned"
             )
@@ -1643,23 +1651,15 @@ public actor LocationRuntime {
         // helper event or GNU sweep records whatever it finds.
         row.inode = nil
         row.mtimeNanoseconds = nil
-        // A hidden row still at the path held a name the server has since given up, as
-        // the create taking it shows. It goes as a listing would take it. A row waiting
-        // for its path after a server move goes with its marker and every waiting row
-        // beneath it: what was created there is a new item (docs/design/pinning.md).
+        // A row waiting for its path after a server move goes with its marker
+        // (`takeWaitingPath`). Any other hidden row still at the path held a name the
+        // server has since given up, as the create taking it shows, and goes as a
+        // listing would take it.
+        try takeWaitingPath(path)
         if let stale = try index.item(path: path.bytes), stale.hidden != 0,
             stale.identifier != row.identifier
         {
-            if stale.hidden == RowBuilder.hiddenAwaitingPath {
-                for gone in try index.dropAwaitingRows(at: path.bytes, includingPath: true) {
-                    Log.agent.notice(
-                        "\(self.location.id, privacy: .public): the pin marker waiting for \(String(decoding: gone, as: UTF8.self), privacy: .public) went: an item was created at \(path.description, privacy: .public)"
-                    )
-                }
-                writePinsSidecar()
-            } else {
-                try index.delete(identifier: stale.identifier)
-            }
+            try index.delete(identifier: stale.identifier)
         }
         try index.upsert(row)
         try index.appendAnchor(identifier: row.identifier, kind: .modified)
@@ -1682,6 +1682,7 @@ public actor LocationRuntime {
         localAttributes: LocalAttributes
     ) throws -> SSHDriveItemSnapshot {
         let bytes = (try? contents?.readToEnd()) ?? nil ?? Data()
+        try takeWaitingPath(path)
         let existing = try index.item(path: path.bytes)
         let now = Int64(Date().timeIntervalSince1970)
         let attributes = SFTPFileAttributes(
@@ -1794,6 +1795,7 @@ public actor LocationRuntime {
                 // A plain, non-overwriting rename, with the case-only exception
                 // `RemoteWriter.move` makes.
                 try await writer.move(path, to: destination)
+                try takeWaitingPaths(movedFrom: path, to: destination)
                 try index.rewritePaths(from: path.bytes, to: destination.bytes)
                 row.parent = parentRow.identifier
                 try index.upsert(row)
@@ -1925,23 +1927,52 @@ public actor LocationRuntime {
     /// (docs/design/writes.md#a-name-the-server-already-holds).
     ///
     /// A row that waits for its path after a server move (`hidden = 4`) holds no slot:
-    /// this server was never seen to have the path. What is created or moved there is a
-    /// new item, so the row goes, with its marker and every waiting row beneath it, as a
-    /// deletion takes a marker (docs/design/pinning.md).
+    /// this server was never seen to have the path. It stays until the server has made
+    /// the create or the move, and `takeWaitingPath` then takes it.
     private func refuseHiddenName(at path: RelativePath) throws {
-        guard let existing = try index.item(path: path.bytes), existing.hidden != 0 else { return }
-        if existing.hidden == RowBuilder.hiddenAwaitingPath {
-            for gone in try index.dropAwaitingRows(at: path.bytes, includingPath: true) {
-                Log.agent.notice(
-                    "\(self.location.id, privacy: .public): the pin marker waiting for \(String(decoding: gone, as: UTF8.self), privacy: .public) went: an item was created or moved to \(path.description, privacy: .public)"
-                )
-            }
-            writePinsSidecar()
-            return
-        }
+        guard let existing = try index.item(path: path.bytes), existing.hidden != 0,
+            existing.hidden != RowBuilder.hiddenAwaitingPath
+        else { return }
         throw SSHDriveAgentError.filenameCollision.asNSError(
             hiddenReasons[path.bytes]
                 ?? "That name already exists on the server under a spelling macOS cannot tell apart.")
+    }
+
+    /// What the Mac created or moved to `path` takes the place of a row there that waits
+    /// for its path after a server move: what is there is a new item, so the row goes,
+    /// with its marker and every waiting row beneath it, as a deletion takes a marker
+    /// (docs/design/pinning.md). Callers run it once the server has made the create or
+    /// the move, so one the server refuses leaves the marker waiting.
+    private func takeWaitingPath(_ path: RelativePath) throws {
+        guard let own = try index.item(path: path.bytes),
+            own.hidden == RowBuilder.hiddenAwaitingPath
+        else { return }
+        for gone in try index.dropAwaitingRows(at: path.bytes, includingPath: true) {
+            Log.agent.notice(
+                "\(self.location.id, privacy: .public): the pin marker waiting for \(String(decoding: gone, as: UTF8.self), privacy: .public) went: an item was created or moved to \(path.description, privacy: .public)"
+            )
+        }
+        writePinsSidecar()
+    }
+
+    /// `takeWaitingPath` for every path a move from the Mac lands a row on: the
+    /// destination, and each descendant's new path. A row waiting at a descendant's new
+    /// path would meet the moved row there, and `rewritePaths` cannot write two rows at
+    /// one path.
+    private func takeWaitingPaths(movedFrom source: RelativePath, to destination: RelativePath)
+        throws
+    {
+        try takeWaitingPath(destination)
+        let waiting = Set(
+            try index.items(under: destination.bytes)
+                .filter { $0.hidden == RowBuilder.hiddenAwaitingPath }.map(\.path))
+        guard !waiting.isEmpty else { return }
+        for row in try index.items(under: source.bytes) {
+            let landing = destination.bytes + row.path.dropFirst(source.bytes.count)
+            if waiting.contains(landing) {
+                try takeWaitingPath(try RelativePath.fromIndexBytes(landing))
+            }
+        }
     }
 
     /// The hidden names `sshdrive status` lists under "not shown", with the reason, so

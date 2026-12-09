@@ -890,6 +890,7 @@ is a stub of ours:
 | Q42 | A `set` that moves the server clears the helper removal a `helper off` owes the old one in the same save: `-v` says on which account and in which directory the helper stays, and the new server's first connection removes nothing |
 | Q43 | The server probe of a location that does not run the helper writes nothing on the server, and the probe of one that does leaves no directory it did not find: the deployment makes `~/.cache/sshdrive` |
 | Q44 | After a `set` that moves the server, `pins` and `status --json` report each marker whose path the new server has not been seen to have as waiting (`awaitingPath`) and count none of the old server's sizes for it; `debug policy` changes such a marker as `pin` and `unpin` do, and a path below a waiting folder is refused with a sentence that says the folder's marker waits |
+| Q45 | After a `set` that moves the server, a create or rename from the Mac onto a path whose marker waits leaves the marker waiting when the server refuses it, and takes it once the server has made it; a folder renamed from the Mac takes the marker waiting where a file inside it lands, and the file keeps its identifier |
 
 ## What stays a manual check
 

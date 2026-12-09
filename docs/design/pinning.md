@@ -124,7 +124,9 @@ lasts. While it waits the root set does not watch for it and no listing is made 
 lists the path under "not shown", `pins` shows the marker as "waiting for its path on the server"
 and counts nothing for it, and `pins.json` keeps it. `pin`, `unpin` and `debug policy` change it
 like any other marker, without asking the server, and a cleared one goes. An item created or moved
-to the path from the Mac takes its place: what is there is a new item, with no marker (gotcha 9).
+to the path from the Mac takes its place once the server has made the create or the move: what is
+there is a new item, with no marker (gotcha 9). A create or move the server refuses leaves the
+marker waiting.
 
 ## How a pin takes effect
 

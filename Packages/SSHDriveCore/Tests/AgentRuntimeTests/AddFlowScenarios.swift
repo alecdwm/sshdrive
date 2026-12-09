@@ -3781,6 +3781,124 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q45: a create from the Mac takes a waiting marker once the server has it
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q45** - a marker that waits for its path goes only with a create or a move the
+    /// server has made.
+    ///
+    /// `docs` on `nas` pins `report.txt`, `draft.txt` and `albums/x.jpg`. The three are
+    /// taken off the server, `albums` with them, and `set docs host alec@lab:2201` moves
+    /// the location, so the three markers wait. A rename of `notes.txt`, gone from the
+    /// server, onto `report.txt` fails, and so does a create of `report.txt` on a full
+    /// disk: the marker still waits after each, and `pins.json` still has it. The create
+    /// made again with room on the disk takes the marker, and the new item has none. A
+    /// rename of `todo.txt` onto `draft.txt` takes that marker, and the folder `photos`
+    /// renamed to `albums` takes the one waiting at `albums/x.jpg`, where its own `x.jpg`
+    /// lands with its identifier.
+    @Test func q45ACreateTakesAWaitingMarkerOnlyOnceTheServerHasIt() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { server in
+            for name in ["notes.txt", "todo.txt", "report.txt", "draft.txt"] { server.put(name) }
+            for name in ["albums", "photos"] {
+                server.putDirectory(name)
+                server.put("\(name)/x.jpg")
+            }
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let harness = bed.harness
+        for path in ["report.txt", "draft.txt", "albums/x.jpg"] {
+            _ = try await harness.control("pin", ["name": "docs", "path": path])
+        }
+        // Its cycles would see the three go from the server and take their rows first.
+        await harness.manager.detector(locationID: docs.id)?.stop()
+        for name in ["report.txt", "draft.txt", "albums"] {
+            bed.server.removeTree(name, at: 1_700_000_100)
+        }
+        let pinsURL = try harness.environment.container.pinsURL(locationID: docs.id)
+        func written() throws -> [[String]] {
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: pinsURL))
+            return AgentScenarios.EvictionAndPinScenarios.markerPairs(
+                object as? [String: Any] ?? [:])
+        }
+
+        _ = try await Self.setKey(
+            bed, "host", "alec@lab:2201",
+            ScriptedTerminal([.init(match: "alec@lab's password: ", answer: "lab-password")]))
+        // The new connection's cycles would list the root and take `notes.txt` once it
+        // has gone.
+        await harness.manager.detector(locationID: docs.id)?.stop()
+        let runtime = try #require(await harness.manager.startedRuntime(locationID: docs.id))
+        func waits(_ path: String) async -> Bool {
+            guard let row = try? await runtime.identifier(forPath: path).row else { return false }
+            return row.hidden == RowBuilder.hiddenAwaitingPath && row.pinState == 1
+        }
+        for path in ["report.txt", "draft.txt", "albums/x.jpg"] {
+            #expect(await waits(path), "Q45: \(path) waits")
+        }
+
+        // A rename the server refuses: `notes.txt` has gone from it.
+        let notes = try await runtime.identifier(forPath: "notes.txt").identifier
+        bed.server.remove("notes.txt")
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.modifyItem(
+                identifier: notes, changedFields: [.filename], newParentIdentifier: nil,
+                newFilename: "report.txt", newExtendedAttributes: nil, contents: nil)
+        }
+        #expect(await waits("report.txt"), "Q45: a refused rename leaves the marker waiting")
+
+        // A create the server refuses: the disk is full.
+        bed.server.availableBlocks = 0
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.createItem(
+                parentIdentifier: IndexWriter.rootIdentifier, filename: "report.txt",
+                isDirectory: false, symlinkTarget: nil,
+                contents: try AgentScenarios.WriteScenarios.handle(
+                    harness, name: "q45-full", bytes: Data("draft one\n".utf8)))
+        }
+        #expect(await waits("report.txt"), "Q45: a refused create leaves the marker waiting")
+        #expect(try written().contains(["report.txt", "pinned"]))
+
+        // The same create with room on the disk.
+        bed.server.availableBlocks = 100_000
+        let report = try await runtime.createItem(
+            parentIdentifier: IndexWriter.rootIdentifier, filename: "report.txt",
+            isDirectory: false, symlinkTarget: nil,
+            contents: try AgentScenarios.WriteScenarios.handle(
+                harness, name: "q45-room", bytes: Data("draft one\n".utf8)))
+        let reportRow = try await runtime.identifier(forPath: "report.txt").row
+        #expect(reportRow.identifier == report.identifier)
+        #expect(reportRow.hidden == 0 && reportRow.pinState == 0, "Q45: a new item, no marker")
+
+        // A rename the server makes takes the marker at its destination.
+        let todo = try await runtime.identifier(forPath: "todo.txt").identifier
+        _ = try await runtime.modifyItem(
+            identifier: todo, changedFields: [.filename], newParentIdentifier: nil,
+            newFilename: "draft.txt", newExtendedAttributes: nil, contents: nil)
+        let draft = try await runtime.identifier(forPath: "draft.txt").row
+        #expect(draft.identifier == todo && draft.hidden == 0 && draft.pinState == 0)
+
+        // A folder renamed to `albums` lands its `x.jpg` where a marker waits.
+        _ = await runtime.listOne(Data("photos".utf8))
+        let photos = try await runtime.identifier(forPath: "photos").identifier
+        let inside = try await runtime.identifier(forPath: "photos/x.jpg").identifier
+        _ = try await runtime.modifyItem(
+            identifier: photos, changedFields: [.filename], newParentIdentifier: nil,
+            newFilename: "albums", newExtendedAttributes: nil, contents: nil)
+        let landed = try await runtime.identifier(forPath: "albums/x.jpg").row
+        #expect(
+            landed.identifier == inside && landed.hidden == 0 && landed.pinState == 0,
+            "Q45: the moved file took the waiting row's place")
+        #expect(try written().isEmpty, "Q45: pins.json lost the three markers that went")
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

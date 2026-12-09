@@ -266,7 +266,9 @@ marker and nothing else of the old server's, and waits for its path (`hidden = 4
   it. `status` lists it under "not shown", and `pins` shows its marker as waiting.
 - A path the new server does not have keeps its row waiting for as long as that lasts. A marker
   change that clears the marker takes the row, and so does an item created or moved to the path from
-  the Mac.
+  the Mac, once the server has made the create or the move: one the server refuses leaves the row
+  waiting. A folder moved from the Mac also takes every row waiting at a path one of its items
+  lands on.
 
 ## A listing is one transaction
 
