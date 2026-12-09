@@ -10,9 +10,12 @@ import ProviderCore
 
 /// Owns the File Provider domain lifecycle and the per-location runtimes.
 ///
-/// The agent is, with one exception, the only process that changes domain state through
-/// NSFileProviderManager: the extension calls `disconnect(reason:)` and `reconnect()` on
-/// its own domain when the agent cannot be reached (docs/design/extension.md).
+/// The agent changes domain state through NSFileProviderManager, and so does the
+/// extension in one case: it calls `disconnect(reason:)` on its own domain when it cannot
+/// reach the agent, and `reconnect()` when it next can (docs/design/extension.md). The
+/// agent disconnects a domain whose location has stopped on something only the user can
+/// end, and reconnects any domain the system holds disconnected once that no longer holds
+/// (`settleDomainConnection`, docs/design/offline.md).
 public actor DomainManager {
     /// The process-wide one, set by `AgentRuntimeBootstrap.install` from `main.swift`. It exists
     /// because the XPC command layer is reached from an object per connection and has
@@ -63,6 +66,14 @@ public actor DomainManager {
     /// The re-check of a connection that came up with an unanswered server probe or an
     /// inconclusive channel budget, one per location and per connection.
     private var rechecks: [String: Task<Void, Never>] = [:]
+    /// The sentence each domain this agent disconnected was given, for as long as the
+    /// agent believes the system still holds it disconnected (`settleDomainConnection`).
+    private var disconnectReasons: [String: String] = [:]
+    /// The locations whose domain connection is being settled, and those asked again while
+    /// it was: one settle runs at a time per location, and the last request is always
+    /// answered from the state after it.
+    private var settling: Set<String> = []
+    private var settleAgain: [String: Bool] = [:]
     private var started = false
 
     /// The agent's own look at its clocks, for a sleep no power message announced, and the
@@ -339,6 +350,9 @@ public actor DomainManager {
                 // and `status` claiming a tier that is not running.
                 await self?.connectionWentAway(locationID: id, reason: reason)
             }
+            await gate.setOnStopChanged { [weak self] id in
+                await self?.settleDomainConnection(locationID: id)
+            }
             transport = ReconnectingTransport(gate: gate, locationID: location.id)
         }
         let runtime = try LocationRuntime(
@@ -371,6 +385,12 @@ public actor DomainManager {
             environment: environment)
         evictors[location.id] = evictor
         await evictor.start()
+
+        // The system may hold the domain disconnected: by the agent before this one, by
+        // this one before a `set` replaced the runtime, or by the extension while no agent
+        // answered. The new gate has no stop until its first attempt fails, so the domain
+        // is made to agree with the gate here (`settleDomainConnection`).
+        await settleDomainConnection(locationID: location.id, askingTheSystem: true)
         return runtime
     }
 
@@ -459,6 +479,10 @@ public actor DomainManager {
 
     public func dropRuntime(locationID: String) async {
         rechecks.removeValue(forKey: locationID)?.cancel()
+        // What this agent believed about the domain goes with the gate it came from. The
+        // next runtime asks the system (`startRuntime`), and a removed domain has nothing
+        // left to settle.
+        disconnectReasons[locationID] = nil
         if let detector = detectors.removeValue(forKey: locationID) { await detector.stop() }
         if let evictor = evictors.removeValue(forKey: locationID) { await evictor.stop() }
         if let gate = gates.removeValue(forKey: locationID) { await gate.shutdown() }
@@ -488,6 +512,15 @@ public actor DomainManager {
     ///   `ControlSocket`'s, and `K5`/`K6` are where it is defended.
     @discardableResult
     public func shutdownAll() async -> ShutdownSummary {
+        // A domain this agent disconnected is reconnected before it exits. Left as it is,
+        // it would go on showing a reason nobody is acting on, and while the system holds a
+        // domain disconnected it starts no extension, so the extension could not say the
+        // agent is not running either. The next agent's gate starts with no stop and
+        // disconnects it again if its first attempt meets the same refusal.
+        for locationID in disconnectReasons.keys.sorted() {
+            await reconnectDomain(locationID: locationID, why: "the agent is exiting")
+        }
+        disconnectReasons.removeAll()
         let detectors = Array(self.detectors.values)
         let evictors = Array(self.evictors.values)
         let gates = Array(self.gates.values)
@@ -690,6 +723,13 @@ public actor DomainManager {
 
     private func fileProviderRequestArrived(_ domainIdentifier: String) async {
         guard let gate = gates[domainIdentifier] else { return }
+        // A disconnected domain's requests are answered by the system and never reach us
+        // (`MQ-091`), so one that does says the domain is connected after all - an
+        // extension instance that reached the agent reconnects its domain
+        // (`ProviderService.noteAgentReachable`) - and the system is asked again.
+        if disconnectReasons[domainIdentifier] != nil {
+            await settleDomainConnection(locationID: domainIdentifier, askingTheSystem: true)
+        }
         await gate.fileProviderRequestArrived()
     }
 
@@ -825,6 +865,11 @@ public actor DomainManager {
                 // Both halves live in `connectionCameUp`.
                 await detector.connectionCameUp()
                 await runtimes[locationID]?.setWatchTier(await detector.currentTier().rawValue)
+            case .reconnectDomain:
+                // Not suppressed with the signals: the debug hook exists to tell the two
+                // signals apart, and a domain left disconnected under a connection that is
+                // up would answer every request itself.
+                await settleDomainConnection(locationID: locationID, askingTheSystem: true)
             case .signalErrorResolved:
                 guard !suppressed else { continue }
                 await signalErrorResolved(locationID: locationID)
@@ -1046,6 +1091,104 @@ public actor DomainManager {
         }
     }
 
+    // MARK: Disconnecting a domain
+
+    /// Makes the system's view of the domain agree with the location's gate: disconnected,
+    /// with the gate's sentence, while the location is stopped on something only the user
+    /// can end (`ConnectionGate.disconnectionReason`), and connected otherwise
+    /// (docs/design/offline.md).
+    ///
+    /// The system is asked only when the answer may have moved under the agent - the
+    /// agent starting a runtime, an `add(domain)` (which lifts a disconnect), a connection
+    /// coming up, a request arriving for a domain the agent disconnected - or when what the
+    /// gate wants differs from what the agent last did. Each failed attempt asks the gate,
+    /// and nothing more while the answer stays the same.
+    ///
+    /// A domain disconnected with another sentence is reconnected first: Finder keeps
+    /// drawing the first sentence a domain was disconnected with until it is reconnected
+    /// (`MQ-091`).
+    public func settleDomainConnection(locationID: String, askingTheSystem: Bool = false) async {
+        if settling.contains(locationID) {
+            settleAgain[locationID] = (settleAgain[locationID] ?? false) || askingTheSystem
+            return
+        }
+        settling.insert(locationID)
+        var ask = askingTheSystem
+        while true {
+            await settleOnce(locationID: locationID, askingTheSystem: ask)
+            guard let again = settleAgain.removeValue(forKey: locationID) else { break }
+            ask = again
+        }
+        settling.remove(locationID)
+    }
+
+    private func settleOnce(locationID: String, askingTheSystem: Bool) async {
+        let wanted = await gates[locationID]?.disconnectionReason
+        let believed = disconnectReasons[locationID]
+        guard askingTheSystem || wanted != believed else { return }
+        let replica = environment.replica
+        let domains: [ReplicaDomain]
+        do {
+            domains = try await Deadline.run(
+                "listing the File Provider domains", clock: environment.clock
+            ) {
+                try await replica.domains()
+            }
+        } catch {
+            Log.agent.error(
+                "\(locationID, privacy: .public): cannot read the domain list to settle its connection: \(error, privacy: .public)"
+            )
+            return
+        }
+        // No domain yet - the first start of a location, before `add(domain)` - or none
+        // any more: the add settles it again.
+        guard let domain = domains.first(where: { $0.identifier == locationID }) else {
+            disconnectReasons[locationID] = nil
+            return
+        }
+        guard let wanted else {
+            disconnectReasons[locationID] = nil
+            if domain.isDisconnected {
+                await reconnectDomain(locationID: locationID, why: "the location may connect")
+            }
+            return
+        }
+        if domain.isDisconnected, believed == wanted { return }
+        if domain.isDisconnected {
+            await reconnectDomain(locationID: locationID, why: "its reason changed")
+        }
+        let reason = wanted
+        do {
+            try await Deadline.run(
+                "disconnecting the File Provider domain", clock: environment.clock
+            ) {
+                try await replica.disconnect(locationID: locationID, reason: reason)
+            }
+            disconnectReasons[locationID] = reason
+            Log.agent.notice(
+                "\(locationID, privacy: .public): disconnected the domain: \(reason, privacy: .public)")
+        } catch {
+            Log.agent.error(
+                "\(locationID, privacy: .public): disconnect(reason:) failed: \(error, privacy: .public)")
+        }
+    }
+
+    private func reconnectDomain(locationID: String, why: String) async {
+        let replica = environment.replica
+        do {
+            try await Deadline.run(
+                "reconnecting the File Provider domain", clock: environment.clock
+            ) {
+                try await replica.reconnect(locationID: locationID)
+            }
+            Log.agent.notice(
+                "\(locationID, privacy: .public): reconnected the domain: \(why, privacy: .public)")
+        } catch {
+            Log.agent.error(
+                "\(locationID, privacy: .public): reconnect() failed: \(error, privacy: .public)")
+        }
+    }
+
     // MARK: Domains
 
     /// One domain per location, identified by the location's UUID (docs/design/locations.md).
@@ -1088,10 +1231,14 @@ public actor DomainManager {
             Log.agent.notice(
                 "add(domain) for \(location.id, privacy: .public) reported \(error.localizedDescription, privacy: .public), but the domain is present as \(location.displayName, privacy: .public)"
             )
+            await settleDomainConnection(locationID: location.id, askingTheSystem: true)
             return
         }
         Log.agent.notice(
             "added domain \(location.id, privacy: .public) as \(location.displayName, privacy: .public)")
+        // `add(domain)` lifts a disconnect (`MQ-091`), so a location that is still stopped
+        // is disconnected again.
+        await settleDomainConnection(locationID: location.id, askingTheSystem: true)
     }
 
     /// Removes the location's domain. Under `.preserveDownloadedUserData` the answer is

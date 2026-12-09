@@ -76,7 +76,10 @@ An invisible `SMAppService` login agent.
   the poll schedule, the eviction loop, the kept-subtree refresh and the wake handler are its own
   timers and would otherwise not run until Finder touched a domain.
 - Owns the `ssh` processes, the SFTP sessions, the per-domain index, the change detection streams,
-  the eviction loop, and the domain lifecycle (`add`, `remove`, `signalEnumerator`, `evictItem`).
+  the eviction loop, and the domain lifecycle (`add`, `remove`, `disconnect`, `reconnect`,
+  `signalEnumerator`, `evictItem`). It disconnects a domain while its location is stopped on
+  something only the user can end, and reconnects any domain the system holds disconnected once
+  that is over ([offline](offline.md#when-disconnectreason-is-used)).
 - Is the only writer of the index and, apart from the extension's `disconnect`/`reconnect` above,
   the only process that changes domain state through `NSFileProviderManager`.
 

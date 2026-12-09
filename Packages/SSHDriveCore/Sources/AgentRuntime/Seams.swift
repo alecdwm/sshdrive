@@ -52,6 +52,14 @@ public protocol ReplicaControlling: Sendable {
     /// domain's downloaded files to a folder it chooses and answers that folder's path;
     /// nil means it kept nothing.
     func removeDomain(_ domain: ReplicaDomain, mode: DomainRemovalMode) async throws -> String?
+    /// `disconnect(reason:options: .temporary)`. Until `reconnect()` or the next
+    /// `add(domain)`, the system fails every request for the domain itself, shows
+    /// `reason` at the top of the mount's Finder window, and keeps the replica and every
+    /// queued write (`MQ-091`).
+    func disconnect(locationID: String, reason: String) async throws
+    /// `reconnect()`. The system offers the writes it queued while the domain was
+    /// disconnected again at once (`MQ-091`).
+    func reconnect(locationID: String) async throws
 
     func signalEnumerator(locationID: String, container: ProviderItemIdentifier) async throws
     func signalErrorResolved(locationID: String) async throws
@@ -95,9 +103,14 @@ public protocol ReplicaControlling: Sendable {
 public struct ReplicaDomain: Sendable, Hashable {
     public var identifier: String
     public var displayName: String
-    public init(identifier: String, displayName: String) {
+    /// Whether the system holds the domain disconnected: by the agent, by the extension
+    /// when it could not reach the agent, or by an agent that has since exited. Only
+    /// `domains()` answers it; `add(domain)` ignores it.
+    public var isDisconnected: Bool
+    public init(identifier: String, displayName: String, isDisconnected: Bool = false) {
         self.identifier = identifier
         self.displayName = displayName
+        self.isDisconnected = isDisconnected
     }
 }
 

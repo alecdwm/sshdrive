@@ -8,9 +8,9 @@ import ProviderCore
 ///
 /// It is deliberately not a fileproviderd: `SystemModel.FileProviderD` is that, and it
 /// drives `ProviderCore`. This is the *agent's* view - the domain list, the two
-/// enumerators, `evictItem`, the two identifier lookups - recorded so a scenario can
-/// assert what the agent asked for and in what order, and scriptable so a refusal, a
-/// missing manager or a rename can be staged.
+/// enumerators, `evictItem`, the two identifier lookups, a domain's disconnect - recorded
+/// so a scenario can assert what the agent asked for and in what order, and scriptable so
+/// a refusal, a missing manager, a rename or a disconnect someone else left can be staged.
 ///
 /// Everything is behind one lock and nothing sleeps: the calls are `async` because the
 /// protocol is, not because they wait.
@@ -21,6 +21,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         case domains
         case addDomain(identifier: String, displayName: String, testingModes: [String])
         case removeDomain(identifier: String, mode: DomainRemovalMode)
+        case disconnect(locationID: String, reason: String)
+        case reconnect(locationID: String)
         case signalEnumerator(locationID: String, container: String)
         case signalErrorResolved(locationID: String)
         case signalCannotSynchronizeResolved(locationID: String)
@@ -41,6 +43,10 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     /// does not move.
     private var _callUptimes: [Double] = []
     private var _domains: [ReplicaDomain] = []
+    /// The domains the system holds disconnected, each with the sentence Finder draws
+    /// across the top of the mount's window: the one the domain was first disconnected
+    /// with, which a later `disconnect` does not replace until a `reconnect()` (`MQ-091`).
+    private var _disconnected: [String: String] = [:]
     private var _materialized: [String: [String]] = [:]
     private var _pending: [String: [PendingItem]] = [:]
     private var _times: [String: (atime: Double, mtime: Double)] = [:]
@@ -140,7 +146,41 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
 
     public var domainList: [ReplicaDomain] {
         lock.lock(); defer { lock.unlock() }
-        return _domains
+        return domainsWithTheirState()
+    }
+
+    /// Whether the system holds the location's domain disconnected.
+    public func isDisconnected(locationID: String) -> Bool {
+        lock.lock(); defer { lock.unlock() }
+        return _disconnected[locationID] != nil
+    }
+
+    /// The sentence Finder draws on the mount's window while the domain is disconnected;
+    /// nil while it is connected.
+    public func shownReason(locationID: String) -> String? {
+        lock.lock(); defer { lock.unlock() }
+        return _disconnected[locationID]
+    }
+
+    /// Every `disconnect` the agent made, and every `reconnect`, for one location, in
+    /// order: a reason for a disconnect and nil for a reconnect.
+    public func connectionCalls(locationID: String) -> [String?] {
+        calls.compactMap {
+            switch $0 {
+            case let .disconnect(id, reason) where id == locationID: return .some(reason)
+            case let .reconnect(id) where id == locationID: return .some(nil)
+            default: return nil
+            }
+        }
+    }
+
+    /// Called with the lock held.
+    private func domainsWithTheirState() -> [ReplicaDomain] {
+        _domains.map {
+            var domain = $0
+            domain.isDisconnected = _disconnected[$0.identifier] != nil
+            return domain
+        }
     }
 
     public func resetCalls() {
@@ -258,6 +298,13 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
             ])
     }
 
+    /// A disconnect someone other than this agent left on the domain: the extension's when
+    /// it could not reach the agent, or one an agent that has since exited made. The
+    /// system holds it until a `reconnect()` or the next `add(domain)` (`MQ-091`).
+    public func stageDisconnect(locationID: String, reason: String) {
+        lock.lock(); _disconnected[locationID] = reason; lock.unlock()
+    }
+
     /// No manager for this domain: it is being added or removed.
     public func setUnmanaged(_ locationID: String, _ value: Bool = true) {
         lock.lock()
@@ -280,12 +327,12 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     public func domains() async throws -> [ReplicaDomain] {
         lock.lock(); defer { lock.unlock() }
         record(.domains)
-        return _domains
+        return domainsWithTheirState()
     }
 
     /// `MQ-051`: the same identifier with a new display name **renames in place**. The
     /// replica's materialized set, its pending set and its atimes are untouched, which is
-    /// exactly what `P8` asserts.
+    /// exactly what `P8` asserts. `MQ-091`: it also lifts a disconnect.
     public func addDomain(_ domain: ReplicaDomain, testingModes: [String]) async throws {
         lock.lock()
         record(
@@ -294,11 +341,14 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
                 testingModes: testingModes))
         let failure = _addFailure
         _addFailure = nil
+        var added = domain
+        added.isDisconnected = false
         if let index = _domains.firstIndex(where: { $0.identifier == domain.identifier }) {
-            _domains[index] = domain
+            _domains[index] = added
         } else {
-            _domains.append(domain)
+            _domains.append(added)
         }
+        _disconnected[domain.identifier] = nil
         if let failure, !failure.landsAnyway {
             _domains.removeAll { $0.identifier == domain.identifier }
         }
@@ -324,8 +374,32 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         _domains.removeAll { $0.identifier == domain.identifier }
         _materialized[domain.identifier] = nil
         _pending[domain.identifier] = nil
+        _disconnected[domain.identifier] = nil
         lock.unlock()
         return mode == .preserveDownloadedUserData ? preservedPath(for: domain) : nil
+    }
+
+    /// `MQ-091`: the domain stays where it is, every request for it is answered by the
+    /// system, and Finder draws the sentence it was first disconnected with. A second
+    /// disconnect changes nothing Finder draws.
+    public func disconnect(locationID: String, reason: String) async throws {
+        try lock.withLock {
+            record(.disconnect(locationID: locationID, reason: reason))
+            guard !_unmanaged.contains(locationID),
+                _domains.contains(where: { $0.identifier == locationID })
+            else { throw SSHDriveFakeReplicaError.noDomain(locationID) }
+            if _disconnected[locationID] == nil { _disconnected[locationID] = reason }
+        }
+    }
+
+    public func reconnect(locationID: String) async throws {
+        try lock.withLock {
+            record(.reconnect(locationID: locationID))
+            guard !_unmanaged.contains(locationID),
+                _domains.contains(where: { $0.identifier == locationID })
+            else { throw SSHDriveFakeReplicaError.noDomain(locationID) }
+            _disconnected[locationID] = nil
+        }
     }
 
     public func signalEnumerator(

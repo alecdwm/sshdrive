@@ -311,10 +311,11 @@ A refused password stops the location, and nothing tries it again until you act.
 would send the same stale password, and a server that locks an account after three failed
 logins, or bans an address after five, would lock you out or ban your Mac. A one-time code the
 server asked for counts as a password here: SSH Drive cannot answer it, and the server still
-sees an empty one. `sshdrive status <name>` says the location is stopped and why. Once the
-password is right on the server, `sshdrive auth <name>` asks for it, stores it and reconnects.
-It does not send the refused password again first, so the server sees one login, with the
-password you type.
+sees an empty one. `sshdrive status <name>` says the location is stopped and why, and the mount's
+Finder window says it across the top; files already downloaded still open there, and saves wait
+for the location to connect. Once the password is right on the server, `sshdrive auth <name>`
+asks for it, stores it and reconnects. It does not send the refused password again first, so the
+server sees one login, with the password you type.
 
 A refused key or a host key that did not match stops the ordinary reconnect backoff, and the
 location is retried slowly instead: 5 minutes after the failure, doubling to every 30 minutes,
@@ -350,10 +351,10 @@ sshdrive auth nas
 ### The host key changed, or is not known
 
 A host key that differs from the one in `~/.ssh/known_hosts`, or that is not in it at all, stops
-the location, and `sshdrive status <name>` prints what to run. SSH Drive never accepts a key on
-its own: its slow retries check `known_hosts` like any other connection, so they recover a
-location that met another server on another network, never one whose server really has a new
-key.
+the location, and `sshdrive status <name>` prints what to run; for a changed key the mount's
+Finder window shows the same advice across the top. SSH Drive never accepts a key on its own: its
+slow retries check `known_hosts` like any other connection, so they recover a location that met
+another server on another network, never one whose server really has a new key.
 
 `sshdrive auth` accepts it. It shows the key's fingerprint and asks, as `ssh` does; answer yes
 only if the fingerprint is the server's. `ssh` writes the key to `~/.ssh/known_hosts` and the
