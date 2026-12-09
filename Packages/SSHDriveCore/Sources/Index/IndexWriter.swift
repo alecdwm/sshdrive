@@ -347,6 +347,12 @@ public final class IndexWriter {
         connection.statementObserver = observer
     }
 
+    /// The observer `observeStatements` set, for a connection that runs statements on this
+    /// index beside the writer's: the backup's (`backup(databaseAt:to:observer:)`).
+    public var statementObserver: (@Sendable (_ sql: String, _ depth: Int) -> Void)? {
+        connection.statementObserver
+    }
+
     /// The other half of the seam: called only when a statement is actually compiled, so a
     /// test can assert that a listing's compilations are a constant rather than a multiple
     /// of its entries. Nil in the shipping agent.
@@ -1080,12 +1086,47 @@ public final class IndexWriter {
 
     // MARK: backup
 
-    /// `VACUUM INTO` once a day, after a reconcile, and after pin changes, debounced to at
-    /// most one per minute.
+    /// Writes a backup to `url` through the writer's own connection, as
+    /// `backup(databaseAt:to:observer:)` writes one through a connection of its own.
     public func backup(to url: URL) throws {
-        try? FileManager.default.removeItem(at: url)
-        let escaped = url.path.replacingOccurrences(of: "'", with: "''")
-        try connection.execute("VACUUM INTO '\(escaped)'")
+        try Self.writeBackup(from: connection, to: url)
+    }
+
+    /// Writes a backup of the index at `path` to `url` (docs/design/item-index.md,
+    /// "Backup") through a read-only connection of its own, which any thread may use while
+    /// the writer's goes on: `VACUUM INTO` reads one snapshot of the WAL database, the last
+    /// commit before it began, and neither waits for the writer nor holds it up. `observer`
+    /// is set on that connection as `observeStatements` sets one on the writer's.
+    public static func backup(
+        databaseAt path: String, to url: URL,
+        observer: (@Sendable (_ sql: String, _ depth: Int) -> Void)? = nil
+    ) throws {
+        let connection = try SQLiteConnection(path: path, mode: .readOnly)
+        connection.statementObserver = observer
+        try writeBackup(from: connection, to: url)
+    }
+
+    /// `VACUUM INTO` goes to a file beside `url`, which is flushed to disk and then renamed
+    /// over `url`, so the file at `url` is always a whole backup: one that fails part-way,
+    /// or a power cut during one, leaves the previous backup where it was. `VACUUM INTO`
+    /// writes its file without `fsync`, which is why the flush is ours.
+    private static func writeBackup(from connection: SQLiteConnection, to url: URL) throws {
+        let staging = url.deletingLastPathComponent()
+            .appendingPathComponent(url.lastPathComponent + ".partial")
+        try? FileManager.default.removeItem(at: staging)
+        do {
+            let escaped = staging.path.replacingOccurrences(of: "'", with: "''")
+            try connection.execute("VACUUM INTO '\(escaped)'")
+            let handle = try FileHandle(forUpdating: staging)
+            defer { try? handle.close() }
+            try handle.synchronize()
+            guard rename(staging.path, url.path) == 0 else {
+                throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO)
+            }
+        } catch {
+            try? FileManager.default.removeItem(at: staging)
+            throw error
+        }
     }
 
     /// Restores a backup **into the live database, never over it**.
@@ -1104,7 +1145,15 @@ public final class IndexWriter {
     /// the reader re-reads its cached statements on. The anchors that came back are the
     /// backup's, so the caller expires them and the agent answers the resulting fresh
     /// anchor with one full sweep.
+    ///
+    /// The backup's anchor sequence is older than the one it replaces, and the system may
+    /// hold any anchor the replaced database handed out. So the highest sequence number
+    /// that database had issued is read before its pages go, where it still answers, and
+    /// the next number is set past it (`liftAnchorSequence`): the fresh row the caller's
+    /// expiry writes is then beyond every anchor the system can hold, and each of them is
+    /// answered `.syncAnchorExpired` rather than the changes of a different sequence.
     public func restore(fromBackupAt url: URL) throws {
+        let issued = try? issuedAnchorSequence()
         // Nothing compiled against the contents that are about to be replaced is kept:
         // `sqlite3_prepare_v2` would re-prepare them, but an idle statement is one more
         // thing for `sqlite3_backup_init` to call a use of the destination.
@@ -1127,7 +1176,40 @@ public final class IndexWriter {
         }
         withExtendedLifetime(source) {}
         try applySchema()
+        if let issued { try liftAnchorSequence(past: issued) }
         try bumpGeneration()
+    }
+
+    /// The highest sequence number `anchors` has handed out. `AUTOINCREMENT` keeps it in
+    /// `sqlite_sequence` whatever has been pruned or expired since; 0 before the first.
+    public func issuedAnchorSequence() throws -> Int64 {
+        let statement = try connection.prepare(
+            "SELECT seq FROM sqlite_sequence WHERE name = 'anchors'")
+        defer { statement.reset() }
+        guard try statement.step() else { return 0 }
+        return statement.int(0)
+    }
+
+    /// Makes the next anchor at least two past `issued`, so an `expireAnchors` that
+    /// follows writes its fresh row beyond `issued + 1` and every anchor up to `issued` is
+    /// older than the oldest row less one. A value that cannot be a sequence number - read
+    /// off a damaged page - is ignored, since a sequence near `Int64.max` would leave no
+    /// room for the next anchor.
+    func liftAnchorSequence(past issued: Int64) throws {
+        guard issued >= 0, issued < Int64.max / 2 else { return }
+        guard try issuedAnchorSequence() < issued + 1 else { return }
+        try connection.transaction {
+            let update = try connection.prepare(
+                "UPDATE sqlite_sequence SET seq = ?1 WHERE name = 'anchors'")
+            update.bind(1, issued + 1)
+            try update.run()
+            if connection.lastChangeCount == 0 {
+                let insert = try connection.prepare(
+                    "INSERT INTO sqlite_sequence (name, seq) VALUES ('anchors', ?1)")
+                insert.bind(1, issued + 1)
+                try insert.run()
+            }
+        }
     }
 
     /// Truncates the database and its `-wal` and `-shm` sidecars to zero length **under

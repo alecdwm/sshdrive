@@ -60,9 +60,11 @@ unreadable(path BLOB PK,             -- a directory a sweep could not read or se
 meta(key TEXT PK, value TEXT)        -- schema_version (4), reconciling, generation,
                                      -- remote_root, sweep_server_time and the moment it
                                      -- was stored (sweep_server_time_local, _continuous,
-                                     -- _boot), last_full_sweep, watch_tier, and the boot
+                                     -- _boot), last_full_sweep, watch_tier, the boot
                                      -- the anchors after anchors_boot_after_seq were
-                                     -- written in (anchors_boot)
+                                     -- written in (anchors_boot), and the moment the
+                                     -- backup was written (last_backup_wall,
+                                     -- _continuous, _boot)
 ```
 
 | Columns | Explained in |
@@ -93,7 +95,7 @@ The boot is named by an identifier the kernel makes once per boot: `kern.bootses
 macOS, `/proc/sys/kernel/random/boot_id` on Linux. Not the boot time: the kernel derives that from
 the wall clock, so it moves with every step and would read as a reboot.
 
-Four moments are stored this way:
+Five moments are stored this way:
 
 - the moment the sweep's server stamp was stored, which the next sweep's window counts from
   ([change detection](change-detection.md));
@@ -109,7 +111,8 @@ Four moments are stored this way:
   so every anchor after that number was written in that boot;
 - the moment a sweep first named a directory it could not read, which the agent's notice counts
   from when it lists the directory again
-  ([change detection](change-detection.md#a-directory-the-sweep-cannot-read)).
+  ([change detection](change-detection.md#a-directory-the-sweep-cannot-read));
+- the moment `index.sqlite.bak` was last written, which the daily [backup](#backup) counts from.
 
 A row written before these columns existed carries only the wall clock and is measured on it.
 
@@ -301,9 +304,11 @@ current sequence number as the anchor (`MQ-002`).
   the prune would be answered with an empty change set, which tells the system it is up to date
   (`MQ-004`), and nothing it had not read would ever reach it. A system that holds the newest
   anchor has read everything and is never expired by a prune.
-- An anchor the index no longer knows (older than the oldest kept row, or the index was rebuilt)
-  is answered `.syncAnchorExpired`. Pruning and rebuilds are its only two sources; the system
-  re-asks from a fresh anchor (`MQ-006`).
+- An anchor the index no longer knows is answered `.syncAnchorExpired`: one older than the oldest
+  kept row, and one past the newest. No anchor a sequence hands out is past its newest row, so that
+  one came from the sequence a [restore](#restore) or a rebuild replaced, and answering it with
+  whatever the new sequence holds past that number would skip every change before it. Pruning,
+  restores and rebuilds are its only sources; the system re-asks from a fresh anchor (`MQ-006`).
 - **Expiry triggers a full sweep.** The reader that answers expiry is the extension, which sees
   nothing of the agent's schedule, so when it hands out a fresh anchor it tells the agent over XPC,
   one call per expiry. Expiry alone is lossy: what changed between the pruned anchor and the fresh
@@ -346,12 +351,28 @@ Clearing the throttle:
 
 The index is the only copy of the identifiers SSH Drive holds, but not the only copy that exists:
 the system's replica holds every identifier it was given, keyed by the file it shows the user.
-The index runs in WAL mode, and the agent takes `VACUUM INTO domains/<id>/index.sqlite.bak`:
+The index runs in WAL mode, and the agent writes `domains/<id>/index.sqlite.bak`:
 
-- once a day,
-- after a reconcile,
-- after pin changes, debounced to at most one per minute, so a Finder multi-select that pins
-  hundreds of items produces one backup.
+- once a day, a day after the last backup. The moment is stored in `meta` as a
+  [stored time](#stored-times), so the day survives a restart of the agent, no step of the wall
+  clock moves it within a boot, and a day the Mac spent asleep counts. A location whose index
+  records no backup, or whose backup file is missing, writes one when it starts;
+- after a reconcile, once the walk has cleared `meta.reconciling`;
+- after pin changes, debounced to at most one per minute: the first change since the last
+  pin backup arms one a minute later, on the clock that counts sleep, and every change in
+  that minute goes into it, so a Finder multi-select that pins hundreds of items produces
+  one backup. A location that stops within the minute writes none, and `pins.json` holds
+  the markers until the next one.
+
+Each backup is a `VACUUM INTO` a file beside `index.sqlite.bak`, flushed to disk and then renamed
+over it, so the file is always a whole backup: one that fails part-way, or a power cut during one,
+leaves the previous backup in place. `VACUUM INTO` itself writes without `fsync`. The backup is
+written off the runtime's actor, through a read-only connection of its own: `VACUUM INTO` copies
+one snapshot of the WAL database, the last commit before it began, so requests and change detection
+go on while it runs, and what the agent writes meanwhile is in the next backup. One backup is
+written at a time; a second waits for the first and then writes its own. No backup is written while
+`meta.reconciling` is set, since the index is then half walked and the walk writes one of its own
+when it is done. A backup that is put off this way, or that fails, is tried again an hour later.
 
 `pins.json` beside the index is a second, human-readable copy of the pin markers, written on every
 change, a deletion that takes a marker included.
@@ -373,7 +394,14 @@ it**.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection
    as destination) in one write transaction, apply the schema again as an open does - a backup
    written by an earlier version brings that version's schema back with it - and bump
-   `meta.generation`.
+   `meta.generation`. The backup's anchor sequence is older than the one it replaces, and the
+   system may hold any anchor the replaced database handed out, so the highest sequence number
+   that database issued is read before the copy, where it still answers, and the next number is
+   set past it. The anchors are then expired, and the fresh row lands beyond every anchor the
+   system can hold: each is answered `.syncAnchorExpired`, however many anchors the walk and the
+   first sweep write before the system asks. A database too damaged to answer, and one that could
+   not be opened at all, leave only the rule that an anchor past the newest row expires, which
+   holds until the new sequence reaches the anchor the system holds.
 3. **Set `meta.reconciling`** and leave it set; the [reconcile walk](#reconcile-against-the-replica)
    clears it.
 4. If the extension was closed in step 1, ask it to reopen.
@@ -464,6 +492,10 @@ extension. The system serves the walk from the replica.
 - **The walk runs after `NSFileProviderManager.add(domain)`,** never inside location start: it reads
   the system's replica, and `getUserVisibleURL` has nothing to answer until the domain exists.
   The restore therefore leaves the flag set and the walk clears it (gotcha 76).
+- **The walk runs on the location's runtime,** as every change-detection cycle, eviction pass,
+  upkeep pass and request does. They all use the runtime's one connection to the index, which is
+  not safe on two threads at once, so between the walk's own waits for the system nothing else on
+  the runtime runs (`E12`).
 - **The walk has a deadline and an item cap,** because a replica of a million materialized files
   must not stall a domain indefinitely. A walk that hits either limit **still clears the flag**:
   the alternative is a domain stalled for ever. The paths it never reached get fresh identifiers

@@ -330,6 +330,14 @@ enum IndexReconcile {
     /// The mount is walked with `readdir` and `lstat` only. Nothing is ever opened: an
     /// open would materialize a dataless file, and a walk of a large location would pull
     /// the whole share down.
+    ///
+    /// The walk runs on the caller's actor (`isolation`), which in the agent is the
+    /// location's runtime. Every change-detection cycle, eviction pass, upkeep pass and
+    /// request uses the runtime's one `IndexWriter` as well, and neither its connection
+    /// nor its statement cache may be used from two threads at once. A `nonisolated`
+    /// async function runs on the global executor whoever calls it, so without the
+    /// parameter the walk would use the writer beside them. With it, nothing else on the
+    /// runtime runs between the walk's own waits for the system (`E12`).
     static func reconcileAgainstReplica(
         locationID: String,
         writer: IndexWriter,
@@ -338,7 +346,8 @@ enum IndexReconcile {
         replica: any ReplicaControlling,
         container: GroupContainer,
         deadline: TimeInterval = 300,
-        itemCap: Int = 500_000
+        itemCap: Int = 500_000,
+        isolation: isolated (any Actor)? = #isolation
     ) async -> Report {
         let began = BootClocks.uptime()
         // On uptime, so a step of the wall clock neither cuts the walk short nor lets it

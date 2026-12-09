@@ -67,8 +67,10 @@ extension LocationRuntime {
 
     /// `pins.json` beside the index: "a write-only copy for recovery, never read while the
     /// index is healthy". Rewritten after every marker change, a marker that went with a
-    /// deleted item included (`noteDeletedMarkers`).
+    /// deleted item included (`noteDeletedMarkers`), and every change arms the index
+    /// backup that follows pin changes (`backupAfterPinChange`).
     public func writePinsSidecar() {
+        backupAfterPinChange()
         guard let url = try? environment.container.pinsURL(locationID: location.id),
             let rows = try? exportPins()
         else { return }
