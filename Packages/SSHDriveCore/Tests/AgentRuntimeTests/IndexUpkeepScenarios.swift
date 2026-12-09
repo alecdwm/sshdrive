@@ -493,10 +493,6 @@ extension AgentScenarios {
                     == "a recovery an earlier start began had not finished when the location "
                     + "started; " + walked)
             #expect(
-                line(report("failed", error: "the index could not be emptied"), nil)
-                    == "could not be recovered when the location started: "
-                    + "the index could not be emptied")
-            #expect(
                 line(report("healthy"), report("failed", error: "no mount"))
                     == "the walk against the replica did not finish: no mount")
             #expect(line(report("healthy"), report("reconciled")) == walked)

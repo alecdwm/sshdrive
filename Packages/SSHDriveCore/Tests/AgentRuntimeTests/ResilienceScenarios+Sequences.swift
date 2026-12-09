@@ -152,11 +152,11 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R40**, a start that cannot empty the index: the file will not open for writing at
-    /// the moment the recovery comes to truncate it. The location does not start and leaves
-    /// no gate behind, and it reconnects the domain the extension disconnected while no
-    /// agent answered, or no request would reach it. The next request from the extension
-    /// starts it again, and runs the walk the launch would have run.
+    /// **R40**, a start that cannot empty the index: the file will not open for writing at the
+    /// moment the recovery comes to truncate it. The location does not start and leaves no gate
+    /// behind, it reconnects the domain the extension disconnected while no agent answered, or
+    /// no request would reach it, and `status` says it did not start and why. The next request
+    /// from the extension starts it again, and runs the walk the launch would have run.
     @Test(.enabled(if: getuid() != 0, "root writes through the file's mode"))
     func r40AStartThatCannotEmptyTheIndexIsTriedAgain() async throws {
         await Self.scenario { harness in
@@ -193,6 +193,14 @@ extension AgentScenarios.ResilienceScenarios {
             #expect(
                 !harness.replica.isDisconnected(locationID: locationID),
                 "R40: the start that failed reconnected the domain")
+            let down = try await harness.statusRow()
+            #expect(
+                down["state"] as? String == "not started",
+                "R40: status says the location did not start: \(down["state"] ?? "nothing")")
+            #expect(
+                (down["lastError"] as? String)?.contains("cannot open this location's index")
+                    == true,
+                "R40: and why: \(down["lastError"] ?? "nothing")")
 
             let runtime = try await harness.perform("a request from the extension") {
                 try await manager.runtime(domainIdentifier: locationID)
@@ -205,6 +213,12 @@ extension AgentScenarios.ResilienceScenarios {
                 "R40: the walk wrote the replica's file back")
             let report = await runtime.recoveryReport
             #expect(report["state"] as? String == "rebuilt")
+            let up = try await harness.statusRow()
+            #expect(up["state"] as? String != "not started", "R40: the start succeeded")
+            #expect(
+                (up["lastError"] as? String)?.contains("cannot open this location's index")
+                    != true,
+                "R40: the failed start is no longer the last error")
         }
     }
 

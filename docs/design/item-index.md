@@ -440,9 +440,10 @@ it**.
        that WAL replayed into it. A file that is there and cannot be written fails the
        truncate; it is never skipped.
     4. Open the emptied file. If the truncate or the open fails, the location does not start:
-       every request for it is answered `.serverUnreachable`, and the next request or command
-       naming it starts it again from the top. The extension's reader stays closed: let back in
-       on an emptied file, it would read what the next start creates there before the flag.
+       every request for it is answered `.serverUnreachable`, `status` reads `not started` with
+       the reason as its last error, and the next request or command naming it starts it again
+       from the top. The extension's reader stays closed: let back in on an emptied file, it
+       would read what the next start creates there before the flag.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection
    as destination) in one write transaction, from a copy of the backup with `meta.reconciling`
    set, `index.sqlite.bak.restoring`. A reader that is not closed - the extension's, when the
