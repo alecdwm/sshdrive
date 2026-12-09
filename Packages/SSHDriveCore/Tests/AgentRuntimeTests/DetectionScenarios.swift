@@ -1051,6 +1051,66 @@ extension AgentScenarios {
             }
         }
 
+        // MARK: H20 - the catch-up sweep lists a pinned tree as tier 0 does
+
+        /// **H20** - the catch-up sweep lists every known directory under a pinned one, as
+        /// a full tier 0 cycle does, and nothing the pin excludes.
+        ///
+        /// The root set holds a pinned directory and not the directories beneath it: those
+        /// are its recursive watch's, which at tier 0 is a `readdir` of every directory the
+        /// index knows under the pin root, excluded subtrees skipped
+        /// (docs/design/root-set.md). A catch-up sweep that listed the root set alone would
+        /// read the pinned directory and nothing below it, and a change deep in the pinned
+        /// tree would wait for the detector's full sweep.
+        @Test func h20TheCatchUpSweepListsAPinnedTreeAsTier0Does() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            for directory in ["a", "a/b", "a/b/c", "a/x", "a/x/y"] {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: directory), mode: 0o755))
+            }
+            let server = PathRecordingTransport(fake)
+            let runtime = try harness.makeRuntime(location: location, transport: server)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            func indexed(_ path: String) async -> Bool {
+                (try? await runtime.identifier(forPath: path)) != nil
+            }
+
+            // `a` is pinned. Full tier 0 cycles walk the pinned tree a level at a time, so
+            // after three every directory in it has a row, and none of them is a root.
+            _ = try await runtime.applyPin(pathString: "a", request: .keep)
+            for _ in 0 ..< 3 { _ = await runtime.runPollCycle(fullSweep: true) }
+            #expect(await indexed("a/b/c"))
+            #expect(await indexed("a/x/y"))
+            let roots = try await runtime.currentRootSet().entries.map {
+                String(decoding: $0.path, as: UTF8.self)
+            }
+            #expect(roots == ["", "a"], "H20: the pin root alone: \(roots)")
+
+            // `a/x` is excluded from the pin, and both trees change on the server.
+            _ = try await runtime.applyPin(pathString: "a/x", request: .dontKeep)
+            try await Self.create("a/b/c/one.txt", on: fake)
+            try await Self.create("a/x/y/one.txt", on: fake)
+            await server.forget()
+            let changes = try await runtime.runCatchUpSweep()
+            #expect(changes == 1, "H20: a/b/c/one.txt")
+            #expect(await indexed("a/b/c/one.txt"), "H20: found three levels into the pin")
+            #expect(!(await indexed("a/x/y/one.txt")), "H20: the exclusion is not listed")
+            let catchUp = await server.listed
+            #expect(catchUp == ["", "a", "a/b", "a/b/c"], "H20: \(catchUp)")
+            #expect(
+                !(await server.paths).contains { $0.hasPrefix("a/x") },
+                "H20: nothing under the exclusion is read")
+
+            // A full tier 0 cycle lists the same directories, in the same order.
+            await server.forget()
+            _ = await runtime.runPollCycle(fullSweep: true)
+            #expect(await server.listed == catchUp, "H20: what a full cycle lists")
+        }
+
         // MARK: Fixtures
 
         /// Every `viewed` row in the index, by path, with the time it was enumerated at.

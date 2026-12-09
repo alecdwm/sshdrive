@@ -171,7 +171,8 @@ that arrives while a cycle is listing is answered by the next cycle, because tha
 run before whatever the request is about.
 
 A fresh anchor does not wait for the next cycle. The agent asks the detector for the full sweep
-and, in the same moment, lists every root over SFTP the way tier 0 does, parents before their
+and, in the same moment, lists over SFTP what a full tier 0 cycle lists - every root, and every
+directory the index knows under a pinned one outside its exclusions - parents before their
 children: the **catch-up sweep**. A directory it cannot list (permission denied, a failure
 status) is logged and passed over, and the rest are still listed. A listing that finds the server
 unreachable ends it, since the connection has gone and every listing after it would fail the same
