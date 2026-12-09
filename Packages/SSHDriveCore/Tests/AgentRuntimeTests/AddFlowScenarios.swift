@@ -2612,6 +2612,179 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q29, Q30: what a `set` does to the domain
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// `set docs <key> <value> -v`, with a terminal attached.
+    private static func setKey(
+        _ bed: Bed, _ key: String, _ value: String, _ terminal: ScriptedTerminal,
+        force: Bool = false
+    ) async throws -> [String: Any] {
+        var arguments = ["name": "docs", "key": key, "value": value, "verbose": "true"]
+        if force { arguments["force"] = "true" }
+        return try await bed.harness.control("set", arguments, relay: terminal)
+    }
+
+    /// `docs` mounted on `nas`, with a cached file and an edit the system holds for
+    /// upload. The agent has no upload in flight for the edit: the system offers it again
+    /// on its own schedule (docs/design/offline.md).
+    private static func mountedWithAnEdit() async throws -> (Bed, Location) {
+        let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        bed.harness.replica.setMaterialized(["notes-item"], locationID: docs.id)
+        bed.harness.replica.setPending(["edit-item"], locationID: docs.id)
+        bed.harness.replica.resetCalls()
+        return (bed, docs)
+    }
+
+    /// **Q29** - a `set` that changes only the key keeps the domain, its cached files and
+    /// its pending uploads.
+    ///
+    /// `docs` is mounted on `nas` with a cached file and a pending edit. With
+    /// `set docs identity ~/.ssh/id_lab`, `ssh -G` resolves the same user, hostname and
+    /// port and no other route, so the paths in the domain name the same files: the
+    /// collect connection runs, which `nas`'s stored password answers, the domain is not
+    /// removed, the cached file and the edit are where they were, and only the connection
+    /// restarts. An option that changes how the login goes, `Ciphers`, keeps them the same
+    /// way. Removing a domain drops both, as the system does (`FakeReplica`), so a `set`
+    /// that re-created it fails here.
+    @Test func q29AKeyChangeKeepsTheDomain() async throws {
+        let (bed, docs) = try await Self.mountedWithAnEdit()
+        defer { bed.tearDown() }
+        let manager = bed.harness.manager
+        let replica = bed.harness.replica
+        let removedDomain = {
+            replica.calls.contains {
+                if case .removeDomain = $0 { return true } else { return false }
+            }
+        }
+        func cacheAndEdit() async -> [[String]?] {
+            [
+                await replica.materializedIdentifiers(locationID: docs.id),
+                await replica.pendingItems(locationID: docs.id)?.map(\.identifier),
+            ]
+        }
+        let before = try #require(await manager.startedRuntime(locationID: docs.id))
+        let masters = bed.masterInvocations.count
+
+        let terminal = ScriptedTerminal()
+        let reply = try await Self.setKey(bed, "identity", "~/.ssh/id_lab", terminal)
+        #expect(reply["changed"] as? Bool == true)
+        #expect(bed.masterInvocations.count > masters, "Q29: the collect connection ran")
+        #expect(terminal.prompts.isEmpty, "nas's stored password answered it")
+        #expect((reply["warnings"] as? [String])?.isEmpty == true, "Q29: nothing to warn of")
+        #expect(
+            (reply["notes"] as? [String] ?? []).contains {
+                $0.hasPrefix("identity leaves the server and the account as they were")
+            },
+            "Q29: set -v says the domain is kept")
+        #expect(
+            try await bed.locations.map(\.identityFile)
+                == [("~/.ssh/id_lab" as NSString).expandingTildeInPath])
+        #expect(!removedDomain(), "Q29: the domain was kept")
+        #expect(try await replica.domains().map(\.identifier) == [docs.id])
+        #expect(
+            await cacheAndEdit() == [["notes-item"], ["edit-item"]],
+            "Q29: the cached file is cached and the edit is pending")
+        let after = try #require(await manager.startedRuntime(locationID: docs.id))
+        #expect(after !== before, "Q29: the connection restarted")
+        #expect(await manager.detector(locationID: docs.id) != nil)
+
+        let masked = bed.masterInvocations.count
+        let option = try await Self.setOption(
+            bed, "add", "Ciphers=aes256-gcm@openssh.com", ScriptedTerminal(), verbose: true)
+        #expect(option["changed"] as? Bool == true)
+        #expect(bed.masterInvocations.count > masked, "Q29: the collect connection ran")
+        #expect((option["warnings"] as? [String])?.isEmpty == true)
+        #expect(!removedDomain(), "Q29: the domain was kept")
+        #expect(await cacheAndEdit() == [["notes-item"], ["edit-item"]])
+    }
+
+    /// **Q30** - a `set` that moves the server is refused while uploads are pending, and
+    /// with `--force` re-creates the domain and says what it dropped.
+    ///
+    /// `docs` is mounted on `nas` with a cached file and a pending edit.
+    /// `set docs host alec@lab:2201` points it at another server, whose paths name other
+    /// files, so the domain would be re-created and the edit dropped: the `set` is refused
+    /// before the collect connection asks for anything, and the location, its domain, its
+    /// connection, its cache and its edit are as they were. An option that moves the
+    /// hostname is refused the same way. With `--force` the collect connection asks for
+    /// `lab`'s password, the domain is re-created, the cached file and the edit are gone,
+    /// and the warning the CLI prints with no `-v` says both.
+    @Test func q30AServerMoveIsRefusedWhileUploadsArePending() async throws {
+        let (bed, docs) = try await Self.mountedWithAnEdit()
+        defer { bed.tearDown() }
+        let manager = bed.harness.manager
+        let replica = bed.harness.replica
+        let removedDomain = {
+            replica.calls.contains {
+                if case .removeDomain = $0 { return true } else { return false }
+            }
+        }
+        func cacheAndEdit() async -> [[String]?] {
+            [
+                await replica.materializedIdentifiers(locationID: docs.id),
+                await replica.pendingItems(locationID: docs.id)?.map(\.identifier),
+            ]
+        }
+        let before = try #require(await manager.startedRuntime(locationID: docs.id))
+
+        let refused = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "lab-password"),
+        ])
+        var refusal = ""
+        do {
+            _ = try await Self.setKey(bed, "host", "alec@lab:2201", refused)
+            Issue.record("Q30: a pending edit must refuse a move to another server")
+        } catch {
+            refusal = error.localizedDescription
+        }
+        #expect(
+            refusal
+                == "docs has changes that are not uploaded yet; host re-creates the domain, "
+                + "which would drop them. Wait, or pass --force.")
+        #expect(refused.prompts.isEmpty, "Q30: refused before the collect connection asked")
+
+        var optionRefusal = ""
+        do {
+            _ = try await Self.setOption(bed, "add", "HostName=lab", ScriptedTerminal())
+            Issue.record("Q30: an option that moves the hostname is refused too")
+        } catch {
+            optionRefusal = error.localizedDescription
+        }
+        #expect(optionRefusal.contains("HostName=lab re-creates the domain"))
+
+        #expect(try await bed.locations == [docs], "Q30: nothing was saved")
+        #expect(!removedDomain(), "Q30: the domain was left alone")
+        #expect(await manager.startedRuntime(locationID: docs.id) === before)
+        #expect(await cacheAndEdit() == [["notes-item"], ["edit-item"]])
+
+        let forced = ScriptedTerminal([
+            .init(match: "alec@lab's password: ", answer: "lab-password"),
+        ])
+        let moved = try await Self.setKey(bed, "host", "alec@lab:2201", forced, force: true)
+        #expect(forced.prompts.count == 1, "Q30: the collect connection asked for lab's")
+        #expect(
+            moved["warnings"] as? [String] == [
+                "host re-creates the File Provider domain, so the local cache is dropped and "
+                    + "every file is downloaded again on demand, and 1 change(s) not uploaded "
+                    + "yet are lost."
+            ],
+            "Q30: the CLI prints what was dropped with no -v")
+        #expect(try await bed.locations.map(\.host) == ["lab"])
+        #expect(removedDomain(), "Q30: the domain was re-created")
+        #expect(try await replica.domains().map(\.identifier) == [docs.id])
+        #expect(await cacheAndEdit() == [[], []], "Q30: the cache and the edit went with it")
+        #expect(await manager.startedRuntime(locationID: docs.id) != nil)
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {

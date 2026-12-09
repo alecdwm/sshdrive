@@ -333,7 +333,11 @@ struct SetCommand: ParsableCommand {
             and every path in the index is invalidated. host, user, port and identity re-run
             the connection check before the change is saved, and so does an option that
             changes anything ssh -G resolves, other than the options SSH Drive sets on every
-            connection itself and TCPKeepAlive, IPQoS, Compression, SetEnv and SendEnv.
+            connection itself and TCPKeepAlive, IPQoS, Compression, SetEnv and SendEnv. A
+            change that moves the user, hostname, port, ProxyJump or ProxyCommand ssh -G
+            resolves re-creates the domain as remote-path does; any other keeps it, with
+            its cache and pending uploads. Re-creating the domain is refused while uploads
+            are pending, unless --force.
             """)
 
     @Argument var name: String

@@ -149,7 +149,9 @@ sshdrive remove --all
   its inode and re-uploads on its next connection.
 - Runs `ssh -G` at most once for each command line and each hop, shared by the keychain decision
   and the helper check.
-- Refuses while uploads are pending unless `--force`.
+- Refuses while uploads are pending unless `--force`: an upload the agent has in flight, or a
+  change in the domain's pending set, which the system offers again on its own schedule
+  ([offline](offline.md)). Removing the domain throws both away.
 - `--keep-files` uses the system's preserve-downloaded-data removal mode, so cached files are
   kept in a folder the system chooses.
 - `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
@@ -173,12 +175,12 @@ detection and eviction running.
 `option add|remove` edits the extra `-o` list. `ssh -G` resolves the location with the list as it
 is and as it will be, and an edit that changes anything it resolves is checked as a `set` of the
 host, port, user or identity is: the collect connection runs before anything is saved, nothing
-changes if it does not authenticate, the domain is re-created, and the keychain items the old
-settings used are settled as below. A keyword counts whether it names the account, the key or the
-route (`User`, `HostName`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`) or decides whether
-the server lets the location in (`PreferredAuthentications`, `PubkeyAuthentication`,
-`CertificateFile`, `HostKeyAlias`, `Ciphers`, `KexAlgorithms` and the like), and so does a keyword
-nobody has classified. Two kinds do not count:
+changes if it does not authenticate, the domain is re-created if the server or the account moves
+(below), and the keychain items the old settings used are settled as below. A keyword counts
+whether it names the account, the key or the route (`User`, `HostName`, `Port`, `IdentityFile`,
+`ProxyJump`, `ProxyCommand`) or decides whether the server lets the location in
+(`PreferredAuthentications`, `PubkeyAuthentication`, `CertificateFile`, `HostKeyAlias`, `Ciphers`,
+`KexAlgorithms` and the like), and so does a keyword nobody has classified. Two kinds do not count:
 
 - The fixed override set ([ssh](ssh.md#command-lines)). The agent writes these on every command
   line that authenticates, ahead of the location's own options, so a value the location gives one
@@ -197,11 +199,20 @@ leaves the list as it was changes nothing, and the CLI says so.
 | `nickname` | text | Renames the domain in place: one `add(domain)` on the identifier the system already holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps every cached file and leaves a pending upload pending (gotcha 28). Never refused, drops nothing |
 | `cache-ttl` | as for `add` | The eviction TTL ([eviction](eviction.md)) |
 | `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped |
-| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below |
+| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below. The domain is re-created only when the server or the account moves, as below |
 | `watch-mode` | `auto`, `poll`, `sweep`, `helper` | Change-detection tier ([change detection](change-detection.md)) |
 | `helper` | `on`, `off` | Allow the remote helper (default `on`) |
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
+
+A `set` that runs the collect connection compares what `ssh -G` resolves before and after the
+change. When the user, hostname, port, `ProxyJump` or `ProxyCommand` differ, the location may
+now reach another server or account, where the paths in its domain name other files, so the
+domain is re-created as for `remote-path`: refused while uploads are pending (unless `--force`),
+and otherwise warning that the cache is dropped, and with `--force` that the pending uploads are
+lost. An `ssh -G` that fails before or after counts as such a change. Any other change, a new key
+or another way to log in, reaches the same files: the domain, its cache and its pending uploads
+are kept, and only the connection restarts.
 
 A `set` of the host, port, user or identity, or of an option that runs the collect connection,
 can leave the location's old account or key behind, and with it keychain items the location

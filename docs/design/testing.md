@@ -804,6 +804,8 @@ is a stub of ours:
 | Q26 | `remove` of a location that is not connected says the helper stays on its server |
 | Q27 | An item a `set` keeps in question goes into `secretsInQuestion`, which `show` and `list --json` carry apart from `secrets` |
 | Q28 | An item in question moves to `secrets` once the location's own collect connection or `auth` uses it |
+| Q29 | A `set` that changes only the key keeps the domain, its cached files and its pending uploads |
+| Q30 | A `set` that moves the server is refused while uploads are pending, and with `--force` re-creates the domain and says what it dropped |
 
 ## What stays a manual check
 

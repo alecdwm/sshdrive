@@ -1,9 +1,10 @@
 import Foundation
 import SSHProcess
 
-/// What an edit of a location's `-o` list changes in what `ssh -G` resolves for it, which
-/// decides whether `sshdrive set <name> option add|remove` checks the connection before it
-/// saves (docs/design/cli.md).
+/// What a `set` changes in what `ssh -G` resolves for a location (docs/design/cli.md): for
+/// an edit of its `-o` list, whether `sshdrive set <name> option add|remove` checks the
+/// connection before it saves; for that and for a `set` of the host, user, port or
+/// identity, whether the domain is re-created (`movesServer`).
 ///
 /// An option can break the login as surely as `set host|user|port|identity` can, and not
 /// only through the account, the key and the route: `PreferredAuthentications`,
@@ -37,6 +38,10 @@ public enum OptionChange: Equatable, Sendable {
     public static let keywords = [
         "user", "hostname", "port", "identityfile", "proxyjump", "proxycommand",
     ]
+
+    /// The keywords that say which server and account the location reaches: all of
+    /// `keywords` but the keys.
+    public static let serverKeywords = ["user", "hostname", "port", "proxyjump", "proxycommand"]
 
     /// Keywords, as `ssh -G` prints them, whose value cannot change where or how the
     /// location logs in, each with the reason. `serveraliveinterval` and
@@ -86,6 +91,19 @@ public enum OptionChange: Equatable, Sendable {
 
     /// Whether the edit runs the collect connection before it is saved.
     public var requiresCollectConnection: Bool { self != .unchanged }
+
+    /// Whether the location may reach another server or account after the change, so the
+    /// paths in its domain may name other files and the domain is re-created: one of
+    /// `serverKeywords` moved, or `ssh -G` failed and the change cannot be told apart from
+    /// one that did. A change to the keys or to how the login goes reaches the same files,
+    /// and the domain is kept.
+    public var movesServer: Bool {
+        switch self {
+        case .unchanged: return false
+        case .moved(let moved): return moved.contains(where: Self.serverKeywords.contains)
+        case .unreadable: return true
+        }
+    }
 
     /// Why the connection is checked, as `set -v` narrates it before connecting: nil for
     /// an edit that changes nothing.

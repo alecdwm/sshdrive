@@ -530,12 +530,10 @@ public enum LocationCommands {
         for location in targets {
             do {
                 // Refuses while uploads are pending unless --force.
-                if arguments["force"] != "true",
-                    let runtime = await AgentCommandContext.manager.startedRuntime(locationID: location.id),
-                    await runtime.pendingUploadCount() > 0
-                {
+                if arguments["force"] != "true", await unsentChanges(of: location) > 0 {
                     throw SSHDriveAgentError.notImplemented.asNSError(
-                        "\(location.displayName) has uploads in flight. Wait, or pass --force.")
+                        "\(location.displayName) has changes that are not uploaded yet, which "
+                            + "removing it would drop. Wait, or pass --force.")
                 }
                 // On its last connection the helper binary and its directory come off the
                 // server, when no other location of this Mac logs in to the same
@@ -653,21 +651,22 @@ public enum LocationCommands {
         // mount folder or the server: a consequence the user has to know about even when
         // they asked for the change, so the CLI prints these with no `-v`.
         var warnings: [String] = []
-        if key.recreatesDomain {
-            // A new root invalidates every path in the index, so the domain goes and comes
-            // back and the cache with it.
-            if arguments["force"] != "true",
-                let runtime = await AgentCommandContext.manager.startedRuntime(locationID: location.id),
-                await runtime.pendingUploadCount() > 0
-            {
-                throw SSHDriveAgentError.notImplemented.asNSError(
-                    "\(location.displayName) has uploads in flight; \(key.rawValue) re-creates "
-                        + "the domain. Wait, or pass --force.")
-            }
+        // host, user, port and identity change what the stored secrets are keyed on or
+        // which key is offered. Whether they also point the location at another server or
+        // account is read off what `ssh -G` resolves before and after.
+        let change = key.requiresCollectConnection
+            ? await resolvedChange(from: location, to: updated) : .unchanged
+        // A new root, server or account can make every path in the index name another
+        // file, so the domain goes and comes back and the cache with it.
+        let recreatesDomain = key.recreatesDomain || change.movesServer
+        if recreatesDomain {
             notes.append(
-                "\(key.rawValue) re-creates the File Provider domain, so the local cache is "
-                    + "dropped and every file is downloaded again on demand.")
+                try await recreationWarning(location, by: key.rawValue, arguments: arguments))
             warnings.append(notes.last!)
+        } else if key.requiresCollectConnection {
+            notes.append(
+                "\(key.rawValue) leaves the server and the account as they were, so the "
+                    + "domain is kept: cached files and pending uploads stay.")
         }
         if key.renamesDomainInPlace {
             // `add(domain)` with the identifier the system already holds and a new
@@ -685,9 +684,7 @@ public enum LocationCommands {
 
         var check = Recheck()
         if key.requiresCollectConnection {
-            // host, user, port and identity change what the stored secrets are keyed on
-            // or which key is offered, so they re-run the collect connection `add` makes,
-            // before the change is saved.
+            // So they re-run the collect connection `add` makes, before the change is saved.
             notes.append("\(key.rawValue) changes what the stored secrets are keyed on; "
                 + "checking the connection before saving.")
             CommandRelay(relay, arguments: arguments).narrate(notes.last!)
@@ -708,10 +705,10 @@ public enum LocationCommands {
 
         let wasMounted = location.mounted
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
-        if key.recreatesDomain || key.requiresCollectConnection {
-            // Deliberately not `renamesDomainInPlace`: removing the domain first is exactly
-            // what would throw the cache and the pending uploads away, and the system
-            // does not need it.
+        if recreatesDomain {
+            // Deliberately not `renamesDomainInPlace`, nor a change that keeps the server:
+            // removing the domain first is exactly what would throw the cache and the
+            // pending uploads away, and the system does not need it.
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
         }
         if key.dropsIndex, let url = try? container.domainURL(locationID: location.id) {
@@ -737,12 +734,12 @@ public enum LocationCommands {
     /// `set <name> option add|remove <SSHOPTION>` (docs/design/cli.md). The location is
     /// resolved with its `-o` list as it is and as it will be (`OptionChange`). An edit
     /// that changes anything the login can depend on is checked with the collect
-    /// connection before it is saved and re-creates the domain, as a `set` of the host,
-    /// user, port or identity does; any other edit is saved without connecting. Either
-    /// way the connection restarts with the new list, and a mounted location's runtime is
-    /// back before the command returns: nothing else would start its change detection and
-    /// eviction again until a File Provider call, which an idle mount may not make for
-    /// hours.
+    /// connection before it is saved, as a `set` of the host, user, port or identity is,
+    /// and re-creates the domain when it moves the server or the account as those do; any
+    /// other edit is saved without connecting. Either way the connection restarts with the
+    /// new list, and a mounted location's runtime is back before the command returns:
+    /// nothing else would start its change detection and eviction again until a File
+    /// Provider call, which an idle mount may not make for hours.
     private static func setOption(
         location: Location, arguments: [String: String], relay: (any TerminalRelaying)?
     ) async throws -> Data {
@@ -767,8 +764,14 @@ public enum LocationCommands {
         }
 
         var notes: [String] = []
+        // As in `set`: what the change does to the cache, printed with no `-v`.
+        var warnings: [String] = []
         var check = Recheck()
-        let change = await optionChange(from: location, to: updated)
+        let change = await resolvedChange(from: location, to: updated)
+        if change.movesServer {
+            notes.append(try await recreationWarning(location, by: option, arguments: arguments))
+            warnings.append(notes.last!)
+        }
         if let reason = change.reason {
             notes.append("\(option): \(reason); checking the connection before saving.")
             CommandRelay(relay, arguments: arguments).narrate(notes.last!)
@@ -778,23 +781,22 @@ public enum LocationCommands {
         try await save(saved, settling: check.collected, arguments: arguments, relay: relay)
 
         await AgentCommandContext.manager.dropRuntime(locationID: location.id)
-        if change.requiresCollectConnection {
+        if change.movesServer {
             _ = try? await AgentCommandContext.manager.removeDomain(for: location)
         }
         if location.mounted { try await remount(saved) }
         let keychain = await settle(check.released, of: saved)
         return try ControlCommands.json([
             "name": saved.displayName, "sshOptions": saved.sshOptions, "changed": true,
-            "notes": notes,
+            "notes": notes, "warnings": warnings,
             "secretsRemoved": keychain.removed,
             "secretsKept": keychain.kept.map { ["item": $0.item, "reason": $0.reason] },
         ])
     }
 
-    /// `ssh -G` of the location with its `-o` list as it is and with the edit made,
-    /// compared. A location on the fake backend runs no `ssh`, so nothing it resolves can
-    /// move.
-    private static func optionChange(from location: Location, to updated: Location) async
+    /// `ssh -G` of the location as it is and with the change made, compared. A location on
+    /// the fake backend runs no `ssh`, so nothing it resolves can move.
+    private static func resolvedChange(from location: Location, to updated: Location) async
         -> OptionChange
     {
         guard location.backend == .sftp else { return .unchanged }
@@ -805,7 +807,7 @@ public enum LocationCommands {
                     target: SSHProcess.target(for: location), environment: environment)
             } catch {
                 Log.agent.notice(
-                    "set option: ssh -G failed for \(location.displayName, privacy: .public) \(which, privacy: .public) the edit: \(error, privacy: .public)"
+                    "set: ssh -G failed for \(location.displayName, privacy: .public) \(which, privacy: .public) the change: \(error, privacy: .public)"
                 )
                 return nil
             }
@@ -813,6 +815,39 @@ public enum LocationCommands {
         return OptionChange(
             before: resolved(location, "before"), after: resolved(updated, "after"),
             identityAgentNone: !location.agentDependent)
+    }
+
+    /// The changes a location has not uploaded yet: the uploads the agent has in flight,
+    /// or the items in the domain's pending set that wait for an upload, which the system
+    /// offers again on its own schedule (docs/design/offline.md), whichever is more.
+    /// Removing the domain throws both away.
+    private static func unsentChanges(of location: Location) async -> Int {
+        let manager = AgentCommandContext.manager
+        var inFlight = 0
+        if let runtime = await manager.startedRuntime(locationID: location.id) {
+            inFlight = await runtime.pendingUploadCount()
+        }
+        let pending = await manager.environment.replica.pendingItems(locationID: location.id)
+        return max(inFlight, (pending ?? []).filter(\.awaitsUpload).count)
+    }
+
+    /// What a `set` that re-creates the domain warns, `what` being the key or the option
+    /// that does it (docs/design/cli.md). It refuses instead while the location has
+    /// changes that are not uploaded yet, unless `--force`.
+    private static func recreationWarning(
+        _ location: Location, by what: String, arguments: [String: String]
+    ) async throws -> String {
+        let unsent = await unsentChanges(of: location)
+        if unsent > 0, arguments["force"] != "true" {
+            throw SSHDriveAgentError.notImplemented.asNSError(
+                "\(location.displayName) has changes that are not uploaded yet; \(what) "
+                    + "re-creates the domain, which would drop them. Wait, or pass --force.")
+        }
+        let warning =
+            "\(what) re-creates the File Provider domain, so the local cache is dropped and "
+            + "every file is downloaded again on demand"
+        return unsent > 0
+            ? warning + ", and \(unsent) change(s) not uploaded yet are lost." : warning + "."
     }
 
     /// What the collect connection of a `set` leaves to settle: the items the location

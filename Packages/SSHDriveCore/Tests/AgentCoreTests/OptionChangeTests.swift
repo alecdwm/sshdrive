@@ -180,6 +180,44 @@ final class OptionChangeTests: XCTestCase {
         }
     }
 
+    /// The account and the route say which server the location reaches, and a move of
+    /// either re-creates the domain; the keys and every other keyword reach the same
+    /// files. An unreadable resolution cannot be told apart from a move.
+    func testOnlyTheAccountAndTheRouteMoveTheServer() {
+        let servers: [(String, [String]?)] = [
+            ("user", ["bob"]),
+            ("hostname", ["nas.example.internal"]),
+            ("port", ["2222"]),
+            ("proxyjump", ["alec@bastion:2301"]),
+            ("proxycommand", ["nc -X 5 -x proxy:1080 %h %p"]),
+        ]
+        for (keyword, value) in servers {
+            XCTAssertTrue(change([keyword: value]).movesServer, keyword)
+            XCTAssertTrue(
+                change([keyword: value, "identityfile": ["~/.ssh/id_lab"]]).movesServer,
+                "\(keyword) with a new key")
+        }
+        let logins: [[String: [String]?]] = [
+            ["identityfile": ["~/.ssh/id_lab"]],
+            ["identityfile": ["~/.ssh/id_ed25519", "~/.ssh/id_rsa"]],
+            ["preferredauthentications": ["password"]],
+            ["certificatefile": ["~/.ssh/id_ed25519-cert.pub"]],
+            ["hostkeyalias": ["nas.example.internal"]],
+            ["ciphers": ["aes256-gcm@openssh.com"], "pubkeyauthentication": ["false"]],
+            ["serveraliveinterval": ["15"]],
+        ]
+        for edit in logins {
+            XCTAssertFalse(change(edit).movesServer, "\(edit)")
+        }
+        XCTAssertFalse(
+            change(["identityagent": ["/tmp/agent"]], identityAgentNone: false).movesServer)
+        XCTAssertTrue(
+            OptionChange(before: resolution(), after: nil, identityAgentNone: true).movesServer)
+        XCTAssertEqual(
+            Set(OptionChange.serverKeywords),
+            Set(OptionChange.keywords).subtracting(["identityfile"]))
+    }
+
     /// The safe list is a short list of its own: none of it is overridden anyway, none of
     /// it names the account, a key or the route, and each entry says why it is safe.
     func testTheSafeKeywordsAreTheirOwnList() {
