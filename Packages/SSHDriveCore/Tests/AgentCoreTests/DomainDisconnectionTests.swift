@@ -40,12 +40,21 @@ final class DomainDisconnectionTests: XCTestCase {
                 + "ssh-keygen -R '[nas.local]:2201', then sshdrive auth nas")
     }
 
-    /// A key `known_hosts` does not hold is retried on the slow schedule, so its domain
-    /// stays connected, and so does one whose text was not kept.
-    func testAnUnknownHostKeyLeavesTheDomainConnected() {
+    /// A key `known_hosts` does not hold carries the command that accepts it. A failure to
+    /// agree on a host-key algorithm, which no command of ours ends, leaves the domain
+    /// connected, and so does a host-key stop whose text was not kept.
+    func testAnUnknownHostKeyShowsTheCommandThatEndsIt() {
         let unknown = "No ED25519 host key is known for nas.local and you have requested "
             + "strict checking.\r\nHost key verification failed.\r\n"
-        XCTAssertNil(reason(.hostKeyFailed, lastError: unknown))
+        XCTAssertEqual(
+            reason(.hostKeyFailed, lastError: unknown, name: "My NAS"),
+            "the server's host key is not in known_hosts. To check its fingerprint and accept "
+                + "it, run: sshdrive auth 'My NAS'")
+        XCTAssertNil(
+            reason(
+                .hostKeyFailed,
+                lastError: "Unable to negotiate with 192.168.1.10 port 22: no matching host "
+                    + "key type found. Their offer: ssh-rsa,ssh-dss\r\n"))
         XCTAssertNil(reason(.hostKeyFailed, lastError: nil))
     }
 

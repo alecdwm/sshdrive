@@ -353,10 +353,11 @@ sshdrive auth nas
 ### The host key changed, or is not known
 
 A host key that differs from the one in `~/.ssh/known_hosts`, or that is not in it at all, stops
-the location, and `sshdrive status <name>` prints what to run; for a changed key the mount's
-Finder window shows the same advice across the top. SSH Drive never accepts a key on its own: its
-slow retries check `known_hosts` like any other connection, so they recover a location that met
-another server on another network, never one whose server really has a new key.
+the location, and `sshdrive status <name>` prints what to run; the mount's Finder window shows the
+same advice across the top. SSH Drive never accepts a key on its own: its slow retries check
+`known_hosts` like any other connection, so they recover a location that met another server on
+another network, or whose key you accepted with `ssh` in a terminal, never one whose server
+really has a new key.
 
 `sshdrive auth` accepts it. It shows the key's fingerprint and asks, as `ssh` does; answer yes
 only if the fingerprint is the server's. `ssh` writes the key to `~/.ssh/known_hosts` and the

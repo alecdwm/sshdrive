@@ -47,7 +47,7 @@ Network outages do not disconnect the domain: throwing `.serverUnreachable` is e
 writable. A domain is disconnected only while retrying is pointless until the user acts:
 
 - the server refused a password the askpass gave it (`passwordRefused`);
-- the server's host key changed;
+- the server's host key changed, or is not in `known_hosts` (`hostKeyFailed`);
 - the location's root resolves somewhere other than the path recorded for it (`rootChanged`,
   [security](security.md#the-root-is-canonical-and-verified));
 - the agent is missing, which the extension handles itself ([extension](extension.md)).
@@ -55,21 +55,28 @@ writable. A domain is disconnected only while retrying is pointless until the us
 The agent disconnects with `.temporary` and the sentence `sshdrive status` gives for the same
 stop: the breaker's, or the unstored-secret advice, for a refused password, with the location's
 name quoted as a shell needs it, for a changed key the `ssh-keygen -R` command followed by
-`sshdrive auth`, and for a moved root both paths and the two commands that end the stop
-(`DomainDisconnection`). While the domain is disconnected the system answers
-every request for it itself, failing it `FP -1004` with the sentence attached, and starts no
-extension: a downloaded file still opens, a fetch fails `ETIMEDOUT`, a folder never listed
-fails, and a save or a new file succeeds on the Mac and waits. Finder draws the sentence across
-the top of the mount's window, cut off at the window's width (MQ-091). A disconnect without
-`.temporary`, the kind Apple's header keeps for a log-out, also draws a "Delete “SSH Drive”…"
-button beside it.
+`sshdrive auth`, for a key `known_hosts` does not hold `sshdrive auth` alone, and for a moved
+root both paths and the two commands that end the stop (`DomainDisconnection`). While the domain
+is disconnected the system answers every request for it itself, failing it `FP -1004` with the
+sentence attached, and starts no extension: a downloaded file still opens, a fetch fails
+`ETIMEDOUT`, a folder never listed fails, and a save or a new file succeeds on the Mac and waits.
+Finder draws the sentence across the top of the mount's window, cut off at the window's width
+(MQ-091). A disconnect without `.temporary`, the kind Apple's header keeps for a log-out, also
+draws a "Delete “SSH Drive”…" button beside it.
 
-A refused key and a host key `known_hosts` does not hold are retried on the slow schedule, so
-their domain stays connected and `status` explains them. A stop caused by the authentication
-deadline ([secrets](secrets.md)) does **not** disconnect the domain either. Requests keep
-arriving and fail fast with `.serverUnreachable` while the location is stopped (MQ-038), and the
-first one that arrives while the user is present re-arms the attempt, so the domain has to stay
-connected for that trigger to exist. `sshdrive status` carries the explanation in that case.
+A host-key stop is still retried on the slow schedule behind its disconnect, each attempt a fresh
+`ssh` against `known_hosts`: a key the user accepts in a terminal, or a return to the network
+where the name reaches the right server, connects at the next attempt, and the connection
+reconnects the domain. A failure to agree on a host-key algorithm is classified with the host-key
+stops, but nothing of ours ends it, so `status` gives `ssh`'s own words and the domain stays
+connected ([host keys](secrets.md#host-keys)).
+
+A refused key is retried on the slow schedule, so its domain stays connected and `status`
+explains it. A stop caused by the authentication deadline ([secrets](secrets.md)) does **not**
+disconnect the domain either. Requests keep arriving and fail fast with `.serverUnreachable`
+while the location is stopped (MQ-038), and the first one that arrives while the user is present
+re-arms the attempt, so the domain has to stay connected for that trigger to exist.
+`sshdrive status` carries the explanation in that case.
 
 The domain is reconnected by:
 
