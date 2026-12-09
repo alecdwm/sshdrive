@@ -1648,6 +1648,19 @@ public actor LocationRuntime {
                     row: row, path: path, contents: contents, localAttributes: local))
         }
 
+        // Every content change comes with its contents, a file emptied to nothing as an
+        // empty one (`MQ-092`). One that arrives without them is refused before anything
+        // reaches the server, a rename made with it included: uploaded as it stands, it
+        // would replace the server's file, or a link, with an empty file. The system
+        // offers the change again (docs/design/writes.md).
+        if changedFields.contains(.contents), contents == nil {
+            Log.agent.error(
+                "\(self.location.id, privacy: .public): modifyItem \(path.description, privacy: .public): a content change came with no contents; refusing it rather than upload an empty file"
+            )
+            throw SSHDriveAgentError.serverUnreachable.asNSError(
+                "The change to \(path.description) came without its contents; nothing was uploaded.")
+        }
+
         do {
             var evictAfterReply = false
 

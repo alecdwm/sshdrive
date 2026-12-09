@@ -341,10 +341,16 @@ public final class ModelAgent: AgentChannel {
                 // The row is gone. `MQ-080`: the system re-offers the edit as a create.
                 return completion(.failure(.noSuchItem))
             }
+            // A content change with no contents is refused before anything is written, as
+            // `LocationRuntime.modifyItem` refuses it (D19).
+            if changedFields.contains(.contents), contents == nil {
+                return completion(.failure(.serverUnreachable))
+            }
             if changedFields.contains(.filename), let name = changes.newFilename {
                 row.path = try pathBytes(forChild: name, of: row.parent ?? IndexWriter.rootIdentifier)
             }
-            if changedFields.contains(.contents) {
+            if let contents, changedFields.contains(.contents) {
+                row.size = Int64(try contents.seekToEnd())
                 row.generation += 1
                 row.mtime = Int64(clock.now())
                 row.contentVersion = IndexItem.contentVersion(

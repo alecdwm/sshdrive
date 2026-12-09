@@ -152,11 +152,18 @@ extension ModelDomain {
                 .modifyItem(
                     identifier: write.identifier.rawValue,
                     changedFields: write.changedFields.rawValue, attempt: attempt))
+            // `MQ-092`: a content change comes with a contents URL the extension can open,
+            // and a change to metadata alone without one.
+            let contents =
+                write.changedFields.contains(.contents) ? openContents(of: write.identifier) : nil
+            var changes = write.changes
+            changes.contentsOffered = contents != nil
             service.modifyItem(
                 identifier: write.identifier, baseVersion: replica.item(write.identifier)?.contentVersion,
-                changedFields: write.changedFields, changes: write.changes, contents: nil,
+                changedFields: write.changedFields, changes: changes, contents: contents,
                 transferID: "t-\(sequence)-\(attempt)"
             ) { [weak self] result in
+                try? contents?.close()
                 self?.finish(sequence: sequence, attempt: attempt, result: result)
             }
         case .delete:
@@ -176,6 +183,24 @@ extension ModelDomain {
             }
         }
         clock.drain()
+    }
+
+    /// The contents a content change comes with, opened for reading. The replica keeps a
+    /// size and no bytes, so they are that many zero bytes, in a sparse file unlinked
+    /// once it is open.
+    private func openContents(of identifier: ProviderItemIdentifier) -> FileHandle? {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("sshdrive-model-contents-\(UUID().uuidString)")
+        guard FileManager.default.createFile(atPath: url.path, contents: nil) else { return nil }
+        defer { try? FileManager.default.removeItem(at: url) }
+        do {
+            let writer = try FileHandle(forWritingTo: url)
+            try writer.truncate(atOffset: UInt64(max(replica.item(identifier)?.size ?? 0, 0)))
+            try writer.close()
+            return try FileHandle(forReadingFrom: url)
+        } catch {
+            return nil
+        }
     }
 
     private func record(sequence: Int, attempt: Int, failure: ProviderFailure?) {

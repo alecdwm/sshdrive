@@ -70,11 +70,13 @@ one round trip rather than the length of the upload.
   already shows such files locked.
 
 A content change comes with a contents URL, a file emptied to nothing as an empty file, and a
-change to metadata alone without one (MQ-092). So a change whose URL the extension cannot open is
-not an empty file: sent on without its bytes, the upload would replace the server's file with
-nothing. The extension fails it `.serverUnreachable` before the agent is asked, and the system
-offers it again, as it does a create whose URL will not open
-([Reimported items](#reimported-items)).
+change to metadata alone without one (MQ-092). So a change without contents is not an empty file:
+sent on as it stands, the upload would replace the server's file with nothing. The extension fails
+one whose URL it cannot open `.serverUnreachable` before the agent is asked, and the system offers
+it again, as it does a create whose URL will not open ([Reimported items](#reimported-items)). The
+agent refuses one that reaches it without contents all the same, one that came with no URL at all,
+in the same way and before anything reaches the server, a rename made with it included, so neither
+a file nor a link is replaced by an empty file.
 
 Writing in place was rejected. It would keep the inode, owner, ACLs and hard links, but leaves a
 truncated file if the connection drops mid-upload, and a partial-file window on every save.

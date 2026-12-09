@@ -234,7 +234,8 @@ final class ProviderCoreTests: XCTestCase {
     /// **D18** (`MQ-092`) - a content change whose contents the extension could not open
     /// fails `.serverUnreachable` before the agent is asked, so the server's file is never
     /// replaced by an empty one and the system offers the change again. A change whose
-    /// contents opened, and one that came with none, reach the agent as they are.
+    /// contents opened, and one that came with none, reach the agent as they are, and
+    /// the agent refuses the second (D19).
     func testD18ContentsTheExtensionCouldNotOpenFailTheModify() throws {
         let agent = RefusingAgent()
         let service = ProviderService(
