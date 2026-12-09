@@ -117,7 +117,7 @@ targets:
         excludes: ["*.entitlements", "Info.plist"]
     dependencies:
       - package: SSHDriveCore
-        products: [ProviderCore, XPCProtocols, XPCInterfaces, Logging]
+        products: [ProviderCore, Config, XPCProtocols, XPCInterfaces, Logging]
       - sdk: FileProvider.framework
     settings:
       base:

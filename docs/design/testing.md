@@ -31,8 +31,7 @@ No Mac, no VM, no network, no testbed, no `docker compose`. The run is 971 XCTes
 skipped, 230 swift-testing tests in sixteen suites, and 69 crate tests for the helper. 39 of the
 skips are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on
 `SSHDRIVE_TESTBED=1`. The testbed answers the build VM and nothing else, so they are inert here.
-The other two are the real keychain round trip and a check of a path in the app group container,
-and Linux has neither.
+The other is the real keychain round trip, which Linux does not have.
 
 Rows that need busybox skip by name on a box without it. `SSHDRIVE_TEST_BUSYBOX` names a busybox
 binary to use instead: Alpine's static build (the `busybox-static` apk) runs on any x86_64 Linux.
@@ -153,11 +152,13 @@ it, one note and one prompt; `ScriptedTerminal` off Darwin) and `LiveConnection`
 
 `AgentEnvironment` also carries two values. `container` is the group container the agent keeps
 `config.json` and every location's files in: the app group's own in the agent, and a temporary
-directory of the harness's own in a scenario. `controlSocketDirectory` is the only directory the
-orphan sweep and the stray-master sweep act on. The agent's is the per-user `$TMPDIR`;
-`AgentHarness` gives each harness a directory inside its own container, because those sweeps kill
-`ssh` processes by the control path on their command line, and the real directory holds the
-masters of an installed agent and of every suite running alongside.
+directory of the harness's own in a scenario. The extension hands `IndexReaderStore` its container
+the same way. Only `Apps/` looks the app group's own up, so no test can reach the installed app's
+container. `controlSocketDirectory` is the only directory the orphan sweep and the stray-master
+sweep act on. The agent's is the per-user `$TMPDIR`; `AgentHarness` gives each harness a directory
+inside its own container, because those sweeps kill `ssh` processes by the control path on their
+command line, and the real directory holds the masters of an installed agent and of every suite
+running alongside.
 
 `DomainManager` is also handed the `ConfigAccess` it reads and writes `config.json` through.
 `AgentHarness` gives it a `ConfigStore` whose writer `configWritable` can stop, so a scenario sees

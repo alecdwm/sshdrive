@@ -97,13 +97,14 @@ on the VM).
   and this box cannot is the handful of macOS-only assertions that check each mirrored constant and
   error code against Apple's own - the only thing that can drift silently. The seams that make it
   build: `Logging` behind a facade, the `@objc` NSXPC half in the macOS-only `XPCInterfaces` target
-  that only the Apps link, `GroupContainerLocating` in `Config` (`SSHDRIVE_GROUP_CONTAINER` off
-  Darwin), a `CSQLite` system-library target for `Index`, `Security` and the keychain store behind
-  `#if canImport(Security)` in `Secrets`, `sysctl` and `posix_spawn` branched (with `/proc` standing
-  in) in `SSHProcess`, and `AgentCore` using the mirrored `ProviderCapabilities`/
-  `ProviderFileSystemFlags` rather than `import FileProvider`. When you add a `#if`, put the existing
-  code in the Darwin branch byte-for-byte, and never `sed` a rename across the file that defines it.
-  `cargo test` for `helper/` runs here too.
+  that only the Apps link, `GroupContainerLocating` in `Config` (only the Apps look up the app
+  group's own container, so a test names a directory of its own), a `CSQLite` system-library target
+  for `Index`, `Security` and the keychain store behind `#if canImport(Security)` in `Secrets`,
+  `sysctl` and `posix_spawn` branched (with `/proc` standing in) in `SSHProcess`, and `AgentCore`
+  using the mirrored `ProviderCapabilities`/`ProviderFileSystemFlags` rather than
+  `import FileProvider`. When you add a `#if`, put the existing code in the Darwin branch
+  byte-for-byte, and never `sed` a rename across the file that defines it. `cargo test` for
+  `helper/` runs here too.
 - **App bundles need the Mac VM.** `scripts/mac-build.sh` syncs the tree to `$MAC_HOST:~/sshdrive`,
   runs xcodegen, `swift test` and an ad-hoc signed `xcodebuild` (`app` or `test` argument to run one
   half). `MAC_HOST` defaults to `alec@100.114.204.5`, but this box's `ssh` authenticates to the VM
@@ -382,6 +383,8 @@ in brackets is a page of `docs/design/`.
 136. **A `createItem` with `.mayAlreadyExist` is the system offering back what it already holds on disk, and an answer of no item deletes it.** `reimportItems(below:)`, a restored backup or lost sync state make the system offer every item below the point as a create with the option, a parent before its children, with a contents URL for a file whose bytes are on disk and none for a dataless one. Answered like an ordinary create, a taken name is `.filenameCollision`, retried for ever, and nothing below it is offered. The agent `lstat`s the path and `ReimportMatch` decides: the server's item, under the identifier the index holds, when it is the same kind and the bytes on disk are the server's or the row's (with `shouldFetchContent` when the server's have moved on); a conflict copy first when they may be an edit; no item for a dataless file the server no longer has; and the ordinary create for content the server has lost, under the identifier of a row still at the path, or the insert fails on the unique path. No item with no error makes the system remove the item from disk, a directory with all it holds, so `ProviderService` fails every other create answered with nothing, and every create whose contents URL the extension could not open, as `.serverUnreachable` (MQ-089, D17) (`writes.md`).
 
 137. **A File Provider manager keeps the domain object it was made from.** A `disconnect(reason:options:)` or `reconnect()` through `NSFileProviderManager(for:)` registers the domain again under that object's `displayName`, so a manager made from the identifier alone renames the mount to `SSHDrive-<UUID>` on a reconnect. `FileProviderReplica.manager` takes the domain from `NSFileProviderManager.domains()`, which carries the nickname (gotcha 28) (`locations.md`).
+
+138. **No module of the package looks up the app group's container, so no test can reach the installed app's.** `containerURL(forSecurityApplicationGroupIdentifier:)` is called in `Apps/` alone - the agent's locator in `SystemSeams.swift`, the extension's in `FileProviderExtension.swift` - and everything else is handed its container: the agent in `AgentEnvironment.container`, the extension's `IndexReaderStore` in its initialiser, a harness a directory of its own. Nothing holds a container process-wide, so a task a finished test left parked looks up its own, finds it removed and fails, rather than work in the next test's container or, on a Mac, the real one with the installed app's `config.json` and indexes. Only a locator creates a container - the agent's through `CreatingGroupContainerLocator`, a test's once, when it is made: `ConfigStore` asks where `config.json` is on every read and write and creates no directory, and `createDomainDirectory` makes `domains/<id>/` one level at a time, so a read or write in a removed container fails, rather than answer a finished test's settings or bring the container back. `GroupContainerTests` fails if any source or test file of the package makes the call (`testing.md`).
 
 ## Glossary
 

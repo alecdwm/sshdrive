@@ -1,3 +1,4 @@
+import Config
 import FileProvider
 import Foundation
 import ProviderCore
@@ -36,7 +37,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension {
         self.manager = NSFileProviderManager(for: domain)
 
         let reader = IndexReaderStore(
-            locationID: domain.identifier.rawValue, rootDisplayName: domain.displayName)
+            locationID: domain.identifier.rawValue, rootDisplayName: domain.displayName,
+            container: GroupContainer(locator: AppGroupContainerLocator()))
         let channel = XPCAgentChannel(
             connection: connection, domainIdentifier: domain.identifier.rawValue,
             displayName: domain.displayName)
@@ -326,5 +328,14 @@ extension FileProviderExtension: NSFileProviderCustomAction {
             completionHandler(failure.map(AppleMapping.nsError))
         }
         return progress
+    }
+}
+
+/// The app group's own container, from the one call that finds it. No module of the
+/// package makes this call, so no test can reach the installed app's container. The agent
+/// creates the directory; the extension reads the index there and writes its reader state.
+private struct AppGroupContainerLocator: GroupContainerLocating {
+    func containerURL(forGroupIdentifier identifier: String) -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
     }
 }

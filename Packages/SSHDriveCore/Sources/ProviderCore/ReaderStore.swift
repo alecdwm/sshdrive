@@ -36,9 +36,10 @@ public final class IndexReaderStore: ReaderStoring {
     /// The answer is `nil` when the agent could not be reached at all.
     public var askAgent: ((@escaping (Bool?) -> Void) -> Void)?
 
-    /// `container` is the app-group container the agent keeps this location's index in.
+    /// `container` is the app-group container the agent keeps this location's index in:
+    /// the app group's own in the extension, and a directory of its own in a scenario.
     public init(
-        locationID: String, rootDisplayName: String, container: GroupContainer = .current,
+        locationID: String, rootDisplayName: String, container: GroupContainer,
         clock: ProviderClock = SystemProviderClock(), retryInterval: Double = 2
     ) {
         self.locationID = locationID

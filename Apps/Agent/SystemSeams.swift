@@ -526,11 +526,20 @@ struct ProcessAgentEndpoint: AgentEndpoint {
 
 // MARK: The environment this build runs with
 
+/// The app group's own container, from the one call that finds it. No module of the
+/// package makes this call, so no test can reach the installed app's container.
+struct AppGroupContainerLocator: GroupContainerLocating {
+    func containerURL(forGroupIdentifier identifier: String) -> URL? {
+        FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: identifier)
+    }
+}
+
 extension AgentEnvironment {
     /// Every Darwin adapter in one value. `main.swift` installs it before anything else.
     static var runningOnMacOS: AgentEnvironment {
-        // The app group's own container, from the entitlement.
-        let container = GroupContainer(locator: SystemGroupContainerLocator())
+        // Created if it is missing: the agent writes the first `config.json` there.
+        let container = GroupContainer(
+            locator: CreatingGroupContainerLocator(AppGroupContainerLocator()))
         return AgentEnvironment(
             replica: FileProviderReplica(),
             secrets: KeychainSecretsStore(

@@ -2,59 +2,42 @@ import Foundation
 
 /// How a process finds the app-group container (docs/design/components.md).
 ///
-/// On macOS this is `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)`
-/// and nothing else; the seam exists so the package compiles and tests off Darwin, where
-/// there is no app group and no entitlement to check. See `docs/design/testing.md`.
+/// The app group's own is looked up in `Apps/` and nowhere else, by
+/// `FileManager.containerURL(forSecurityApplicationGroupIdentifier:)`: the agent's locator
+/// is in `Apps/Agent/SystemSeams.swift` and the extension's in
+/// `Apps/FileProvider/FileProviderExtension.swift`. No module of this package makes that
+/// call, so no test can reach the installed app's `config.json` or indexes: a test names a
+/// directory of its own (`FixedGroupContainerLocator`). See `docs/design/testing.md`.
 ///
-/// A locator is the one thing that creates the container. Nothing that writes in the
-/// container creates it (`ConfigStore`, `GroupContainer.createDomainDirectory`), so a
+/// A locator is the one thing that creates the container: the agent's, through
+/// `CreatingGroupContainerLocator`, and a test's when it is made. Nothing that writes in
+/// the container creates it (`ConfigStore`, `GroupContainer.createDomainDirectory`), so a
 /// container a test has removed stays removed.
 public protocol GroupContainerLocating: Sendable {
     /// The container directory for `identifier`, or nil when this process has none.
     func containerURL(forGroupIdentifier identifier: String) -> URL?
 }
 
-#if canImport(Darwin)
-    /// The real thing: the app-group container the entitlement grants, from the one
-    /// call that reads it. The directory is created if it is missing, because the agent
-    /// writes its first `config.json` there and nothing else creates it.
-    public struct SystemGroupContainerLocator: GroupContainerLocating {
-        public init() {}
-
-        public func containerURL(forGroupIdentifier identifier: String) -> URL? {
-            let url = FileManager.default.containerURL(
-                forSecurityApplicationGroupIdentifier: identifier)
-            if let url {
-                try? FileManager.default.createDirectory(
-                    at: url, withIntermediateDirectories: true)
-            }
-            return url
-        }
-    }
-#endif
-
-/// A container named by the environment, for the Linux suite: `SSHDRIVE_GROUP_CONTAINER`
-/// is a directory a test points at a temp dir. Unset means "this process has no
-/// container", which is the same answer an unentitled process gets on macOS.
+/// The agent's locator: the directory another locator answers, created if it is missing.
 ///
-/// The directory is created on first use, because that is what
-/// `containerURL(forSecurityApplicationGroupIdentifier:)` does for an entitled process.
-public struct EnvironmentGroupContainerLocator: GroupContainerLocating {
-    public static let variableName = "SSHDRIVE_GROUP_CONTAINER"
+/// The agent writes the first `config.json` on a new install, and nothing that writes in
+/// the container creates it. A test never uses this: its container is created once, by
+/// `FixedGroupContainerLocator`, and stays removed once it has gone.
+public struct CreatingGroupContainerLocator: GroupContainerLocating {
+    private let base: any GroupContainerLocating
 
-    public init() {}
+    public init(_ base: any GroupContainerLocating) {
+        self.base = base
+    }
 
     public func containerURL(forGroupIdentifier identifier: String) -> URL? {
-        guard let path = ProcessInfo.processInfo.environment[Self.variableName],
-            !path.isEmpty
-        else { return nil }
-        let url = URL(fileURLWithPath: path, isDirectory: true)
+        guard let url = base.containerURL(forGroupIdentifier: identifier) else { return nil }
         try? FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
         return url
     }
 }
 
-/// An explicit directory, for a test that would rather hand one over than set a variable.
+/// A directory a test names as its container, or nil for none (`GroupContainer.unavailable`).
 ///
 /// The directory is created when the locator is made, and never again. A test removes its
 /// container when it ends, and a task the test left behind can still look the container
