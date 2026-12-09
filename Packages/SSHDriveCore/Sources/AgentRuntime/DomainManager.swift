@@ -1087,7 +1087,8 @@ public actor DomainManager {
             Log.agent.notice(
                 "signalled errorResolved(serverUnreachable) for \(locationID, privacy: .public)")
         } catch {
-            Log.agent.error("signalErrorResolved failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(locationID, privacy: .public): signalErrorResolved failed: \(error, privacy: .public)")
         }
     }
 
@@ -1287,7 +1288,8 @@ public actor DomainManager {
                 "\(locationID, privacy: .public): signalled \(container.rawValue, privacy: .public)"
             )
         } catch {
-            Log.agent.error("signalEnumerator failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(locationID, privacy: .public): signalEnumerator failed: \(error, privacy: .public)")
         }
     }
 

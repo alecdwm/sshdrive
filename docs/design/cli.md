@@ -341,9 +341,12 @@ absolutely because zsh has a `log` builtin. Ctrl-C ends a `--follow`.
 - **The predicate has two halves:** `subsystem == "org.shirls.sshdrive"`, or a fileproviderd
   line naming us. Everything the system decides about a domain is logged by fileproviderd under
   Apple's subsystem and never reaches ours.
-- **A `<name>` narrows both halves.** Ours match on the domain identifier or the display name,
-  since our lines carry one or the other; fileproviderd's match on the identifier, which is all
-  it knows.
+- **A `<name>` narrows our half and leaves fileproviderd's whole.** Every line of ours about a
+  location carries its identifier, the agent's and the extension's alike, and the ones written
+  for a person carry its display name too; a named query matches either. fileproviderd prints
+  domain identifiers obfuscated (`uuid:63...0B`), so a predicate naming one matches none of its
+  lines. Lines about the agent as a whole - its start and exit, the login item, sleep and wake,
+  the network path, `doctor` - name no location and appear only without a `<name>`.
 - **`--info` is always passed**, because `log show` hides the info level and most of the
   transport's detail is there. `--debug` adds the debug level. `--last` takes `log show`
   syntax (`1h`, `30m`, `2d`).

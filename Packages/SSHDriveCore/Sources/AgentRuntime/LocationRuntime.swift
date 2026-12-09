@@ -194,6 +194,7 @@ public actor LocationRuntime {
         self.rows = RowBuilder(
             permissions: location.permissions, identity: .unknown, roots: self.symlinkRoots)
         self.writer = RemoteWriter(
+            locationID: location.id,
             transport: transport,
             options: RemoteWriter.Options(
                 macID: macID,
@@ -483,7 +484,7 @@ public actor LocationRuntime {
         pendingListings[listingID] = PendingListing(
             items: items, takenAt: environment.clock.uptime())
         Log.agent.notice(
-            "paging \(items.count, privacy: .public) entries of \(path.description, privacy: .public) in \(LocationRuntime.enumerationPageSize, privacy: .public)s"
+            "\(self.location.id, privacy: .public): paging \(items.count, privacy: .public) entries of \(path.description, privacy: .public) in \(LocationRuntime.enumerationPageSize, privacy: .public)s"
         )
         return try continueListing(token: "\(listingID)/0")
     }
@@ -618,7 +619,7 @@ public actor LocationRuntime {
                 containerAttributes = attributes
                 guard attributes.type == .directory else {
                     Log.agent.error(
-                        "\(directory.description, privacy: .public) is no longer a directory (\(attributes.type.rawValue, privacy: .public)); refusing to descend"
+                        "\(self.location.id, privacy: .public): \(directory.description, privacy: .public) is no longer a directory (\(attributes.type.rawValue, privacy: .public)); refusing to descend"
                     )
                     try replaceDirectoryRow(
                         directory, attributes: attributes, containerRow: containerRow)
@@ -675,7 +676,7 @@ public actor LocationRuntime {
         let classified = NameVisibility.classify(entries: entries, visibleNames: visibleNames)
         for skipped in classified.skipped {
             Log.agent.debug(
-                "not enumerated: \(String(decoding: skipped.name, as: UTF8.self), privacy: .public) - \(skipped.reason, privacy: .public)"
+                "\(self.location.id, privacy: .public): not enumerated: \(String(decoding: skipped.name, as: UTF8.self), privacy: .public) - \(skipped.reason, privacy: .public)"
             )
         }
 
@@ -1009,7 +1010,7 @@ public actor LocationRuntime {
         // Finder's "Remove Download", or a system-side eviction - returns the bytes the
         // row kept rather than an empty file that would reset the folder's view settings.
         if row.hidden == RowBuilder.hiddenLocalOnly {
-            let sink = HandleSink(handle: handle)
+            let sink = HandleSink(handle: handle, locationID: location.id)
             try sink.truncate()
             let bytes = row.localContent ?? Data()
             if !bytes.isEmpty {
@@ -1039,7 +1040,7 @@ public actor LocationRuntime {
                     attempt += 1
                     let before = try await transport.lstat(path)
                     let total = range.map { Int64($0.length) } ?? before.size
-                    let sink = HandleSink(handle: handle)
+                    let sink = HandleSink(handle: handle, locationID: self.location.id)
                     try sink.truncate()
                     progress(0, max(total, 1))
                     _ = try await transport.readStreaming(
@@ -1061,7 +1062,7 @@ public actor LocationRuntime {
                     if before.size == after.size, before.mtime == after.mtime { return after }
                     if range != nil { return after }
                     Log.agent.notice(
-                        "file moved under a fetch: \(path.description, privacy: .public) (attempt \(attempt, privacy: .public))"
+                        "\(self.location.id, privacy: .public): file moved under a fetch: \(path.description, privacy: .public) (attempt \(attempt, privacy: .public))"
                     )
                     // Once, then give up: a still-moving file fails as serverUnreachable
                     // so the system retries later rather than keeping a torn copy.
@@ -1232,7 +1233,7 @@ public actor LocationRuntime {
                 serverHidden: (serverRow?.hidden ?? 0) != 0,
                 recorded: existing.map { ReimportMatch.Recorded(size: $0.size, mtime: $0.mtime) })
             Log.agent.notice(
-                "createItem \(path.description, privacy: .public) mayAlreadyExist: \(String(describing: match), privacy: .public)"
+                "\(self.location.id, privacy: .public): createItem \(path.description, privacy: .public) mayAlreadyExist: \(String(describing: match), privacy: .public)"
             )
 
             switch match {
@@ -1283,7 +1284,7 @@ public actor LocationRuntime {
                 try index.upsert(copyRow)
                 try index.appendAnchor(identifier: copyRow.identifier, kind: .modified)
                 Log.agent.error(
-                    "\(path.description, privacy: .public) was offered back from disk unlike the server's; the disk's copy is in \(copy.description, privacy: .public) and the server's item was returned"
+                    "\(self.location.id, privacy: .public): \(path.description, privacy: .public) was offered back from disk unlike the server's; the disk's copy is in \(copy.description, privacy: .public) and the server's item was returned"
                 )
                 return CreateResult(
                     snapshot: try adopt(serverRow, existing: existing),
@@ -1307,7 +1308,7 @@ public actor LocationRuntime {
         try failWritesIfFaulted()
         if createsCollide {
             Log.agent.notice(
-                "debug fault --collisions: refusing createItem \(filename, privacy: .public) with .filenameCollision"
+                "\(self.location.id, privacy: .public): debug fault --collisions: refusing createItem \(filename, privacy: .public) with .filenameCollision"
             )
             throw SSHDriveAgentError.filenameCollision.asNSError(
                 "debug fault --collisions on: the name is already taken on the server.")
@@ -1434,7 +1435,7 @@ public actor LocationRuntime {
         try index.upsert(row)
         try index.appendAnchor(identifier: row.identifier, kind: .modified)
         Log.agent.notice(
-            "kept \(path.description, privacy: .public) on this Mac only (\(bytes.count, privacy: .public) bytes); nothing was uploaded"
+            "\(self.location.id, privacy: .public): kept \(path.description, privacy: .public) on this Mac only (\(bytes.count, privacy: .public) bytes); nothing was uploaded"
         )
         return LocationRuntime.snapshot(from: row)
     }
@@ -1469,7 +1470,7 @@ public actor LocationRuntime {
         var path = try RelativePath.fromIndexBytes(row.path)
         Log.agent.notice(
             """
-            modifyItem \(path.description, privacy: .public) \
+            \(self.location.id, privacy: .public): modifyItem \(path.description, privacy: .public) \
             changedFields=0x\(String(changedFields.rawValue, radix: 16), privacy: .public) \
             xattrKeys=\(newExtendedAttributes?.keys.sorted().joined(separator: ",") ?? "-", privacy: .public) \
             tagData=\(newTagData.map { "\($0.count) bytes" } ?? "-", privacy: .public)
@@ -1552,7 +1553,7 @@ public actor LocationRuntime {
                     try index.appendAnchor(identifier: copyRow.identifier, kind: .modified)
                     evictAfterReply = true
                     Log.agent.error(
-                        "\(path.description, privacy: .public) changed on the server; the local content is in \(copy.description, privacy: .public) and the remote item was returned"
+                        "\(self.location.id, privacy: .public): \(path.description, privacy: .public) changed on the server; the local content is in \(copy.description, privacy: .public) and the remote item was returned"
                     )
                 }
             }
@@ -1595,7 +1596,7 @@ public actor LocationRuntime {
                 var frozen = updated
                 frozen.metadataVersion = row.metadataVersion
                 Log.agent.notice(
-                    "debug fault --frozen-metadata: replying with the old metadata version \(row.metadataVersion, privacy: .public)"
+                    "\(self.location.id, privacy: .public): debug fault --frozen-metadata: replying with the old metadata version \(row.metadataVersion, privacy: .public)"
                 )
                 return MutationResult(snapshot: LocationRuntime.snapshot(from: frozen))
             }
@@ -1604,7 +1605,7 @@ public actor LocationRuntime {
                 lying.contentVersion = updated.contentVersion + "-fault"
                 lying.metadataVersion = updated.metadataVersion + "-fault"
                 Log.agent.notice(
-                    "debug fault --version-mismatch: replying with \(lying.contentVersion, privacy: .public) instead of \(updated.contentVersion, privacy: .public)"
+                    "\(self.location.id, privacy: .public): debug fault --version-mismatch: replying with \(lying.contentVersion, privacy: .public) instead of \(updated.contentVersion, privacy: .public)"
                 )
                 return MutationResult(snapshot: LocationRuntime.snapshot(from: lying))
             }
@@ -1761,7 +1762,8 @@ public actor LocationRuntime {
         guard let master = connection.execMaster, channelBudget.allowsExecChannel else {
             return false
         }
-        let probe = await ServerProbe.run(master: master, clock: environment.clock)
+        let probe = await ServerProbe.run(
+            locationID: location.id, master: master, clock: environment.clock)
         if probe.sessionRefused {
             environment.capabilityCache.markChannelBudgetSuspect(locationID: location.id)
         }
@@ -1990,7 +1992,8 @@ public actor LocationRuntime {
     /// working set for them.
     public func runCatchUpSweep() async throws -> Int {
         guard catchUpSweepEnabled else {
-            Log.agent.notice("catch-up sweep is disabled by a debug hook; skipping")
+            Log.agent.notice(
+                "\(self.location.id, privacy: .public): catch-up sweep is disabled by a debug hook; skipping")
             return 0
         }
         var changes = 0

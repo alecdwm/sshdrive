@@ -21,10 +21,12 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
         self.manager = manager
     }
 
-    /// The extension's side of this connection, for callbacks.
-    private var peer: SSHDriveExtensionProtocol? {
+    /// The extension's side of this connection, for callbacks about `domainIdentifier`,
+    /// which the line a failed callback logs starts with.
+    private func peer(_ domainIdentifier: String) -> SSHDriveExtensionProtocol? {
         connection?.remoteObjectProxyWithErrorHandler { error in
-            Log.agent.error("callback to the extension failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(domainIdentifier, privacy: .public): callback to the extension failed: \(error, privacy: .public)")
         } as? SSHDriveExtensionProtocol
     }
 
@@ -241,8 +243,8 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                     identifier: itemIdentifier, into: destination, transferID: transferID,
                     kind: AgentService.transferClass(
                         isFileViewerRequest: isFileViewerRequest, isSystemRequest: isSystemRequest),
-                    progress: progressReporter(transferID: transferID))
-                peer?.transferProgress(
+                    progress: progressReporter(transferID: transferID, domainIdentifier: domainIdentifier))
+                peer(domainIdentifier)?.transferProgress(
                     transferID: transferID, bytesCompleted: snapshot.size, bytesTotal: snapshot.size)
                 call.finish("\(snapshot.size) bytes")
                 reply(snapshot, nil)
@@ -265,8 +267,10 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
 
     /// Byte counts through the callback on the extension's exported object, which the
     /// extension forwards to the `Progress` it returned to the system.
-    private func progressReporter(transferID: String) -> @Sendable (Int64, Int64) -> Void {
-        let peer = self.peer
+    private func progressReporter(
+        transferID: String, domainIdentifier: String
+    ) -> @Sendable (Int64, Int64) -> Void {
+        let peer = self.peer(domainIdentifier)
         return { completed, total in
             peer?.transferProgress(
                 transferID: transferID, bytesCompleted: completed, bytesTotal: total)
@@ -291,7 +295,7 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                 let snapshot = try await runtime.fetchPartialContents(
                     identifier: itemIdentifier, offset: offset, length: length,
                     into: destination, transferID: transferID,
-                    progress: progressReporter(transferID: transferID))
+                    progress: progressReporter(transferID: transferID, domainIdentifier: domainIdentifier))
                 call.finish("ok")
                 reply(snapshot, nil)
             } catch {
@@ -330,7 +334,7 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                     mayAlreadyExist: mayAlreadyExist,
                     contents: contents,
                     transferID: transferID,
-                    progress: progressReporter(transferID: transferID))
+                    progress: progressReporter(transferID: transferID, domainIdentifier: domainIdentifier))
                 call.finish(result.outcome)
                 reply(result.snapshot, result.shouldFetchContent, nil)
                 // The conflict copy is a new sibling with an anchor of its own; the
@@ -377,7 +381,7 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                     newSymlinkTarget: newSymlinkTarget,
                     contents: contents,
                     transferID: transferID,
-                    progress: progressReporter(transferID: transferID))
+                    progress: progressReporter(transferID: transferID, domainIdentifier: domainIdentifier))
                 call.finish(result.evictAfterReply ? "conflict copy" : "modified")
                 reply(result.snapshot, nil)
                 // The system believes whatever version a `modifyItem` reply carries, so
@@ -469,13 +473,14 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
                 let changes = try await runtime.runCatchUpSweep()
                 call.finish("\(changes) change(s)")
                 Log.agent.notice(
-                    "catch-up sweep after an anchor expiry found \(changes, privacy: .public) change(s)")
+                    "\(domainIdentifier, privacy: .public): catch-up sweep after an anchor expiry found \(changes, privacy: .public) change(s)")
                 if changes > 0 {
                     await manager.signalWorkingSet(locationID: domainIdentifier)
                 }
             } catch {
                 call.finish(error: error)
-                Log.agent.error("catch-up sweep failed: \(error, privacy: .public)")
+                Log.agent.error(
+                    "\(domainIdentifier, privacy: .public): catch-up sweep failed: \(error, privacy: .public)")
             }
         }
     }

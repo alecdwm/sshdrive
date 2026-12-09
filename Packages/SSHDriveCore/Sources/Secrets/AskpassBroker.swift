@@ -326,22 +326,25 @@ public final class AskpassBroker: @unchecked Sendable {
         lock.unlock()
 
         if retired {
-            Log.ssh.error("an askpass request arrived with a retired token")
+            Log.ssh.error(
+                "\(session.locationID, privacy: .public): an askpass request arrived with a retired token")
             return .refuse(reason: "retired token")
         }
         if now() > expiresAt {
             retire(token: token)
-            Log.ssh.error("an askpass request arrived after the authentication deadline")
+            Log.ssh.error(
+                "\(session.locationID, privacy: .public): an askpass request arrived after the authentication deadline")
             return .refuse(reason: "expired token")
         }
         if invocations > maximumInvocations {
             retire(token: token)
-            Log.ssh.error("an askpass token raised more prompts than a connection ever should")
+            Log.ssh.error(
+                "\(session.locationID, privacy: .public): an askpass token raised more prompts than a connection ever should")
             return .refuse(reason: "too many prompts for one connection")
         }
         if let callerPID, let sshPID, !ancestry.isDescendant(callerPID, of: sshPID) {
             Log.ssh.error(
-                "an askpass request came from a process that is not a descendant of the ssh the token was issued to"
+                "\(session.locationID, privacy: .public): an askpass request came from a process that is not a descendant of the ssh the token was issued to"
             )
             return .refuse(reason: "caller is not a descendant of the ssh the token was issued to")
         }
@@ -384,7 +387,8 @@ public final class AskpassBroker: @unchecked Sendable {
                     miss: AskpassMiss(
                         prompt: prompt, promptText: promptText, key: nil, destination: nil,
                         refused: false, date: now()), on: session)
-                Log.ssh.error("a password prompt arrived for an ssh whose destination could not be resolved")
+                Log.ssh.error(
+                    "\(session.locationID, privacy: .public): a password prompt arrived for an ssh whose destination could not be resolved")
                 return .empty
             }
             let key = SecretKey.password(destination)
@@ -427,7 +431,8 @@ public final class AskpassBroker: @unchecked Sendable {
                     prompt: prompt, promptText: promptText, key: nil,
                     destination: resolution?.destination, refused: false, date: now()),
                 on: session)
-            Log.ssh.notice("a key asked for a user-presence touch: \(description, privacy: .public)")
+            Log.ssh.notice(
+                "\(session.locationID, privacy: .public): a key asked for a user-presence touch: \(description, privacy: .public)")
             return .empty
 
         case .notification:
@@ -467,7 +472,8 @@ public final class AskpassBroker: @unchecked Sendable {
                 }
             } catch {
                 lookupFailed = true
-                Log.ssh.error("the keychain refused a lookup: \(String(describing: error), privacy: .public)")
+                Log.ssh.error(
+                    "\(session.locationID, privacy: .public): the keychain refused a lookup: \(String(describing: error), privacy: .public)")
             }
         }
 
@@ -551,7 +557,9 @@ public final class AskpassBroker: @unchecked Sendable {
             parentArguments.isEmpty || argv.isEmpty || parentArguments == argv
         if isTheMaster, let known { return known }
 
-        if !parentArguments.isEmpty, let resolved = resolver.resolve(argv: parentArguments) {
+        if !parentArguments.isEmpty,
+            let resolved = resolver.resolve(argv: parentArguments, locationID: session.locationID)
+        {
             if isTheMaster {
                 lock.lock()
                 session.resolution = resolved

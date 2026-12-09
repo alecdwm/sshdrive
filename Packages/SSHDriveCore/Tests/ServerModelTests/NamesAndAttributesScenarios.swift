@@ -108,6 +108,7 @@ final class NamesAndAttributesScenarios: XCTestCase {
 
         // The second question is what turns that into a sentence. `RemoteWriter` asks it.
         let writer = RemoteWriter(
+            locationID: "deb",
             transport: deb,
             options: RemoteWriter.Options(macID: "abcd1234", localHostName: "m4"))
         do {

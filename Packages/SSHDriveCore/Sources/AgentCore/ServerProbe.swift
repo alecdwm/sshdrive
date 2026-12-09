@@ -112,8 +112,9 @@ public enum ServerProbe {
     /// `clock` bounds the read; the system clock unless a scenario drives one. `timeout`
     /// is measured on the clock that counts sleep, and each read is handed what is left of
     /// it, so a step of the wall clock neither ends the wait early nor stretches it.
+    /// `locationID` names the location in the line the probe logs.
     public static func run(
-        master: any RemoteMaster, timeout: TimeInterval = 25,
+        locationID: String, master: any RemoteMaster, timeout: TimeInterval = 25,
         clock: any TimeSource = SystemTimeSource()
     ) async -> Result {
         var result = Result()
@@ -194,7 +195,7 @@ public enum ServerProbe {
         }
 
         Log.agent.notice(
-            "server probe: \(result.uname, privacy: .public), \(result.description, privacy: .public), find \(result.findFlavour, privacy: .public)"
+            "\(locationID, privacy: .public): server probe: \(result.uname, privacy: .public), \(result.description, privacy: .public), find \(result.findFlavour, privacy: .public)"
         )
         return result
     }

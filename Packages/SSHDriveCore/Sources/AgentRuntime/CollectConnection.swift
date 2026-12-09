@@ -168,7 +168,8 @@ final class CollectConnection: AddFlow.AttemptRunning, @unchecked Sendable {
                 }
                 committedKeys = written.map(\.account)
             } catch {
-                Log.agent.error("could not store a secret: \(error, privacy: .public)")
+                Log.agent.error(
+                    "\(self.request.locationID, privacy: .public): could not store a secret: \(error, privacy: .public)")
             }
         }
         if let token { broker.forget(token: token) }

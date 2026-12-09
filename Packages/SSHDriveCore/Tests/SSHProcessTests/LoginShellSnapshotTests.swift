@@ -88,12 +88,14 @@ final class LoginShellSnapshotTests: XCTestCase {
 
     func testMissingSocketIsATransientFailureWithSshNeverRun() {
         let path = NSTemporaryDirectory() + "/sshdrive-test-no-such-agent-\(UUID().uuidString)"
-        guard case let .missing(reported) = IdentityAgentCheck.probe(path) else {
+        guard case let .missing(reported) = IdentityAgentCheck.probe(path, locationID: "nas") else {
             return XCTFail("a socket that does not exist must be reported missing")
         }
         XCTAssertEqual(reported, path)
-        XCTAssertTrue(IdentityAgentCheck.probe(path).isTransientFailure)
-        XCTAssertEqual(IdentityAgentCheck.probe(nil), .ok, "a first-pass location has nothing to check")
+        XCTAssertTrue(IdentityAgentCheck.probe(path, locationID: "nas").isTransientFailure)
+        XCTAssertEqual(
+            IdentityAgentCheck.probe(nil, locationID: "nas"), .ok,
+            "a first-pass location has nothing to check")
     }
 
     /// A path that exists but is not a socket refuses, which is the locked-key-agent case.
@@ -101,7 +103,7 @@ final class LoginShellSnapshotTests: XCTestCase {
         let path = NSTemporaryDirectory() + "/sshdrive-test-not-a-socket-\(UUID().uuidString)"
         try Data().write(to: URL(fileURLWithPath: path))
         defer { try? FileManager.default.removeItem(atPath: path) }
-        guard case .refusing = IdentityAgentCheck.probe(path) else {
+        guard case .refusing = IdentityAgentCheck.probe(path, locationID: "nas") else {
             return XCTFail("a regular file must not pass the socket check")
         }
     }

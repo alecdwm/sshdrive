@@ -1,4 +1,5 @@
 import XCTest
+import Logging
 import ProviderCore
 import XPCProtocols
 
@@ -287,6 +288,71 @@ final class ProviderCoreTests: XCTestCase {
         XCTAssertTrue(observer.didFinish)
         XCTAssertNil(observer.finishedUpTo)
     }
+
+    // MARK: Logging
+
+    /// **N14**, the extension's half - every line the extension logs names the domain it
+    /// serves, which is what `sshdrive logs <name>` finds it by (docs/design/cli.md). An
+    /// instance starts, lists a folder and refreshes it, enumerates the working set, runs
+    /// an action and refuses a save, each answered with a refusal and then with a page, and
+    /// every line logged meanwhile is checked with `LogQuery.shows` on the identifier
+    /// alone. On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture, so the
+    /// check is the Linux build's.
+    func testN14EveryLineTheExtensionLogsNamesItsDomain() throws {
+        #if canImport(os)
+            throw XCTSkip("Log.* is os.Logger on Darwin, and its lines never reach a LogCapture")
+        #else
+            let domain = "1B5C5E86-FCA9-4663-9E74-4148BF86FA41"
+            let capture = LogCapture()
+            capture.install()
+            defer { capture.uninstall() }
+
+            let agent = RefusingAgent()
+            let service = ProviderService(
+                domainIdentifier: domain, displayName: "nas", reader: UnusableReader(),
+                agent: agent)
+            service.start()
+            let answers: [Result<ProviderItemPage, ProviderFailure>] = [
+                .failure(.cannotSynchronize), .failure(.syncAnchorExpired),
+                .success(
+                    ProviderItemPage(
+                        items: [ItemView(snapshot: snapshot(), rootDisplayName: "nas")], anchor: "2")),
+            ]
+            for answer in answers {
+                agent.enumerationAnswer = answer
+                let folder = try service.enumerator(for: ProviderItemIdentifier("folder"))
+                folder.enumerateItems(for: CollectingEnumerationObserver(), startingAt: nil)
+                folder.enumerateChanges(
+                    for: CollectingChangeObserver(), from: ProviderSyncAnchor(sequence: 1))
+                let workingSet = try service.enumerator(for: .workingSet)
+                workingSet.enumerateItems(for: CollectingEnumerationObserver(), startingAt: nil)
+                workingSet.enumerateChanges(
+                    for: CollectingChangeObserver(), from: ProviderSyncAnchor(sequence: 1))
+            }
+            service.performAction(
+                actionIdentifier: "org.shirls.sshdrive.pin",
+                itemIdentifiers: [ProviderItemIdentifier("folder")]
+            ) { _ in }
+            service.modifyItem(
+                identifier: ProviderItemIdentifier("id-1"), baseVersion: nil,
+                changedFields: [.contents], changes: ItemChanges(contentsOffered: true),
+                contents: nil, transferID: "t"
+            ) { _ in }
+
+            let lines = capture.messages()
+            let unnamed = lines.filter { !LogQuery.shows($0, domainIdentifier: domain) }
+            XCTAssertEqual(
+                unnamed, [], "N14: \(unnamed.count) of \(lines.count) line(s) do not name the domain")
+            for kind in [
+                "extension instance", "enumerateItems container=", "enumerateChanges container=",
+                "workingSet enumerateItems", "workingSet enumerateChanges", "syncAnchorExpired",
+                "workingSet recovered", "performAction", "modifyItem",
+            ] {
+                XCTAssertTrue(
+                    lines.contains { $0.contains(kind) }, "N14: no line says \"\(kind)\"")
+            }
+        #endif
+    }
 }
 
 // MARK: Doubles
@@ -311,19 +377,21 @@ final class UnusableReader: ReaderStoring {
 final class RefusingAgent: AgentChannel {
     /// What a `createItem` is answered.
     var createAnswer: Result<CreatedItem, ProviderFailure> = .failure(.cannotSynchronize)
+    /// What a listing, a folder's refresh and the working set's changes are answered.
+    var enumerationAnswer: Result<ProviderItemPage, ProviderFailure> = .failure(.cannotSynchronize)
     func indexReady(_ completion: @escaping (Bool?) -> Void) { completion(false) }
     func enumerateItems(
         container: ProviderItemIdentifier, pageToken: ProviderPageToken?,
         _ completion: @escaping (Result<ProviderItemPage, ProviderFailure>) -> Void
-    ) { completion(.failure(.cannotSynchronize)) }
+    ) { completion(enumerationAnswer) }
     func enumerateChanges(
         container: ProviderItemIdentifier, anchor: ProviderSyncAnchor,
         _ completion: @escaping (Result<ProviderItemPage, ProviderFailure>) -> Void
-    ) { completion(.failure(.cannotSynchronize)) }
+    ) { completion(enumerationAnswer) }
     func enumerateWorkingSetChanges(
         anchor: ProviderSyncAnchor,
         _ completion: @escaping (Result<ProviderItemPage, ProviderFailure>) -> Void
-    ) { completion(.failure(.cannotSynchronize)) }
+    ) { completion(enumerationAnswer) }
     func currentAnchor(_ completion: @escaping (String?) -> Void) { completion(nil) }
     func item(
         identifier: ProviderItemIdentifier,
@@ -366,6 +434,22 @@ final class RefusingAgent: AgentChannel {
         actionIdentifier: String, itemIdentifiers: [ProviderItemIdentifier],
         _ completion: @escaping (ProviderFailure?) -> Void
     ) { completion(.cannotSynchronize) }
+}
+
+final class CollectingChangeObserver: ChangeObserving {
+    var updated: [ItemView] = []
+    var deleted: [ProviderItemIdentifier] = []
+    var finishedUpTo: ProviderSyncAnchor?
+    var failure: ProviderFailure?
+
+    func didUpdate(_ items: [ItemView]) { updated.append(contentsOf: items) }
+    func didDeleteItems(_ identifiers: [ProviderItemIdentifier]) {
+        deleted.append(contentsOf: identifiers)
+    }
+    func finishEnumeratingChanges(upTo anchor: ProviderSyncAnchor, moreComing: Bool) {
+        finishedUpTo = anchor
+    }
+    func finishEnumerating(with failure: ProviderFailure) { self.failure = failure }
 }
 
 final class CollectingEnumerationObserver: EnumerationObserving {

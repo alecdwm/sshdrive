@@ -171,7 +171,8 @@ extension ReplicaControlling {
         do {
             try await signalEnumerator(locationID: locationID, container: .workingSet)
         } catch {
-            Log.agent.error("signalEnumerator failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(locationID, privacy: .public): signalEnumerator failed: \(error, privacy: .public)")
         }
     }
 
@@ -183,7 +184,8 @@ extension ReplicaControlling {
             Log.agent.notice(
                 "\(locationID, privacy: .public): signalled \(container.rawValue, privacy: .public)")
         } catch {
-            Log.agent.error("signalEnumerator failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(locationID, privacy: .public): signalEnumerator failed: \(error, privacy: .public)")
         }
     }
 
@@ -193,7 +195,8 @@ extension ReplicaControlling {
             Log.agent.notice(
                 "signalled errorResolved(serverUnreachable) for \(locationID, privacy: .public)")
         } catch {
-            Log.agent.error("signalErrorResolved failed: \(error, privacy: .public)")
+            Log.agent.error(
+                "\(locationID, privacy: .public): signalErrorResolved failed: \(error, privacy: .public)")
         }
     }
 
@@ -210,11 +213,11 @@ extension ReplicaControlling {
             locationID: locationID, identifier: identifier, attempts: attempts, sleeper: sleeper)
         if report["evicted"] as? Bool == true {
             Log.agent.notice(
-                "evicted \(identifier, privacy: .public) after a conflict copy on attempt \(report["attempts"] as? Int ?? 0, privacy: .public)"
+                "\(locationID, privacy: .public): evicted \(identifier, privacy: .public) after a conflict copy on attempt \(report["attempts"] as? Int ?? 0, privacy: .public)"
             )
         } else {
             Log.agent.error(
-                "could not evict \(identifier, privacy: .public) after a conflict copy; the replica still holds the local bytes under the remote version"
+                "\(locationID, privacy: .public): could not evict \(identifier, privacy: .public) after a conflict copy; the replica still holds the local bytes under the remote version"
             )
         }
     }
@@ -232,12 +235,12 @@ extension ReplicaControlling {
             var report = statReport(url: url, readFirst: false)
             report["lstat"] = replicaTimes(url: url) != nil
             Log.agent.notice(
-                "looked \(url.path, privacy: .public) up in the replica so the system ingests the pinned chain"
+                "\(locationID, privacy: .public): looked \(url.path, privacy: .public) up in the replica so the system ingests the pinned chain"
             )
             return report
         } catch {
             Log.agent.error(
-                "could not look the pinned item up in the replica: \(error, privacy: .public)")
+                "\(locationID, privacy: .public): could not look the pinned item up in the replica: \(error, privacy: .public)")
             return describe(error: error)
         }
     }
@@ -263,7 +266,7 @@ extension ReplicaControlling {
         }
         last["attempts"] = attempts
         Log.agent.notice(
-            "gave up evicting \(subject.isEmpty ? identifier : subject, privacy: .public) after \(attempts, privacy: .public) attempts"
+            "\(locationID, privacy: .public): gave up evicting \(subject.isEmpty ? identifier : subject, privacy: .public) after \(attempts, privacy: .public) attempts"
         )
         return last
     }

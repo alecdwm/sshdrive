@@ -44,7 +44,8 @@ public enum IdentityAgentCheck {
     }
 
     /// Connects to the socket. Nothing is sent: an accepted connection is the whole answer.
-    public static func probe(_ path: String?) -> Result {
+    /// `locationID` starts the line a refusal logs.
+    public static func probe(_ path: String?, locationID: String) -> Result {
         guard let path, !path.isEmpty else { return .ok }
         guard FileManager.default.fileExists(atPath: path) else { return .missing(path) }
         #if canImport(Darwin)
@@ -74,7 +75,8 @@ public enum IdentityAgentCheck {
         }
         if result != 0 {
             let code = errno
-            Log.ssh.error("identity agent socket \(path, privacy: .public) refused: \(code)")
+            Log.ssh.error(
+                "\(locationID, privacy: .public): identity agent socket \(path, privacy: .public) refused: \(code)")
             return .refusing(path, errno: code)
         }
         return .ok

@@ -131,13 +131,15 @@ struct FileProviderReplica: ReplicaControlling {
 
     func materializedIdentifiers(locationID: String) async -> [String]? {
         guard let manager = try? await Self.manager(locationID) else { return nil }
-        return await Self.drain(manager.enumeratorForMaterializedItems(), timeout: 30)
+        return await Self.drain(
+            manager.enumeratorForMaterializedItems(), locationID: locationID, timeout: 30)
             .map(\.identifier)
     }
 
     func pendingItems(locationID: String) async -> [PendingItem]? {
         guard let manager = try? await Self.manager(locationID) else { return nil }
-        return await Self.drain(manager.enumeratorForPendingItems(), timeout: 30)
+        return await Self.drain(
+            manager.enumeratorForPendingItems(), locationID: locationID, timeout: 30)
     }
 
     // MARK: Eviction
@@ -331,9 +333,9 @@ struct FileProviderReplica: ReplicaControlling {
     /// Pages an enumerator to its end and returns each item's identifier, `isUploading`
     /// and `isDownloading`, under a deadline of its own: the enumerator is the system's,
     /// it is answered from the replica, and a wedged one must never stall a
-    /// change-detection cycle.
+    /// change-detection cycle. `locationID` starts the line a failed page logs.
     private static func drain(
-        _ enumerator: NSFileProviderEnumerator, timeout: TimeInterval
+        _ enumerator: NSFileProviderEnumerator, locationID: String, timeout: TimeInterval
     ) async -> [PendingItem] {
         let deadline = Date().addingTimeInterval(timeout)
         var items: [PendingItem] = []
@@ -349,7 +351,7 @@ struct FileProviderReplica: ReplicaControlling {
                 page = next
             case .failed(let error):
                 Log.agent.error(
-                    "replica enumeration failed: \(error.localizedDescription, privacy: .public)")
+                    "\(locationID, privacy: .public): replica enumeration failed: \(error.localizedDescription, privacy: .public)")
                 return items
             }
         }
