@@ -3,9 +3,9 @@ import Config
 import Secrets
 import SSHProcess
 
-/// Which keychain items are deleted when a location stops naming them: on `remove`, on a
-/// `set` of the host, user, port or identity, whether its change is saved or not, and on
-/// an `add` that fails after its collect connection (docs/design/cli.md).
+/// Which keychain items are deleted when a location stops naming them (docs/design/cli.md):
+/// on `remove`, on a `set` that moves a location to another account, key or route, whether
+/// its change is saved or not, and on an `add` that fails after its collect connection.
 ///
 /// Items are keyed on what `ssh -G` resolves, never on a location (docs/design/secrets.md),
 /// so one item answers every location that resolves to the same account or offers the same
@@ -18,11 +18,12 @@ import SSHProcess
 /// the location and of each hop it reaches its server through. When that cannot be read
 /// for a remaining location, every item still in question is kept, since that location
 /// might use any of them. A kept item no remaining location names is recorded on the one
-/// that can or might use it, so it goes with the last of them. The items a location named
-/// before a `set` are decided the same way, with that location, under its new settings,
-/// among the remaining ones, and so are the items the collect connection of an `add` that
-/// failed used, or of a `set` whose change could not be saved, against the locations as
-/// they were before it.
+/// that can use it, in its `secrets`, or on the one that might, in its `secretsInQuestion`,
+/// so it goes with the last of them; an item in either list counts as named. The items a
+/// location named before a `set` are decided the same way, with that location, under its
+/// new settings, among the remaining ones, and so are the items the collect connection of
+/// an `add` that failed used, or of a `set` whose change could not be saved, against the
+/// locations as they were before it.
 public enum KeychainCleanup {
 
     /// What one remaining location can be answered from.
@@ -39,12 +40,17 @@ public enum KeychainCleanup {
         public var deletions: [String] = []
         /// The items that stay, each with the sentence `-v` prints for it.
         public var kept: [Kept] = []
-        /// By location id, the kept items a remaining location might be answered from and
-        /// does not name: the ones its resolution spells out or an identity file's tokens
-        /// could expand to, and, when its resolution cannot be read, every item still in
-        /// question. They go into its `secrets`, so each item is deleted with the last
-        /// location that might use it instead of outliving it.
+        /// By location id, the kept items a remaining location can be answered from and
+        /// does not name: the ones its resolution spells out. They go into its `secrets`,
+        /// so each item is deleted with the last location that uses it instead of
+        /// outliving it.
         public var records: [String: [String]] = [:]
+        /// By location id, the kept items a remaining location might be answered from and
+        /// does not name: a passphrase an identity file's tokens could expand to the path
+        /// of, and, when its resolution cannot be read, every item still in question. They
+        /// go into its `secretsInQuestion`, so each is deleted with the last location that
+        /// might use it.
+        public var recordsInQuestion: [String: [String]] = [:]
 
         public struct Kept: Equatable, Sendable {
             public var item: String
@@ -57,16 +63,18 @@ public enum KeychainCleanup {
         }
 
         public init(
-            deletions: [String] = [], kept: [Kept] = [], records: [String: [String]] = [:]
+            deletions: [String] = [], kept: [Kept] = [], records: [String: [String]] = [:],
+            recordsInQuestion: [String: [String]] = [:]
         ) {
             self.deletions = deletions
             self.kept = kept
             self.records = records
+            self.recordsInQuestion = recordsInQuestion
         }
     }
 
     /// Decides every item in `named` against `remaining`, the locations `config.json`
-    /// still holds. A location keeps what it names, as it always has; `reach` is asked
+    /// still holds. A location keeps what either of its lists names; `reach` is asked
     /// about a location only while some item is still undecided, so the keychain step of a
     /// `remove` whose items another location names, or that leaves no location behind,
     /// resolves nothing.
@@ -80,17 +88,22 @@ public enum KeychainCleanup {
         for account in undecided {
             if let owner = remaining.first(where: { $0.secrets.contains(account) }) {
                 kept[account] = "\(owner.displayName) names it"
+            } else if let owner = remaining.first(where: {
+                $0.secretsInQuestion.contains(account)
+            }) {
+                kept[account] = "\(owner.displayName) might use it"
             }
         }
         undecided.subtract(kept.keys)
 
         var records: [String: [String]] = [:]
+        var recordsInQuestion: [String: [String]] = [:]
         for location in remaining where !undecided.isEmpty {
             switch await reach(location) {
             case .unknown(let why):
                 for account in undecided.sorted() {
                     kept[account] = why
-                    records[location.id, default: []].append(account)
+                    recordsInQuestion[location.id, default: []].append(account)
                 }
                 undecided.removeAll()
             case .known(let reachable):
@@ -98,16 +111,21 @@ public enum KeychainCleanup {
                     guard let key = SecretKey(account: account), reachable.includes(key) else {
                         continue
                     }
-                    kept[account] = "\(location.displayName) can use it"
                     undecided.remove(account)
-                    records[location.id, default: []].append(account)
+                    if reachable.keys.contains(key) {
+                        kept[account] = "\(location.displayName) can use it"
+                        records[location.id, default: []].append(account)
+                    } else {
+                        kept[account] = "\(location.displayName) might use it"
+                        recordsInQuestion[location.id, default: []].append(account)
+                    }
                 }
             }
         }
         return Plan(
             deletions: undecided.sorted(),
             kept: kept.keys.sorted().map { Plan.Kept(item: $0, reason: kept[$0]!) },
-            records: records)
+            records: records, recordsInQuestion: recordsInQuestion)
     }
 
     // MARK: what a location reaches

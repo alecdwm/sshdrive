@@ -69,6 +69,12 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
     public var remotePath: String?
     /// Keychain item keys: "password:<user>@<hostname>:<port>", "passphrase:<keypath>".
     public var secrets: [String]
+    /// Keychain items kept for this location because it might use them and `ssh -G` could
+    /// not show whether it does: it failed, a `ProxyCommand` runs an `ssh` of its own, or
+    /// an identity file's `%` tokens or `${…}` variables could expand to the item's path
+    /// (docs/design/cli.md). Spelled as `secrets` is, and named by this location as
+    /// `secrets` is when an item is deleted.
+    public var secretsInQuestion: [String]
     /// Set by `add` when only the key agent could authenticate (docs/design/secrets.md).
     public var agentDependent: Bool
     public var cacheTTL: CacheTTL
@@ -90,6 +96,7 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
         sshOptions: [String] = [],
         remotePath: String? = nil,
         secrets: [String] = [],
+        secretsInQuestion: [String] = [],
         agentDependent: Bool = false,
         cacheTTL: CacheTTL = .oneHour,
         permissions: PermissionsMode = .mode,
@@ -108,6 +115,7 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
         self.sshOptions = sshOptions
         self.remotePath = remotePath
         self.secrets = secrets
+        self.secretsInQuestion = secretsInQuestion
         self.agentDependent = agentDependent
         self.cacheTTL = cacheTTL
         self.permissions = permissions
@@ -135,6 +143,8 @@ public struct Location: Codable, Equatable, Sendable, Identifiable {
         sshOptions = try c.decodeIfPresent([String].self, forKey: .sshOptions) ?? []
         remotePath = try c.decodeIfPresent(String.self, forKey: .remotePath)
         secrets = try c.decodeIfPresent([String].self, forKey: .secrets) ?? []
+        secretsInQuestion =
+            try c.decodeIfPresent([String].self, forKey: .secretsInQuestion) ?? []
         agentDependent = try c.decodeIfPresent(Bool.self, forKey: .agentDependent) ?? false
         cacheTTL = try c.decodeIfPresent(CacheTTL.self, forKey: .cacheTTL) ?? .oneHour
         permissions = try c.decodeIfPresent(PermissionsMode.self, forKey: .permissions) ?? .mode

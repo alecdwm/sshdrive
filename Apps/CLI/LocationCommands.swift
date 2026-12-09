@@ -215,6 +215,11 @@ struct Show: ParsableCommand {
         }
         let secrets = report["secrets"] as? [String] ?? []
         print("  Auth       \(secrets.isEmpty ? "no stored secrets" : secrets.joined(separator: ", "))")
+        let inQuestion = report["secretsInQuestion"] as? [String] ?? []
+        if !inQuestion.isEmpty {
+            print("  Might use  \(inQuestion.joined(separator: ", "))"
+                + " (kept because ssh -G could not show whether this location uses them)")
+        }
         print("  State      domain \(report["domain"] as? String ?? "")"
             + "   \(report["state"] as? String ?? "")"
             + "   mount \(report["mount"] as? String ?? "")")

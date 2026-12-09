@@ -7,18 +7,19 @@ import SSHProcess
 
 extension KeychainCleanup {
 
-    /// The keychain step of `sshdrive remove`, of a `set` of the host, user, port or
-    /// identity, whether its change is saved or not, and of an `add` that fails after its
-    /// collect connection (docs/design/cli.md): deletes what `plan` allows of `named`
-    /// against every location `config.json` holds; records each kept item on the location
-    /// that can use it; and answers what it deleted and what it kept. An item the keychain
-    /// does not hold is neither. `command` names the command in the log.
+    /// The keychain step of `sshdrive remove`, of a `set` that moves a location to another
+    /// account, key or route, whether its change is saved or not, and of an `add` that fails
+    /// after its collect connection (docs/design/cli.md): deletes what `plan` allows of
+    /// `named` against every location `config.json` holds; records each kept item on the
+    /// location that can use it, in its `secrets`, or on the one that might, in its
+    /// `secretsInQuestion`; and answers what it deleted and what it kept. An item the
+    /// keychain does not hold is neither. `command` names the command in the log.
     ///
     /// `releasing` is the location that stops naming `named`: the one a `set` has just
-    /// moved to another account or key. It is asked about them first, with the settings it
-    /// has now, and the write that records what it keeps takes the rest out of its
-    /// `secrets`. It names all of them until that write: a failure before it leaves no
-    /// item that no location names, and a write that fails deletes nothing.
+    /// moved to another account, key or route. It is asked about them first, with the
+    /// settings it has now, and the write that records what it keeps takes the rest out of
+    /// both its lists. It names all of them until that write: a failure before it leaves
+    /// no item that no location names, and a write that fails deletes nothing.
     ///
     /// `resolver` is the command's own, so a location the command has resolved already is
     /// not resolved again.
@@ -49,6 +50,7 @@ extension KeychainCleanup {
         if let releasing, let index = remaining.firstIndex(where: { $0.id == releasing }) {
             var released = remaining.remove(at: index)
             released.secrets.removeAll { items.contains($0) }
+            released.secretsInQuestion.removeAll { items.contains($0) }
             remaining.insert(released, at: 0)
         }
 
@@ -56,17 +58,26 @@ extension KeychainCleanup {
             await resolver.reach(of: location)
         }
 
-        if !plan.records.isEmpty || releasing != nil {
+        if !plan.records.isEmpty || !plan.recordsInQuestion.isEmpty || releasing != nil {
             let records = plan.records
+            let recordsInQuestion = plan.recordsInQuestion
             do {
                 try await manager.mutateConfiguration { file in
                     for index in file.locations.indices {
                         let id = file.locations[index].id
-                        guard id == releasing || records[id] != nil else { continue }
+                        guard id == releasing || records[id] != nil || recordsInQuestion[id] != nil
+                        else { continue }
                         var secrets = Set(file.locations[index].secrets)
-                        if id == releasing { secrets.subtract(items) }
+                        var inQuestion = Set(file.locations[index].secretsInQuestion)
+                        if id == releasing {
+                            secrets.subtract(items)
+                            inQuestion.subtract(items)
+                        }
                         secrets.formUnion(records[id] ?? [])
+                        inQuestion.formUnion(recordsInQuestion[id] ?? [])
                         file.locations[index].secrets = secrets.sorted()
+                        file.locations[index].secretsInQuestion =
+                            inQuestion.subtracting(secrets).sorted()
                     }
                 }
             } catch {

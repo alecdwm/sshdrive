@@ -99,6 +99,18 @@ final class ConfigStoreTests: XCTestCase {
         XCTAssertEqual(location.backend, .sftp)
         XCTAssertTrue(location.helper)
         XCTAssertFalse(location.mounted)
+        XCTAssertEqual(location.secretsInQuestion, [])
+    }
+
+    func testRoundTripsTheItemsALocationHasInQuestion() throws {
+        let (store, directory) = temporaryStore()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let location = Location(
+            host: "far", secrets: ["password:alec@far:22"],
+            secretsInQuestion: ["password:alec@nas:22", "passphrase:/Users/alec/.ssh/id_nas"])
+        try store.mutate { $0.locations.append(location) }
+        store.invalidate()
+        XCTAssertEqual(try store.load().locations, [location])
     }
 
     func testDisplayNameFallsBackToHost() {

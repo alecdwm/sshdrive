@@ -71,19 +71,36 @@ final class KeychainCleanupTests: XCTestCase {
         XCTAssertEqual(plan.deletions, [denPassword])
         XCTAssertEqual(plan.kept, [.init(item: nasPassword, reason: "nas-docs can use it")])
         XCTAssertEqual(plan.records, [docs.id: [nasPassword]])
+        XCTAssertEqual(plan.recordsInQuestion, [:])
     }
 
-    /// An item a pattern could name is recorded too: the location might use it, and
-    /// nothing else would delete it once that location goes.
-    func testAPassphraseATokenCouldNameIsKeptAndRecorded() async {
+    /// An item a pattern could name is recorded in question: the location might use it,
+    /// and nothing else would delete it once that location goes.
+    func testAPassphraseATokenCouldNameIsKeptInQuestion() async {
         let item = "passphrase:/Users/alec/.ssh/alec@nas.example"
         let den = location("den", host: "den")
         let plan = await KeychainCleanup.plan(named: [item], remaining: [den]) { _ in
             self.reachable("alec", "den.example", files: ["/Users/alec/.ssh/%r@%h"])
         }
         XCTAssertEqual(plan.deletions, [])
-        XCTAssertEqual(plan.kept, [.init(item: item, reason: "den can use it")])
-        XCTAssertEqual(plan.records, [den.id: [item]])
+        XCTAssertEqual(plan.kept, [.init(item: item, reason: "den might use it")])
+        XCTAssertEqual(plan.records, [:])
+        XCTAssertEqual(plan.recordsInQuestion, [den.id: [item]])
+    }
+
+    /// An item a remaining location has in question keeps it, as one it names does.
+    func testAnItemAnotherLocationHasInQuestionIsKeptWithNoResolution() async {
+        var asked = 0
+        let far = Location(nickname: "far", host: "far", secretsInQuestion: [nasPassword])
+        let plan = await KeychainCleanup.plan(named: [nasPassword], remaining: [far]) { _ in
+            asked += 1
+            return .unknown("not asked")
+        }
+        XCTAssertEqual(plan.deletions, [])
+        XCTAssertEqual(plan.kept, [.init(item: nasPassword, reason: "far might use it")])
+        XCTAssertEqual(plan.records, [:])
+        XCTAssertEqual(plan.recordsInQuestion, [:])
+        XCTAssertEqual(asked, 0, "no ssh -G when the lists settle it")
     }
 
     /// What is still in question is recorded on the location that cannot be read, which
@@ -111,8 +128,8 @@ final class KeychainCleanupTests: XCTestCase {
                 .init(item: nasPassword, reason: unknown),
                 .init(item: bastionPassword, reason: unknown),
             ])
-        XCTAssertEqual(
-            plan.records, [den.id: [denPassword], broken.id: [nasPassword, bastionPassword]])
+        XCTAssertEqual(plan.records, [den.id: [denPassword]])
+        XCTAssertEqual(plan.recordsInQuestion, [broken.id: [nasPassword, bastionPassword]])
         XCTAssertEqual(asked, ["den", "broken"], "nothing is left to ask the third about")
     }
 
