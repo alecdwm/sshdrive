@@ -110,7 +110,8 @@ public actor RemoteWriter {
         /// local content, was renamed beside the original and the destination was left
         /// alone. The caller returns the **remote** item and then evicts it, because the
         /// system believes whatever version a `modifyItem` reply carries (measured on
-        /// macOS 26.4, 2026-09-04).
+        /// macOS 26.4, 2026-09-04). The copy's path is still in the in-flight set: the
+        /// caller writes the copy's row and then calls `releaseConflictCopy(_:)`.
         case conflicted(
             copy: RelativePath, copyAttributes: SFTPFileAttributes, remote: SFTPFileAttributes)
     }
@@ -124,7 +125,9 @@ public actor RemoteWriter {
     /// in-flight set and the differ skips dirty paths in it (docs/design/writes.md). It also
     /// serialises two saves of one file in quick succession, so the second
     /// `modifyItem`'s conflict check runs against the first's result rather than racing
-    /// it, and it is what tells a live temp file from a stale one.
+    /// it, and it is what tells a live temp file from a stale one. A conflict copy's path
+    /// joins it before the rename that places the copy and leaves it when the caller has
+    /// written the copy's row, because until then the name is on the server with no row.
     private var inFlight: Set<Data> = []
     /// Temp files this process currently has open, by path bytes. A temp name in here is
     /// live; any other of ours is stale by definition (docs/design/writes.md).
@@ -169,6 +172,14 @@ public actor RemoteWriter {
         for continuation in waiters.removeValue(forKey: path.bytes) ?? [] {
             continuation.resume()
         }
+    }
+
+    /// Takes a conflict copy's path out of the in-flight set, once the caller has written
+    /// the copy's row. Until then a listing, a sweep hit or a helper event that reaches
+    /// the copy skips it rather than writing a row of its own for the name, which the
+    /// caller's row would then collide with.
+    public func releaseConflictCopy(_ copy: RelativePath) {
+        leave(copy)
     }
 
     // MARK: Names
@@ -288,7 +299,13 @@ public actor RemoteWriter {
                     "\(self.locationID, privacy: .public): conflict on \(path.description, privacy: .public): base \(base.size, privacy: .public)-\(base.mtime, privacy: .public)-\(base.generation, privacy: .public), server \(existing.size, privacy: .public)-\(existing.mtime, privacy: .public)-\(currentGeneration, privacy: .public)"
                 )
                 let copy = try await divertToConflictCopy(temporary, beside: path)
-                let copyAttributes = try await transport.lstat(copy)
+                let copyAttributes: SFTPFileAttributes
+                do {
+                    copyAttributes = try await transport.lstat(copy)
+                } catch {
+                    leave(copy)
+                    throw error
+                }
                 return .conflicted(
                     copy: copy, copyAttributes: copyAttributes, remote: existing)
             }
@@ -368,6 +385,10 @@ public actor RemoteWriter {
     /// Tries the conflict copy's name and then the same name with a counter, until
     /// `place` takes one. `place` must refuse a name that is taken, with the bare
     /// `FAILURE` a non-overwriting `rename`, a `symlink` or a `mkdir` answers.
+    ///
+    /// Each name joins the in-flight set before `place` puts it on the server, and the
+    /// one taken stays there for the caller to release with `releaseConflictCopy(_:)`. A
+    /// name already in the set is another copy being placed, and counts as taken.
     private func placeConflictCopy(
         beside path: RelativePath, place: (RelativePath) async throws -> Void
     ) async throws -> RelativePath {
@@ -384,6 +405,8 @@ public actor RemoteWriter {
                 name = ext.isEmpty ? "\(stem) \(attempt + 1)" : "\(stem) \(attempt + 1).\(ext)"
             }
             let candidate = try parent.appending(component: name)
+            guard !inFlight.contains(candidate.bytes) else { continue }
+            inFlight.insert(candidate.bytes)
             do {
                 try await place(candidate)
                 Log.agent.notice(
@@ -391,8 +414,12 @@ public actor RemoteWriter {
                 )
                 return candidate
             } catch let error as SFTPError {
+                leave(candidate)
                 guard case .failure = error else { throw error }
                 continue
+            } catch {
+                leave(candidate)
+                throw error
             }
         }
         throw SFTPError.failure("Could not name a conflict copy beside \(path.description)")
@@ -401,7 +428,8 @@ public actor RemoteWriter {
     /// Writes bytes from the Mac beside `path` as its conflict copy, through a temp file,
     /// and leaves `path` alone: a file created or reimported at a name the server holds,
     /// whose content may be the user's own (docs/design/writes.md). Returns the copy and
-    /// its `lstat`.
+    /// its `lstat`, with the copy's path still in the in-flight set for the caller to
+    /// release with `releaseConflictCopy(_:)` once it has written the copy's row.
     public func uploadConflictCopy(
         beside path: RelativePath,
         mode: UInt32,
@@ -426,13 +454,19 @@ public actor RemoteWriter {
             throw error
         }
         try? await transport.setstat(copy, mode: mode, mtime: modificationDate)
-        return (copy, try await transport.lstat(copy))
+        do {
+            return (copy, try await transport.lstat(copy))
+        } catch {
+            leave(copy)
+            throw error
+        }
     }
 
     /// A link from the Mac that cannot take `path` - the server's link there has another
     /// target, or another item holds the name - kept as a link of its own beside it,
     /// under the conflict copy's name. The target passes the same lexical check as
-    /// `makeSymlink`.
+    /// `makeSymlink`. The copy's path is still in the in-flight set when this returns, as
+    /// `uploadConflictCopy` leaves it.
     public func symlinkConflictCopy(
         target: String, beside path: RelativePath, roots: SymlinkPolicy.Roots
     ) async throws -> (copy: RelativePath, attributes: SFTPFileAttributes) {
@@ -446,18 +480,29 @@ public actor RemoteWriter {
         let copy = try await placeConflictCopy(beside: path) { candidate in
             try await self.transport.symlink(target: checked, at: candidate)
         }
-        return (copy, try await transport.lstat(copy))
+        do {
+            return (copy, try await transport.lstat(copy))
+        } catch {
+            leave(copy)
+            throw error
+        }
     }
 
     /// A directory from the Mac whose name the server holds with another kind of item,
-    /// made beside it under the conflict copy's name.
+    /// made beside it under the conflict copy's name. The copy's path is still in the
+    /// in-flight set when this returns, as `uploadConflictCopy` leaves it.
     public func makeDirectoryConflictCopy(
         beside path: RelativePath, mode: UInt32
     ) async throws -> (copy: RelativePath, attributes: SFTPFileAttributes) {
         let copy = try await placeConflictCopy(beside: path) { candidate in
             try await self.transport.mkdir(candidate, mode: mode)
         }
-        return (copy, try await transport.lstat(copy))
+        do {
+            return (copy, try await transport.lstat(copy))
+        } catch {
+            leave(copy)
+            throw error
+        }
     }
 
     // MARK: The rename-semantics probe

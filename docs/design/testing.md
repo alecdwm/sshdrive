@@ -605,6 +605,7 @@ fault they apply.
 | D20 | A create at a name the server holds is the server's item |
 | D21 | A create the server's item cannot answer goes beside it |
 | D22 | `remove` says what each mode does with a change not uploaded |
+| D23 | A conflict copy's row is the save's to write |
 
 ### E - the index
 

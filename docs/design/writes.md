@@ -132,6 +132,13 @@ So every path with an upload in flight sits in a per-location **in-flight set**:
 - it serialises two saves of one file in quick succession, so the second `modifyItem`'s conflict
   check runs against the first's result rather than racing it.
 
+A [conflict copy](#conflicts) is a name of ours as well. Its path joins the set before the rename
+that places it and leaves once the copy's row is written. In between, the name is on the server
+with no row, and a listing that reached it - the one a helper event asks for within a second of
+the rename - would write a row of its own under a new identifier. The copy's row would then be a
+second row at that path, which the index refuses, and the save would fail `.cannotSynchronize`
+(`D23`).
+
 ## Conflicts
 
 A save conflicts when the `lstat`'s size or mtime, **or the row's `generation`**, differs from the
@@ -146,9 +153,11 @@ On a conflict the agent:
 
 1. Renames the temp file, which already holds the local content, to
    `<name> (conflicted copy from <Mac name> <date>).<ext>` beside it. `<Mac name>` is this Mac's
-   `LocalHostName`, since it is the Mac's content being set aside.
+   `LocalHostName`, since it is the Mac's content being set aside. The copy's path is in the
+   [in-flight set](#the-in-flight-set) from before the rename until its row is written.
 2. Returns the remote item as current.
-3. Records a working-set anchor for the new sibling, and logs.
+3. Writes the new sibling's row with a working-set anchor, takes its path out of the in-flight set,
+   and logs.
 4. Calls `NSFileProviderManager.evictItem(identifier:)` on the item, so the next open downloads the
    remote content. The call is retried with a doubling backoff from 0.25 s and given up after seven
    attempts, logging either way.

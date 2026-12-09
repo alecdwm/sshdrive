@@ -1079,6 +1079,183 @@ extension AgentScenarios {
             #expect(try await runtime.row(identifier: shadow.identifier) == nil)
         }
 
+        // MARK: - D23: a conflict copy's row is the save's to write
+
+        /// **D23** (`MQ-087`) - a listing that runs while a conflict copy is landing
+        /// leaves the copy's name to the save.
+        ///
+        /// The copy is renamed into place, `lstat`ed, and only then given a row, and a
+        /// listing of its directory can run in between: at tier 2 the helper reports the
+        /// rename within a second and asks for exactly that listing. A listing that wrote a
+        /// row of its own for the name, under a new identifier, would make the save's row
+        /// collide with it (`UNIQUE constraint failed: items.path`); the save would fail
+        /// `.cannotSynchronize`, which the system holds until the agent signals it resolved
+        /// (`MQ-087`), and a retry before any listing had recorded the remote version would
+        /// meet the same conflict and leave a second copy of the same edit. So the copy's
+        /// path is in the in-flight set from before the rename until its row is written, as
+        /// an upload's own path is (`D6`).
+        ///
+        /// The save is held at the `lstat` of its copy, the directory is listed, and the
+        /// save goes on.
+        @Test func d23AListingWhileAConflictCopyLandsLeavesItsRowToTheSave() async throws {
+            let harness = try AgentHarness()
+            let (fake, wire, runtime, directory) = try await Self.noteInDocs(harness)
+            let (identifier, row) = try await runtime.identifier(forPath: "Docs/note.txt")
+
+            // The server moved under the user.
+            let remoteBytes = Data("the server's own newer bytes".utf8)
+            try await fake.apply(
+                .write(path: try RelativePath(string: "Docs/note.txt"), contents: remoteBytes))
+
+            wire.holdLstat(ofPathsContaining: "conflicted copy from")
+            let localBytes = Data("the local edit that must not be lost".utf8)
+            let save = Task {
+                try await runtime.modifyItem(
+                    identifier: identifier,
+                    changedFields: [.contents],
+                    baseVersion: row.contentVersion,
+                    newParentIdentifier: nil,
+                    newFilename: nil,
+                    newExtendedAttributes: nil,
+                    contents: try Self.handle(harness, name: "d23-local", bytes: localBytes))
+            }
+            let copy = try await Self.heldCopy(wire, runtime)
+
+            // A listing of the directory, as a helper event or a sweep hit asks for one.
+            let sequenceBefore = try await runtime.currentSequence()
+            let cycle = await runtime.listOne(Data("Docs".utf8))
+            #expect(cycle.failure == nil, "D23: the listing itself went through")
+            #expect(
+                try await Self.rows(runtime, at: copy).isEmpty,
+                "D23: the copy's row is the save's to write, and the listing left it")
+            let carried = try await runtime.workingSetChanges(since: sequenceBefore)
+            #expect(
+                carried.items.isEmpty && carried.deleted.isEmpty,
+                "D23: and nothing reached the working set from the listing")
+
+            wire.release(.lstat)
+            let saved = try await save.value
+            #expect(saved.evictAfterReply, "D23: the save made its conflict copy and returned")
+            #expect(
+                saved.snapshot.size == Int64(remoteBytes.count),
+                "D23: the remote item is what the save returned")
+            try await Self.expectOneCopy(
+                runtime, fake, at: copy, holding: localBytes, in: directory)
+        }
+
+        /// **D23** (`MQ-089`) - the conflict copy a reimport makes is placed the same way.
+        ///
+        /// A file offered back from disk with an edit the server never saw goes beside the
+        /// server's item as a conflict copy (`D17`), through the same placement, so it
+        /// sits in the in-flight set until its row is written too.
+        @Test func d23AReimportsConflictCopyIsPlacedTheSameWay() async throws {
+            let harness = try AgentHarness()
+            let (fake, wire, runtime, directory) = try await Self.noteInDocs(harness)
+            let row = try await runtime.identifier(forPath: "Docs/note.txt").row
+
+            wire.holdLstat(ofPathsContaining: "conflicted copy from")
+            let localBytes = Data("an edit made on the Mac".utf8)
+            let offer = Task {
+                try await runtime.createItem(
+                    parentIdentifier: directory, filename: "note.txt", isDirectory: false,
+                    symlinkTarget: nil, modificationDate: row.mtime + 60,
+                    mayAlreadyExist: true,
+                    contents: try Self.handle(harness, name: "d23-reimport", bytes: localBytes))
+            }
+            let copy = try await Self.heldCopy(wire, runtime)
+
+            let cycle = await runtime.listOne(Data("Docs".utf8))
+            #expect(cycle.failure == nil, "D23: the listing itself went through")
+            #expect(
+                try await Self.rows(runtime, at: copy).isEmpty,
+                "D23: the reimport's copy is the reimport's to write")
+
+            wire.release(.lstat)
+            let offered = try await offer.value
+            #expect(offered.madeConflictCopy, "D23: the edit went beside the server's item")
+            #expect(offered.snapshot?.identifier == row.identifier)
+            try await Self.expectOneCopy(
+                runtime, fake, at: copy, holding: localBytes, in: directory)
+        }
+
+        /// `Docs/note.txt` on the server and in the index, behind an `InterposingTransport`.
+        static func noteInDocs(_ harness: AgentHarness) async throws
+            -> (FakeTransport, InterposingTransport, LocationRuntime, String)
+        {
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            try await fake.apply(
+                .createDirectory(path: try RelativePath(string: "Docs"), mode: 0o755))
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "Docs/note.txt"),
+                    contents: Data("draft".utf8), mode: 0o644))
+            let wire = InterposingTransport(fake)
+            let runtime = try harness.makeRuntime(location: location, transport: wire)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (directory, _) = try await runtime.identifier(forPath: "Docs")
+            _ = try await runtime.enumerateItems(container: directory, pageToken: nil)
+            return (fake, wire, runtime, directory)
+        }
+
+        /// The conflict copy a write is held at: on the server, `lstat`ed, with no row yet,
+        /// and in the in-flight set.
+        static func heldCopy(
+            _ wire: InterposingTransport, _ runtime: LocationRuntime
+        ) async throws -> String {
+            #expect(
+                await Self.waitUntil { !wire.arrivals(of: .lstat).isEmpty },
+                "the write should be held at its conflict copy's lstat")
+            let copy = try #require(wire.arrivals(of: .lstat).first)
+            #expect(copy.hasPrefix("Docs/note (conflicted copy from "))
+            #expect(
+                await runtime.writerInFlightPaths().contains(Data(copy.utf8)),
+                "D23: the copy's path is in the in-flight set while it has no row")
+            return copy
+        }
+
+        static func rows(_ runtime: LocationRuntime, at path: String) async throws -> [IndexItem] {
+            try await runtime.dumpIndex().filter { $0.path == Data(path.utf8) }
+        }
+
+        /// One copy on the server, holding the local bytes, with one row and the anchor the
+        /// write gave it; the set empty again, and the next listing quiet about the copy.
+        static func expectOneCopy(
+            _ runtime: LocationRuntime, _ fake: FakeTransport, at copy: String,
+            holding bytes: Data, in directory: String
+        ) async throws {
+            let copyRow = try #require(
+                try await rows(runtime, at: copy).first, "D23: the copy has its row")
+            #expect(copyRow.parent == directory)
+            let named = try await runtime.dumpIndex().filter {
+                String(decoding: $0.path, as: UTF8.self).contains("conflicted copy from")
+            }
+            #expect(named.count == 1, "D23: one row for one copy")
+            let onServer = try await fake.readdir(try RelativePath(string: "Docs")).filter {
+                String(decoding: $0.name, as: UTF8.self).contains("conflicted copy from")
+            }
+            #expect(onServer.count == 1, "D23: one copy on the server")
+            #expect(
+                try await fake.read(try RelativePath(string: copy), offset: 0, length: nil)
+                    == bytes,
+                "D23: the copy holds the local bytes")
+            #expect(
+                try await runtime.dumpAnchors(limit: 50).contains {
+                    $0.identifier == copyRow.identifier && $0.kind == .modified
+                },
+                "D23: the copy's anchor is the write's")
+            #expect(
+                await runtime.writerInFlightPaths().isEmpty,
+                "D23: the copy leaves the set once its row is written")
+            let quiet = await runtime.listOne(Data("Docs".utf8))
+            #expect(
+                !quiet.changed.contains { $0.identifier == copyRow.identifier },
+                "D23: the next listing finds the copy's row in place")
+            #expect(try await rows(runtime, at: copy).map(\.identifier) == [copyRow.identifier])
+        }
+
         // MARK: - G10: the transfer scheduler
 
         /// **G10** (`MQ-031`, `MQ-032`) - four at once, foreground first, the window split.
@@ -1396,7 +1573,7 @@ extension AgentScenarios {
 final class InterposingTransport: SFTPTransport, @unchecked Sendable {
 
     enum Operation: String, Sendable {
-        case read, setstat, rename, posixRename, writeExclusive
+        case read, setstat, rename, posixRename, writeExclusive, lstat
     }
 
     struct Arrival: Sendable {
@@ -1412,6 +1589,7 @@ final class InterposingTransport: SFTPTransport, @unchecked Sendable {
     private var _arrivals: [Arrival] = []
     private var _windows: [Int] = []
     private var missWatch: (path: String, body: @Sendable () -> Void)?
+    private var lstatFragment: String?
 
     init(_ inner: any SFTPTransport) { self.inner = inner }
 
@@ -1428,6 +1606,17 @@ final class InterposingTransport: SFTPTransport, @unchecked Sendable {
         lock.lock()
         releasedOperations.insert(operation)
         heldOperations.remove(operation)
+        lock.unlock()
+    }
+
+    /// Holds every `lstat` of a path whose name contains `fragment`, until
+    /// `release(.lstat)`. Every other `lstat` - the conflict check's, a listing's of its
+    /// own directory - goes straight through, and only the held ones are recorded.
+    func holdLstat(ofPathsContaining fragment: String) {
+        lock.lock()
+        lstatFragment = fragment
+        heldOperations.insert(.lstat)
+        releasedOperations.remove(.lstat)
         lock.unlock()
     }
 
@@ -1489,6 +1678,9 @@ final class InterposingTransport: SFTPTransport, @unchecked Sendable {
     func realpath(_ path: RelativePath) async throws -> String { try await inner.realpath(path) }
 
     func lstat(_ path: RelativePath) async throws -> SFTPFileAttributes {
+        if let fragment = lock.withLock({ lstatFragment }), path.description.contains(fragment) {
+            try await waitIfHeld(.lstat, path.description)
+        }
         do {
             return try await inner.lstat(path)
         } catch {
