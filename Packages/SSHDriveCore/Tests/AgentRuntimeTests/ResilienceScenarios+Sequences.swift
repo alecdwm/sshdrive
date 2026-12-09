@@ -58,9 +58,10 @@ extension AgentScenarios.ResilienceScenarios {
                 locationID: locationID)
             // What the system holds: the items it was given, under their identifiers.
             let held = try await Self.openDocsAndPlaceTheReplica(harness)
-            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
-            // The backup goes once the agent has stopped, which waits out one being written.
+            // The damage and the backup's removal wait for the agent to stop, which waits out
+            // a backup being written.
             try await harness.restartAgent(whileStopped: {
+                try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
                 try? FileManager.default.removeItem(at: backupURL)
             })
 
@@ -133,9 +134,10 @@ extension AgentScenarios.ResilienceScenarios {
             let identifier = try await old.identifier(forPath: "notes.txt").identifier
             try harness.replica.placeInMount(
                 "notes.txt", identifier: identifier, locationID: locationID)
-            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
-            // The backup goes once the agent has stopped, which waits out one being written.
+            // The damage and the backup's removal wait for the agent to stop, which waits out
+            // a backup being written.
             try await harness.restartAgent(whileStopped: {
+                try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
                 try? FileManager.default.removeItem(at: backupURL)
             })
 
@@ -170,7 +172,6 @@ extension AgentScenarios.ResilienceScenarios {
                 .identifier
             try harness.replica.placeInMount(
                 "notes.txt", identifier: identifier, locationID: locationID)
-            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
             let path = indexURL.path
             let files = FileManager.default
             harness.base.readerPeers.setOnClose {
@@ -178,9 +179,11 @@ extension AgentScenarios.ResilienceScenarios {
             }
             harness.replica.stageDisconnect(
                 locationID: locationID, reason: "SSH Drive's background agent is not running.")
-            // The backup goes once the agent has stopped, which waits out one being written.
+            // The damage and the backup's removal wait for the agent to stop, which waits out
+            // a backup being written.
             await #expect(throws: (any Error).self, "R40: the location did not start") {
                 try await harness.restartAgent(whileStopped: {
+                    try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
                     try? FileManager.default.removeItem(at: backupURL)
                 })
             }
