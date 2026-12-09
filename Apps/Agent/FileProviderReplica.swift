@@ -21,11 +21,19 @@ import XPCProtocols
 /// crosses the seam as fields, never as a verdict, and `CacheEvictor` logs it and moves on.
 struct FileProviderReplica: ReplicaControlling {
 
-    static func manager(_ locationID: String) throws -> NSFileProviderManager {
-        let domain = NSFileProviderDomain(
-            identifier: NSFileProviderDomainIdentifier(rawValue: locationID),
-            displayName: locationID)
-        guard let manager = NSFileProviderManager(for: domain) else {
+    /// A manager for the domain as the system has it. The manager keeps the domain
+    /// object it was made from, and a `disconnect(reason:options:)` or `reconnect()`
+    /// through it registers the domain again under that object's `displayName`: one made
+    /// from the identifier alone renames the mount to `SSHDrive-<UUID>`. The system's own
+    /// domain carries the location's nickname (gotcha 28).
+    static func manager(_ locationID: String) async throws -> NSFileProviderManager {
+        let identifier = NSFileProviderDomainIdentifier(rawValue: locationID)
+        guard
+            let domain = try await NSFileProviderManager.domains().first(where: {
+                $0.identifier == identifier
+            }),
+            let manager = NSFileProviderManager(for: domain)
+        else {
             throw SSHDriveAgentError.unknownDomain.asNSError(
                 "The system has no domain \(locationID).")
         }
@@ -106,13 +114,13 @@ struct FileProviderReplica: ReplicaControlling {
     // MARK: The two enumerators the system keeps for us
 
     func materializedIdentifiers(locationID: String) async -> [String]? {
-        guard let manager = try? Self.manager(locationID) else { return nil }
+        guard let manager = try? await Self.manager(locationID) else { return nil }
         return await Self.drain(manager.enumeratorForMaterializedItems(), timeout: 30)
             .map(\.identifier)
     }
 
     func pendingItems(locationID: String) async -> [PendingItem]? {
-        guard let manager = try? Self.manager(locationID) else { return nil }
+        guard let manager = try? await Self.manager(locationID) else { return nil }
         return await Self.drain(manager.enumeratorForPendingItems(), timeout: 30)
     }
 
@@ -120,7 +128,7 @@ struct FileProviderReplica: ReplicaControlling {
 
     func evict(locationID: String, identifier: String) async -> [String: Any] {
         let manager: NSFileProviderManager
-        do { manager = try Self.manager(locationID) } catch { return describe(error: error) }
+        do { manager = try await Self.manager(locationID) } catch { return describe(error: error) }
         let error: Error? = await withCheckedContinuation { continuation in
             manager.evictItem(identifier: NSFileProviderItemIdentifier(identifier)) { error in
                 continuation.resume(returning: error)
@@ -135,7 +143,7 @@ struct FileProviderReplica: ReplicaControlling {
     // MARK: The user-visible file
 
     func userVisibleURL(locationID: String, identifier: String) async throws -> URL {
-        let manager = try Self.manager(locationID)
+        let manager = try await Self.manager(locationID)
         return try await withCheckedThrowingContinuation { continuation in
             manager.getUserVisibleURL(for: NSFileProviderItemIdentifier(identifier)) {
                 url, error in
@@ -214,7 +222,7 @@ struct FileProviderReplica: ReplicaControlling {
     // MARK: The synchronisation barriers
 
     func stabilize(locationID: String) async throws -> [String: Any] {
-        let manager = try Self.manager(locationID)
+        let manager = try await Self.manager(locationID)
         let start = Date()
         try await withCheckedThrowingContinuation {
             (continuation: CheckedContinuation<Void, Error>) in
@@ -240,7 +248,7 @@ struct FileProviderReplica: ReplicaControlling {
     /// operations on a domain added with `NSFileProviderDomainTestingModeInteractive`; on
     /// any other domain it fails, and the error is the answer worth recording.
     func testingOperations(locationID: String, run: Bool) async throws -> [String: Any] {
-        let manager = try Self.manager(locationID)
+        let manager = try await Self.manager(locationID)
         let operations = try manager.listAvailableTestingOperations()
         var report: [String: Any] = ["available": operations.map { Self.describe(operation: $0) }]
         guard run, !operations.isEmpty else { return report }
