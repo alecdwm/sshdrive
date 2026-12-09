@@ -78,7 +78,7 @@ Two tests check one direction each:
 
 | Test | Fails when |
 |---|---|
-| `QuirkCatalogueTests` (`SystemModelTests`) | an `MQ` id that `SystemModel`'s quirk table reads is not a row of [macos.md](macos.md), or a modelled id has no measurement covering a supported version |
+| `QuirkCatalogueTests` (`SystemModelTests`) | an `MQ` id that `SystemModel`'s quirk table reads is not a row of [macos.md](macos.md), a modelled id has no measurement covering a supported version, a row whose `26.4` cell is `—` is modelled on that column without a `confidence:` note, or the delays the model takes from `MQ-088` and `MQ-089` are not their rows' |
 | `ServerProfileScenarios` (`ServerModelTests`) | an `SQ` id that `ServerModel` keys a rule on is not a row of [servers.md](servers.md), a profile cites an id no rule implements, or a handful of measured values in the profiles differ from the rows |
 
 Nothing checks the other direction: a row no model reads, an id cited in a doc comment, or the

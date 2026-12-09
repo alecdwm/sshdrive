@@ -7,7 +7,7 @@ import SystemModel
 /// **Suite A - the working set, anchors and enumeration**
 /// (docs/design/testing.md).
 ///
-/// Nine scenarios, all of them on Linux with nothing attached: a real index, the shipping
+/// Ten scenarios, all of them on Linux with nothing attached: a real index, the shipping
 /// `ProviderCore`, and a fileproviderd built out of `docs/quirks/macos.md`. `A2` is the
 /// 0.1.2 regression and is the reason the whole harness exists.
 ///
@@ -357,5 +357,73 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertTrue(listing.didFinish)
         XCTAssertNil(listing.finishedUpTo)
         XCTAssertEqual(domain.replica.count, 0, "and the system ingests nothing from it")
+    }
+
+    // MARK: A11 - A listing refused `.cannotSynchronize` waits for the signal
+
+    /// A pinned directory holding a subdirectory nothing has listed, whose listing the
+    /// agent refuses `.cannotSynchronize`, as it refuses one the account cannot read. The
+    /// agent has no row for what the subdirectory holds until it can read it.
+    ///
+    /// `MQ-088`: the eager pass lists it once, and from then on it sits in the pending set
+    /// as a download with no error. `MQ-087`: nothing lists it again - not an hour, a
+    /// working-set signal, `signalErrorResolved(.serverUnreachable)` or another eager pass
+    /// - until `signalErrorResolved(.cannotSynchronize)`, which lists it once, 15-66 ms
+    /// later. A listing that fails again is held again. Once the cause has gone, the next
+    /// signal lists it, its file comes down and it leaves the pending set. When the agent
+    /// sends the signal is `G17` in `AgentRuntimeTests`.
+    func testA11_AListingRefusedCannotSynchronizeWaitsForTheSignal() throws {
+        let harness = try ScenarioHarness()
+        let documents = try harness.serverCreatesDirectory("Documents")
+        let locked = try harness.serverCreatesDirectory(
+            "Locked", identifier: "id-Locked", parent: documents)
+        let domain = try harness.addDomain()
+        domain.openFolder()
+        domain.openFolder(harness.id(documents))
+        harness.agent.listingFailures[locked] = .cannotSynchronize
+        let retryDelay = harness.system.quirks.duration(.cannotSynchronizeRetryDelay)
+        let listings = {
+            domain.calls.filter { $0 == .enumerateItems(container: locked, page: nil) }.count
+        }
+
+        try harness.agent.pin(identifier: documents)
+        domain.signalWorkingSet()
+        domain.runEagerPass()
+        XCTAssertEqual(listings(), 1, "MQ-028: the eager pass lists the subdirectory")
+        XCTAssertEqual(
+            domain.pendingItems,
+            [
+                PendingSetItem(
+                    identifier: harness.id(locked), isUploading: false, isDownloading: true)
+            ],
+            "MQ-088: the held listing is pending as a download, with no error")
+
+        harness.system.advance(60 * 60)
+        domain.signalWorkingSet()
+        domain.signalErrorResolved(.serverUnreachable)
+        harness.system.advance(60)
+        domain.runEagerPass()
+        XCTAssertEqual(listings(), 1, "MQ-087: nothing else lists it again")
+
+        domain.signalErrorResolved(.cannotSynchronize)
+        harness.system.advance(retryDelay - 0.001)
+        XCTAssertEqual(listings(), 1)
+        harness.system.advance(0.001)
+        XCTAssertEqual(listings(), 2, "MQ-088: once, 15-66 ms after the signal")
+        harness.system.advance(60 * 60)
+        domain.runEagerPass()
+        XCTAssertEqual(listings(), 2, "MQ-087: a listing that fails again is held again")
+        XCTAssertEqual(domain.pendingItems.map(\.identifier), [harness.id(locked)])
+
+        harness.agent.listingFailures[locked] = nil
+        let inside = try harness.serverCreates("inside.txt", in: locked, identifier: "id-inside")
+        domain.signalErrorResolved(.cannotSynchronize)
+        harness.system.advance(retryDelay)
+        domain.runEagerPass()
+        XCTAssertEqual(listings(), 3)
+        XCTAssertEqual(domain.pendingItems, [], "MQ-088: it left the pending set")
+        XCTAssertTrue(
+            try XCTUnwrap(domain.replica.item(harness.id(inside))).isDownloaded,
+            "MQ-028: and the file it holds came down")
     }
 }

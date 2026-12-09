@@ -154,6 +154,101 @@ final class LifecycleScenarios: XCTestCase {
         XCTAssertEqual(harness.finderListing(), ["keep.txt"], "MQ-011: the file is kept")
     }
 
+    // MARK: C9 - a reimport settles each item by its reply
+
+    /// `reimportItems(below:)` on a listed directory holding a file that came down, one
+    /// that came down and has since changed on the server, one still dataless, a dataless
+    /// one whose server copy has gone, and a subdirectory with a file of its own.
+    ///
+    /// `MQ-089`: the system offers the directory and then what it holds below it as
+    /// creates with `mayAlreadyExist`, each parent before its children, with the bytes of
+    /// a file that came down and none for a dataless one. The reply settles each item: the
+    /// server's item replaces the disk's and leaves it downloaded or dataless as it was,
+    /// `shouldFetchContent` brings the server's bytes 20 ms later, and no item takes the
+    /// file off the disk. Nothing is left pending, and once every item is answered the
+    /// system lists the root, the directory and the subdirectory again. What the agent
+    /// answers is `D17` in `AgentRuntimeTests`.
+    func testC9_AReimportSettlesEachItemByItsReply() throws {
+        let harness = try ScenarioHarness()
+        let work = try harness.serverCreatesDirectory("Work")
+        let read = try harness.serverCreates("read.txt", in: work, identifier: "id-read")
+        let changed = try harness.serverCreates("changed.txt", in: work, identifier: "id-changed")
+        let dataless = try harness.serverCreates(
+            "dataless.txt", in: work, identifier: "id-dataless")
+        let gone = try harness.serverCreates("gone.txt", in: work, identifier: "id-gone")
+        let sub = try harness.serverCreatesDirectory("Sub", identifier: "id-Sub", parent: work)
+        let deep = try harness.serverCreates("deep.txt", in: sub, identifier: "id-deep")
+        let domain = try harness.addDomain()
+        domain.openFolder()
+        domain.openFolder(harness.id(work))
+        domain.openFolder(harness.id(sub))
+        harness.finder.read(harness.id(read))
+        harness.finder.read(harness.id(changed))
+        try harness.serverDeletes(gone)
+
+        var offered: [ItemTemplate] = []
+        let writer = harness.writer
+        let displayName = harness.displayName
+        harness.agent.onReimport = { template in
+            offered.append(template)
+            // The server's copy moved on after it came down: the agent answers with the
+            // server's item and asks for its bytes (docs/design/writes.md).
+            guard template.filename == "changed.txt",
+                let row = try? writer.item(identifier: changed)
+            else { return nil }
+            let view = ItemView(snapshot: row.snapshot, rootDisplayName: displayName)
+            return .success(CreatedItem(item: view, shouldFetchContent: true))
+        }
+        let fetchDelay = harness.system.quirks.duration(.shouldFetchContentFetchDelay)
+        let fetchOfChanged = ModelCall.fetchContents(identifier: changed, foreground: false)
+        let callsBefore = domain.calls.count
+
+        domain.reimportItems(below: harness.id(work))
+
+        let order = offered.map(\.filename)
+        XCTAssertEqual(order.first, "Work", "MQ-089: the directory first")
+        XCTAssertEqual(
+            Set(order),
+            ["Work", "read.txt", "changed.txt", "dataless.txt", "gone.txt", "Sub", "deep.txt"])
+        XCTAssertLessThan(
+            try XCTUnwrap(order.firstIndex(of: "Sub")),
+            try XCTUnwrap(order.firstIndex(of: "deep.txt")), "a parent before its children")
+        XCTAssertTrue(offered.allSatisfy(\.mayAlreadyExist))
+        XCTAssertEqual(
+            Set(offered.filter(\.contentsOffered).map(\.filename)), ["read.txt", "changed.txt"],
+            "MQ-089: the bytes of a file that came down, and none for a dataless one")
+
+        XCTAssertNil(domain.replica.item(harness.id(gone)), "MQ-089: no item takes it off the disk")
+        XCTAssertTrue(try XCTUnwrap(domain.replica.item(harness.id(read))).isDownloaded)
+        XCTAssertFalse(try XCTUnwrap(domain.replica.item(harness.id(dataless))).isDownloaded)
+        XCTAssertFalse(try XCTUnwrap(domain.replica.item(harness.id(deep))).isDownloaded)
+
+        XCTAssertFalse(domain.calls.contains(fetchOfChanged))
+        harness.system.advance(fetchDelay - 0.001)
+        XCTAssertFalse(domain.calls.contains(fetchOfChanged))
+        harness.system.advance(0.001)
+        XCTAssertTrue(
+            domain.calls.contains(fetchOfChanged), "MQ-089: shouldFetchContent fetches it in 20 ms")
+        XCTAssertEqual(domain.fetchFailures, [])
+
+        XCTAssertFalse(domain.hasPendingWrites)
+        XCTAssertEqual(domain.pendingItems, [], "nothing is left pending")
+        let after = Array(domain.calls.dropFirst(callsBefore))
+        let listings = after.enumerated().compactMap { index, call -> (Int, String)? in
+            guard case .enumerateItems(let container, nil) = call else { return nil }
+            return (index, container)
+        }
+        XCTAssertEqual(
+            listings.map(\.1), [ProviderItemIdentifier.rootContainer.rawValue, work, sub],
+            "MQ-089: the root, the directory and its subdirectory are listed again")
+        let lastCreate = after.lastIndex {
+            if case .createItem = $0 { return true } else { return false }
+        }
+        XCTAssertLessThan(
+            try XCTUnwrap(lastCreate), try XCTUnwrap(listings.first?.0),
+            "once every item is answered")
+    }
+
     // MARK: H9 - a CLI command is a touch
 
     /// A location watched only from a terminal.

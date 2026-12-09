@@ -36,6 +36,9 @@ public final class ModelAgent: AgentChannel {
     public var enumerateItemsDelay: Double = 0
     /// Directory paging: how many rows one page carries.
     public var pageSize = 500
+    /// What a listing of this container answers, if anything but its rows. `A11` refuses
+    /// one `.cannotSynchronize`, as the agent refuses a directory the account cannot read.
+    public var listingFailures: [String: ProviderFailure] = [:]
 
     /// What the agent was asked, in order.
     public private(set) var calls: [String] = []
@@ -78,6 +81,9 @@ public final class ModelAgent: AgentChannel {
         calls.append("enumerateItems(\(container.rawValue),\(pageToken ?? "first"))")
         let answer: () -> Void = { [self] in
             guard isReachable else { return completion(.failure(.serverUnreachable)) }
+            if let failure = listingFailures[container.rawValue] {
+                return completion(.failure(failure))
+            }
             do {
                 let rows = try writer.children(ofParent: container.rawValue)
                 let offset = Int(pageToken ?? "0") ?? 0
@@ -234,6 +240,42 @@ public final class ModelAgent: AgentChannel {
         template: ItemTemplate, contents: FileHandle?, transferID: String,
         _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
     ) {
+        calls.append("createItem(\(template.filename))")
+        if template.mayAlreadyExist { return reimport(template: template, completion) }
+        createView(template: template) { completion($0.map { CreatedItem(item: $0) }) }
+    }
+
+    /// Scripted answers to a create offered with `mayAlreadyExist`, ahead of the default
+    /// in `reimport`. Returning nil takes the default.
+    public var onReimport: ((ItemTemplate) -> Result<CreatedItem, ProviderFailure>?)?
+
+    /// A create offered with `mayAlreadyExist` (docs/design/writes.md#reimported-items),
+    /// with the index standing for the server: a row of the same kind at the path is the
+    /// answer, a row of another kind is a collision, a file offered without contents with
+    /// no row is answered with no item, and anything else is the ordinary create. The
+    /// answers that need the server and the row to disagree, a fetch and a conflict copy,
+    /// are a scenario's to script through `onReimport`.
+    private func reimport(
+        template: ItemTemplate,
+        _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
+    ) {
+        guard isReachable else { return completion(.failure(.serverUnreachable)) }
+        if let scripted = onReimport?(template) { return completion(scripted) }
+        do {
+            let path = try pathBytes(
+                forChild: template.filename, of: template.parentIdentifier.rawValue)
+            if let row = try writer.item(path: path) {
+                let kind =
+                    template.isDirectory ? "directory" : (template.isSymlink ? "symlink" : "file")
+                guard row.type == kind else { return completion(.failure(.filenameCollision)) }
+                return completion(.success(CreatedItem(item: view(row))))
+            }
+            if !template.isDirectory, !template.isSymlink, !template.contentsOffered {
+                return completion(.success(CreatedItem(item: nil)))
+            }
+        } catch {
+            return completion(.failure(.cannotSynchronize))
+        }
         createView(template: template) { completion($0.map { CreatedItem(item: $0) }) }
     }
 
@@ -241,7 +283,6 @@ public final class ModelAgent: AgentChannel {
         template: ItemTemplate,
         _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
     ) {
-        calls.append("createItem(\(template.filename))")
         guard isReachable else { return completion(.failure(.serverUnreachable)) }
         if let scripted = onCreate?(template) { return completion(scripted) }
         if let target = template.symlinkTarget {

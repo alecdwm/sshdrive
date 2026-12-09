@@ -30,6 +30,26 @@ public struct PendingWrite: Equatable, Sendable {
     public var isCollisionRetry = false
 }
 
+/// One item of the set `enumeratorForPendingItems()` lists (`MQ-086`): an upload carries
+/// the item's `uploadingError`, and a download carries no error, which is all a held
+/// listing reports (`MQ-088`).
+public struct PendingSetItem: Equatable, Sendable {
+    public var identifier: ProviderItemIdentifier
+    public var isUploading: Bool
+    public var isDownloading: Bool
+    public var uploadingErrorCode: Int?
+
+    public init(
+        identifier: ProviderItemIdentifier, isUploading: Bool, isDownloading: Bool,
+        uploadingErrorCode: Int? = nil
+    ) {
+        self.identifier = identifier
+        self.isUploading = isUploading
+        self.isDownloading = isDownloading
+        self.uploadingErrorCode = uploadingErrorCode
+    }
+}
+
 /// One offer, as the model saw it go out and come back. A scenario reads the retry
 /// schedule off this rather than off a timer.
 public struct WriteOffer: Equatable, Sendable {
@@ -48,10 +68,25 @@ extension ModelDomain {
 
     /// The set the system's own pending-items enumerator lists. `MQ-014` keeps a
     /// collision-retried create out of it, which is why a standing `.filenameCollision`
-    /// is invisible to everything except the retry counter.
-    public var pendingIdentifiers: [ProviderItemIdentifier] {
-        queued.filter { !$0.isCollisionRetry }.map(\.identifier)
+    /// is invisible to everything except the retry counter. What is held after failing
+    /// `.cannotSynchronize` is in it (`MQ-087`): a write as an upload with its error, and
+    /// a listing as a download with none (`MQ-088`). confidence: measured on 27.2 alone,
+    /// for a save and a listing.
+    public var pendingItems: [PendingSetItem] {
+        let upload = { (write: PendingWrite) in
+            PendingSetItem(
+                identifier: write.identifier, isUploading: true, isDownloading: false,
+                uploadingErrorCode: self.replica.item(write.identifier)?.uploadingErrorCode)
+        }
+        let offered = queued.filter { !$0.isCollisionRetry }.map(upload)
+        guard quirks.bool(.heldListingIsAPendingDownload) else { return offered }
+        return offered + throttledWrites.map(upload)
+            + heldListings.map {
+                PendingSetItem(identifier: $0, isUploading: false, isDownloading: true)
+            }
     }
+
+    public var pendingIdentifiers: [ProviderItemIdentifier] { pendingItems.map(\.identifier) }
 
     public var hasPendingWrites: Bool { !queued.isEmpty }
 
@@ -102,7 +137,13 @@ extension ModelDomain {
         case .create:
             guard let template = write.template else { return }
             calls.append(.createItem(filename: template.filename, attempt: attempt))
-            service.createItem(template: template, contents: nil, transferID: "t-\(sequence)-\(attempt)") {
+            // A create that offers its contents hands over a file to read. The model keeps
+            // no bytes, so it is an empty one.
+            let contents =
+                template.contentsOffered ? FileHandle(forReadingAtPath: "/dev/null") : nil
+            service.createItem(
+                template: template, contents: contents, transferID: "t-\(sequence)-\(attempt)"
+            ) {
                 [weak self] result in
                 self?.finish(sequence: sequence, attempt: attempt, created: result)
             }
@@ -145,15 +186,39 @@ extension ModelDomain {
                 filename: write.filename, instance: instancesLaunched, failure: failure))
     }
 
-    /// A create's answer. Every create the model queues is one the user made, so its
-    /// answer always carries an item; no item would be the refusal only a reimported item
-    /// gets.
+    /// A create's answer (`MQ-089`). A returned item replaces the one on disk, and with
+    /// `shouldFetchContent` the system fetches the item's content straight after. No item
+    /// and no error removes the item from disk, a directory with all it holds; the
+    /// extension answers that only for an item offered with `mayAlreadyExist`, and the
+    /// reply was measured for a reimported dataless file. confidence: measured on 27.2
+    /// alone.
     private func finish(
         sequence: Int, attempt: Int, created: Result<CreatedItem, ProviderFailure>
     ) {
-        finish(
-            sequence: sequence, attempt: attempt,
-            result: created.flatMap { $0.item.map { .success($0) } ?? .failure(.noSuchItem) })
+        switch created {
+        case .failure(let failure):
+            finish(sequence: sequence, attempt: attempt, result: .failure(failure))
+        case .success(let reply):
+            guard let view = reply.item else {
+                removeFromDisk(sequence: sequence, attempt: attempt)
+                return
+            }
+            finish(sequence: sequence, attempt: attempt, result: .success(view))
+            if reply.shouldFetchContent {
+                clock.schedule(after: quirks.duration(.shouldFetchContentFetchDelay)) {
+                    [weak self] in self?.fetchContents(view.identifier, foreground: false)
+                }
+            }
+        }
+    }
+
+    private func removeFromDisk(sequence: Int, attempt: Int) {
+        guard let index = queued.firstIndex(where: { $0.sequence == sequence }) else { return }
+        let write = queued[index]
+        record(sequence: sequence, attempt: attempt, failure: nil)
+        queued.remove(at: index)
+        if quirks.bool(.reimportOffersEachItemAsACreate) { replica.remove(write.identifier) }
+        reimportAnswered(write, as: nil)
     }
 
     private func finish(
@@ -192,6 +257,7 @@ extension ModelDomain {
             // told about. The first retry has always been enough.
             settlingAfterModify.insert(view.identifier)
         }
+        if write.kind == .create { reimportAnswered(write, as: view.identifier) }
     }
 
     private func apply(failure: ProviderFailure, to write: PendingWrite) {
@@ -237,7 +303,9 @@ extension ModelDomain {
             // header documents it for both.
             replica.mutate(write.identifier) { $0.uploadingErrorCode = failure.appleErrorCode }
             queued.remove(at: index)
-            if failure == .cannotSynchronize { throttledWrites.append(write) }
+            if failure == .cannotSynchronize, quirks.bool(.cannotSynchronizeIsHeldUntilSignalled) {
+                throttledWrites.append(write)
+            }
         }
     }
 
@@ -257,16 +325,21 @@ extension ModelDomain {
         clock.schedule(after: delay) { [weak self] in self?.offer(sequence: write.sequence) }
     }
 
-    /// `MQ-087`: `signalErrorResolved(.cannotSynchronize)` retries every write held after
-    /// failing with it, once each, within 5 ms of the call, or within 70 ms when the
-    /// extension has to be launched for it. One that fails again is held again, and the
-    /// next signal retries it once more however often it has failed (`MQ-088`).
-    func retryThrottledWritesAfterErrorResolved() {
-        let held = throttledWrites
+    /// `MQ-087`: `signalErrorResolved(.cannotSynchronize)` retries every write and every
+    /// listing held after failing with it, once each, 15-66 ms after the call (`MQ-088`;
+    /// the model retries at the slowest of those). One that fails again is held again,
+    /// and the next signal retries it once more however often it has failed. confidence:
+    /// measured on 27.2 alone.
+    func retryHeldOperationsAfterErrorResolved() {
+        let delay = quirks.duration(.cannotSynchronizeRetryDelay)
+        let writes = throttledWrites
         throttledWrites.removeAll()
-        for write in held {
+        for write in writes {
             queued.append(write)
-            clock.schedule(after: 0.005) { [weak self] in self?.offer(sequence: write.sequence) }
+            clock.schedule(after: delay) { [weak self] in self?.offer(sequence: write.sequence) }
+        }
+        for container in heldListings {
+            clock.schedule(after: delay) { [weak self] in self?.retryHeldListing(container) }
         }
         clock.drain()
     }
