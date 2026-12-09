@@ -100,7 +100,7 @@ final class LifecycleScenarios: XCTestCase {
     }
 
     private func readerState(_ harness: ScenarioHarness) throws -> [String: Any] {
-        let url = try GroupContainer.readerStateURL(locationID: harness.locationID)
+        let url = try harness.container.readerStateURL(locationID: harness.locationID)
         let data = try Data(contentsOf: url)
         return try XCTUnwrap(JSONSerialization.jsonObject(with: data) as? [String: Any])
     }

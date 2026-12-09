@@ -2,9 +2,9 @@ import XCTest
 
 @testable import Config
 
-/// The seam described in docs/design/testing.md: on macOS the container is the app
-/// group's own, off Darwin it is a directory the test names, and the layout in
-/// docs/design/components.md is derived from whichever one answered.
+/// The container value (docs/design/components.md): the layout under whatever directory its
+/// locator answers, a container that has gone stays gone, and nothing in the package can
+/// look up the app group's own.
 final class GroupContainerTests: XCTestCase {
 
     private var directory: URL!
@@ -16,25 +16,24 @@ final class GroupContainerTests: XCTestCase {
     }
 
     override func tearDown() {
-        GroupContainer.resetLocator()
         try? FileManager.default.removeItem(at: directory)
         super.tearDown()
     }
 
-    func testAFixedLocatorPutsTheWholeLayoutUnderIt() throws {
-        GroupContainer.locator = FixedGroupContainerLocator(directory)
+    func testTheWholeLayoutIsUnderTheDirectory() throws {
+        let container = GroupContainer(directory: directory)
 
-        XCTAssertEqual(try GroupContainer.requireURL().path, directory.path)
-        XCTAssertEqual(try GroupContainer.configURL().lastPathComponent, "config.json")
+        XCTAssertEqual(try container.requireURL().path, directory.path)
+        XCTAssertEqual(try container.configURL().lastPathComponent, "config.json")
         XCTAssertEqual(
-            try GroupContainer.indexURL(locationID: "abc").path,
+            try container.indexURL(locationID: "abc").path,
             directory.appendingPathComponent("domains/abc/index.sqlite").path)
         XCTAssertEqual(
-            try GroupContainer.pinsURL(locationID: "abc").path,
+            try container.pinsURL(locationID: "abc").path,
             directory.appendingPathComponent("domains/abc/pins.json").path)
 
         // The per-domain directory is the agent's to create, and it lands inside.
-        let created = try GroupContainer.createDomainDirectory(locationID: "abc")
+        let created = try container.createDomainDirectory(locationID: "abc")
         var isDirectory: ObjCBool = false
         XCTAssertTrue(
             FileManager.default.fileExists(atPath: created.path, isDirectory: &isDirectory))
@@ -45,12 +44,12 @@ final class GroupContainerTests: XCTestCase {
     /// rather than create it again, so a task a finished test left behind cannot write
     /// into it.
     func testARemovedContainerStaysRemoved() throws {
-        GroupContainer.locator = FixedGroupContainerLocator(directory)
-        XCTAssertEqual(try GroupContainer.requireURL().path, directory.path)
+        let container = GroupContainer(directory: directory)
+        XCTAssertEqual(try container.requireURL().path, directory.path)
 
         try FileManager.default.removeItem(at: directory)
-        XCTAssertNil(GroupContainer.url)
-        XCTAssertThrowsError(try GroupContainer.createDomainDirectory(locationID: "abc")) {
+        XCTAssertNil(container.url)
+        XCTAssertThrowsError(try container.createDomainDirectory(locationID: "abc")) {
             XCTAssertTrue($0 is GroupContainer.ContainerError)
         }
         XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
@@ -78,41 +77,72 @@ final class GroupContainerTests: XCTestCase {
         func containerURL(forGroupIdentifier identifier: String) -> URL? { url }
     }
 
+    /// The agent's locator creates the container it finds missing, leaves one that is
+    /// there as it is, and answers no container for a process that has none.
+    func testTheAgentsLocatorCreatesAMissingContainer() throws {
+        let locator = CreatingGroupContainerLocator(AnsweringLocator(url: directory))
+        XCTAssertFalse(FileManager.default.fileExists(atPath: directory.path))
+
+        let found = locator.containerURL(forGroupIdentifier: GroupContainer.identifier)
+        XCTAssertEqual(found?.path, directory.path)
+        var isDirectory: ObjCBool = false
+        XCTAssertTrue(
+            FileManager.default.fileExists(atPath: directory.path, isDirectory: &isDirectory))
+        XCTAssertTrue(isDirectory.boolValue)
+
+        let config = directory.appendingPathComponent("config.json")
+        try Data("{}".utf8).write(to: config)
+        XCTAssertEqual(
+            locator.containerURL(forGroupIdentifier: GroupContainer.identifier)?.path,
+            directory.path)
+        XCTAssertEqual(try Data(contentsOf: config), Data("{}".utf8))
+
+        let none = CreatingGroupContainerLocator(FixedGroupContainerLocator(nil))
+        XCTAssertNil(none.containerURL(forGroupIdentifier: GroupContainer.identifier))
+    }
+
     /// No container is the honest answer for a process without the entitlement, and it is
     /// an error rather than a path nobody owns.
     func testNoContainerIsAnError() {
-        GroupContainer.locator = FixedGroupContainerLocator(nil)
-        XCTAssertNil(GroupContainer.url)
-        XCTAssertThrowsError(try GroupContainer.requireURL()) { error in
+        XCTAssertNil(GroupContainer.unavailable.url)
+        XCTAssertThrowsError(try GroupContainer.unavailable.requireURL()) { error in
             XCTAssertTrue(error is GroupContainer.ContainerError)
         }
     }
 
-    /// `SSHDRIVE_GROUP_CONTAINER` is what the Linux suite sets; unset means no container.
-    func testTheEnvironmentLocatorReadsTheVariable() {
-        XCTAssertEqual(EnvironmentGroupContainerLocator.variableName, "SSHDRIVE_GROUP_CONTAINER")
-        setenv(EnvironmentGroupContainerLocator.variableName, directory.path, 1)
-        defer { unsetenv(EnvironmentGroupContainerLocator.variableName) }
-
-        let locator = EnvironmentGroupContainerLocator()
-        XCTAssertEqual(
-            locator.containerURL(forGroupIdentifier: GroupContainer.identifier)?.path,
-            directory.path)
-        XCTAssertTrue(FileManager.default.fileExists(atPath: directory.path))
-
-        unsetenv(EnvironmentGroupContainerLocator.variableName)
-        XCTAssertNil(locator.containerURL(forGroupIdentifier: GroupContainer.identifier))
+    func testTheIdentifierIsTheAppGroup() {
+        XCTAssertEqual(GroupContainer.identifier, "RWGDZAYBM8.org.shirls.sshdrive")
     }
 
-    /// macOS keeps asking the app group and nothing else.
-    #if canImport(Darwin)
-        func testTheDefaultLocatorOnDarwinIsTheAppGroup() {
-            XCTAssertTrue(GroupContainer.defaultLocator is SystemGroupContainerLocator)
-            XCTAssertEqual(GroupContainer.identifier, "RWGDZAYBM8.org.shirls.sshdrive")
+    /// Nothing in the package looks up the app group's own container. The agent and the
+    /// extension do it in `Apps/`, and every container a test uses is a directory it names,
+    /// so no test on a Mac with the app installed can reach that app's `config.json` or
+    /// indexes. `containerURL(forSecurityApplicationGroupIdentifier:)` is the one call that
+    /// finds the container, and no source file of the package, test or not, makes it.
+    func testNothingInThePackageLooksUpTheAppGroupsContainer() throws {
+        let package = URL(fileURLWithPath: #filePath)
+            .deletingLastPathComponent()  // ConfigTests
+            .deletingLastPathComponent()  // Tests
+            .deletingLastPathComponent()  // SSHDriveCore
+        // In two halves, so that this file's own code does not contain it.
+        let lookup = "forSecurityApplication" + "GroupIdentifier"
+        var scanned = 0
+        var callers: [String] = []
+        for top in ["Sources", "Tests"] {
+            let files = try XCTUnwrap(
+                FileManager.default.enumerator(
+                    at: package.appendingPathComponent(top), includingPropertiesForKeys: nil))
+            for case let file as URL in files where file.pathExtension == "swift" {
+                scanned += 1
+                let code = try String(contentsOf: file, encoding: .utf8)
+                    .split(separator: "\n")
+                    .filter { !$0.trimmingCharacters(in: .whitespaces).hasPrefix("//") }
+                if code.contains(where: { $0.contains(lookup) }) {
+                    callers.append(String(file.path.dropFirst(package.path.count + 1)))
+                }
+            }
         }
-    #else
-        func testTheDefaultLocatorOffDarwinIsTheEnvironment() {
-            XCTAssertTrue(GroupContainer.defaultLocator is EnvironmentGroupContainerLocator)
-        }
-    #endif
+        XCTAssertGreaterThan(scanned, 100, "the scan did not find the package's sources")
+        XCTAssertEqual(callers, [])
+    }
 }

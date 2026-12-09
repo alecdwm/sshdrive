@@ -260,11 +260,9 @@ final class WorkingSetFallbackTests: XCTestCase {
     /// `doctor` reads the extension's state from a file the extension writes, so the path
     /// is part of the contract between two processes that never meet.
     func testTheReaderStateFileSitsBesideTheIndex() throws {
-        guard let index = try? GroupContainer.indexURL(locationID: "abc"),
-            let state = try? GroupContainer.readerStateURL(locationID: "abc")
-        else {
-            throw XCTSkip("no app group container in this test environment")
-        }
+        let container = GroupContainer(directory: directory)
+        let index = try container.indexURL(locationID: "abc")
+        let state = try container.readerStateURL(locationID: "abc")
         XCTAssertEqual(state.deletingLastPathComponent(), index.deletingLastPathComponent())
         XCTAssertEqual(state.lastPathComponent, "reader-state.json")
     }

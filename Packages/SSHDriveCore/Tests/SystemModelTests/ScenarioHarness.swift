@@ -15,6 +15,8 @@ final class ScenarioHarness {
     let locationID: String
     let displayName: String
     let directory: URL
+    /// The group container, `directory`: the harness's own, handed to the extension's reader.
+    let container: GroupContainer
     let clock: VirtualClock
     let writer: IndexWriter
     let agent: ModelAgent
@@ -35,9 +37,9 @@ final class ScenarioHarness {
         self.directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sshdrive-scenario-\(UUID().uuidString)", isDirectory: true)
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-        GroupContainer.locator = FixedGroupContainerLocator(directory)
-        _ = try GroupContainer.createDomainDirectory(locationID: locationID)
-        self.writer = try IndexWriter(path: try GroupContainer.indexURL(locationID: locationID).path)
+        self.container = GroupContainer(directory: directory)
+        _ = try container.createDomainDirectory(locationID: locationID)
+        self.writer = try IndexWriter(path: try container.indexURL(locationID: locationID).path)
         _ = try writer.ensureRoot()
         self.clock = VirtualClock()
         self.agent = ModelAgent(writer: writer, displayName: displayName, clock: clock)
@@ -45,7 +47,6 @@ final class ScenarioHarness {
     }
 
     deinit {
-        GroupContainer.resetLocator()
         try? FileManager.default.removeItem(at: directory)
     }
 
@@ -65,6 +66,7 @@ final class ScenarioHarness {
         let displayName = nickname ?? self.displayName
         let clock = self.clock
         let agent = self.agent
+        let container = self.container
         let override = self.workingSetEnumeratorOverride
         let domain = try system.addDomain(
             identifier: locationID, displayName: displayName,
@@ -73,7 +75,8 @@ final class ScenarioHarness {
             modelDomain.workingSetEnumeratorOverride = override
             modelDomain.trashAnswerOverride = trashAnswerOverride
             let reader = IndexReaderStore(
-                locationID: locationID, rootDisplayName: displayName, clock: clock)
+                locationID: locationID, rootDisplayName: displayName, container: container,
+                clock: clock)
             return ProviderService(
                 domainIdentifier: locationID, displayName: displayName, reader: reader,
                 agent: agent, signalling: modelDomain)

@@ -24,12 +24,15 @@ import Logging
 ///
 /// A write in this container can block on file coordination for minutes - a `config.json`
 /// write took three (measured 2026-09-04) - and no choice of subdirectory avoids it. So
-/// the blocking I/O runs off the agent's actors (`Apps/Agent/ConfigAccess.swift`) and
-/// every File Provider call is bounded (`Apps/Agent/Deadline.swift`).
+/// the blocking I/O runs off the agent's actors (`AgentRuntime/ConfigAccess.swift`) and
+/// every File Provider call is bounded (`AgentRuntime/Deadline.swift`).
 ///
-/// A container is a value, and the agent carries the one it was made with
-/// (`AgentEnvironment.container`) to everything it does. A scenario's agent therefore works
-/// in that scenario's container and nowhere else, a task it left parked included.
+/// A container is a value, and each process is handed the one it uses: the agent carries
+/// its own in `AgentEnvironment.container`, and the extension gives its own to
+/// `IndexReaderStore`. Both are the app group's own, which only `Apps/` can look up
+/// (`GroupContainerLocating`), so no test can reach the installed app's `config.json` or
+/// indexes. A scenario hands everything a directory of its own, and works in it and
+/// nowhere else, a task it left parked included.
 public struct GroupContainer: Sendable {
     public static let identifier = "RWGDZAYBM8.org.shirls.sshdrive"
 
@@ -106,8 +109,8 @@ public struct GroupContainer: Sendable {
         try domainURL(locationID: locationID).appendingPathComponent("capabilities.json")
     }
 
-    /// Creates the per-domain directory. Only the agent calls this; the extension never
-    /// writes anything in the container.
+    /// Creates the per-domain directory. Only the agent calls this; the extension writes
+    /// only into a directory the agent has made (`readerStateURL`, and the index's `-shm`).
     ///
     /// `domains/` and `domains/<id>/` are created one level at a time, and the container
     /// never is: it is its locator's to create, and creating it here would bring back a
@@ -127,70 +130,5 @@ public struct GroupContainer: Sendable {
             }
         }
         return url
-    }
-
-    // MARK: The process-wide container
-
-    /// How the process-wide container is found. On macOS this is the app-group
-    /// entitlement's own answer and nothing else; off Darwin it is
-    /// `SSHDRIVE_GROUP_CONTAINER`, so the package's tests can point it at a temp directory
-    /// (`Sources/Config/GroupContainerLocating.swift`).
-    #if canImport(Darwin)
-        public static let defaultLocator: any GroupContainerLocating = SystemGroupContainerLocator()
-    #else
-        public static let defaultLocator: any GroupContainerLocating =
-            EnvironmentGroupContainerLocator()
-    #endif
-
-    nonisolated(unsafe) private static var currentLocator: any GroupContainerLocating =
-        defaultLocator
-
-    public static var locator: any GroupContainerLocating {
-        get { currentLocator }
-        set { currentLocator = newValue }
-    }
-
-    /// Restores `defaultLocator`. For tests; nothing in the product replaces the locator.
-    public static func resetLocator() { currentLocator = defaultLocator }
-
-    /// The process-wide container, for the File Provider extension. The agent carries its
-    /// own in `AgentEnvironment` and never looks here.
-    public static var current: GroupContainer { GroupContainer(locator: currentLocator) }
-
-    public static var url: URL? { current.url }
-
-    public static func requireURL() throws -> URL { try current.requireURL() }
-
-    public static func configURL() throws -> URL { try current.configURL() }
-
-    public static func domainsURL() throws -> URL { try current.domainsURL() }
-
-    public static func domainURL(locationID: String) throws -> URL {
-        try current.domainURL(locationID: locationID)
-    }
-
-    public static func indexURL(locationID: String) throws -> URL {
-        try current.indexURL(locationID: locationID)
-    }
-
-    public static func indexBackupURL(locationID: String) throws -> URL {
-        try current.indexBackupURL(locationID: locationID)
-    }
-
-    public static func pinsURL(locationID: String) throws -> URL {
-        try current.pinsURL(locationID: locationID)
-    }
-
-    public static func readerStateURL(locationID: String) throws -> URL {
-        try current.readerStateURL(locationID: locationID)
-    }
-
-    public static func capabilitiesURL(locationID: String) throws -> URL {
-        try current.capabilitiesURL(locationID: locationID)
-    }
-
-    @discardableResult
-    public static func createDomainDirectory(locationID: String) throws -> URL {
-        try current.createDomainDirectory(locationID: locationID)
     }
 }
