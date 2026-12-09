@@ -309,6 +309,11 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.lock(); _disconnected[locationID] = reason; lock.unlock()
     }
 
+    /// A reconnect someone other than this agent made.
+    public func stageReconnect(locationID: String) {
+        lock.lock(); _disconnected[locationID] = nil; lock.unlock()
+    }
+
     /// No manager for this domain: it is being added or removed.
     public func setUnmanaged(_ locationID: String, _ value: Bool = true) {
         lock.lock()

@@ -87,6 +87,9 @@ public actor DomainManager {
     /// timer that takes it (`WakeWatch`). Both exist once the system observers do.
     private var wakeWatch: WakeWatch?
     private var wakeWatchTimer: Task<Void, Never>?
+    /// The look at the system's domains that lifts a disconnect the agent did not make
+    /// (`lookAtTheDomains`), started with the system observers.
+    private var domainLookTimer: Task<Void, Never>?
     /// How often the wake path has run, and the last time it did and why, for
     /// `sshdrive debug power`.
     private var wakePathRuns = 0
@@ -246,7 +249,8 @@ public actor DomainManager {
     }
 
     /// Sleep and wake, the network path gate, and the screen-unlock re-arm, all pointed
-    /// at this agent.
+    /// at this agent, and the agent's own two looks: at its clocks, and at the system's
+    /// domains.
     ///
     /// Named and separate because it is the whole of the wiring between the three system
     /// observers and the three handlers, and because a harness installs it without paying
@@ -264,6 +268,7 @@ public actor DomainManager {
             unlocked: { [weak self] in await self?.screenUnlocked() },
             locked: {})
         startWakeWatch()
+        startDomainLook()
     }
 
     public func configuration() async throws -> ConfigFile {
@@ -696,6 +701,8 @@ public actor DomainManager {
         rechecks.removeAll()
         wakeWatchTimer?.cancel()
         wakeWatchTimer = nil
+        domainLookTimer?.cancel()
+        domainLookTimer = nil
 
         await withTaskGroup(of: Void.self) { group in
             for detector in detectors { group.addTask { await detector.stop() } }
@@ -1323,7 +1330,8 @@ public actor DomainManager {
     ///
     /// The system is asked only when the answer may have moved under the agent - the
     /// agent starting a runtime, an `add(domain)` (which lifts a disconnect), a connection
-    /// coming up, a request arriving for a domain the agent disconnected - or when what the
+    /// coming up, a request arriving for a domain the agent disconnected, the agent's look
+    /// at the domains finding one in a state the agent did not put it in - or when what the
     /// gate wants differs from what the agent last did. Each failed attempt asks the gate,
     /// and nothing more while the answer stays the same.
     ///
@@ -1393,6 +1401,53 @@ public actor DomainManager {
         } catch {
             Log.agent.error(
                 "\(locationID, privacy: .public): disconnect(reason:) failed: \(error, privacy: .public)")
+        }
+    }
+
+    /// How often the agent asks the system for its domains (`lookAtTheDomains`).
+    public static let domainLookSeconds: Double = 60
+
+    /// Starts the look at the domains, once. Its timer counts sleep, as the wake watch's
+    /// does.
+    private func startDomainLook() {
+        guard domainLookTimer == nil else { return }
+        let clock = environment.clock
+        domainLookTimer = Task { [weak self] in
+            while !Task.isCancelled {
+                await clock.sleep(continuousSeconds: Self.domainLookSeconds)
+                guard !Task.isCancelled, let self else { return }
+                await self.lookAtTheDomains()
+            }
+        }
+    }
+
+    /// One look at the system's domains, which settles every domain of a running location
+    /// the system holds in a state the agent did not put it in.
+    ///
+    /// The extension disconnects its domain when a call to the agent fails, and nothing
+    /// else tells the agent: the system starts no extension for a disconnected domain, so
+    /// no request arrives (`MQ-091`), and a connection that never dropped runs no reconnect
+    /// sequence. Such a disconnect is lifted here while the location's gate has no stop
+    /// that disconnects; the agent's own is left as it is, and one of the agent's that the
+    /// system no longer holds is made again.
+    public func lookAtTheDomains() async {
+        let replica = environment.replica
+        let domains: [ReplicaDomain]
+        do {
+            domains = try await Deadline.run(
+                "listing the File Provider domains", clock: environment.clock
+            ) {
+                try await replica.domains()
+            }
+        } catch {
+            Log.agent.error(
+                "cannot read the domain list to look for a disconnect: \(error, privacy: .public)")
+            return
+        }
+        for domain in domains where gates[domain.identifier] != nil {
+            let disconnectedByUs = disconnectReasons[domain.identifier] != nil
+            guard domain.isDisconnected != disconnectedByUs else { continue }
+            await settleDomainConnection(locationID: domain.identifier, askingTheSystem: true)
         }
     }
 

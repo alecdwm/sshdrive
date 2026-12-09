@@ -78,12 +78,14 @@ A disconnect without `.temporary` is the kind Apple's header keeps for a log-out
 dump` calls it `permanently disconnected`, and Finder draws a "Delete “SSH Drive”…" button beside
 its reason (MQ-091).
 
-Every call then returns `.serverUnreachable`. The next successful XPC connection reconnects and
-lifts the disconnect. `sshdrive doctor` checks the login item and prints the same instruction.
+While the domain is disconnected the system answers every request for it itself and starts no
+extension (MQ-091), so no extension finds the agent again. The agent lifts the disconnect: when
+it starts a runtime, and at its look at the domains every minute while it runs
+([offline](offline.md#when-disconnectreason-is-used)). `sshdrive doctor` checks the login item
+and prints the same instruction.
 
 The agent disconnects a domain too, while its location is stopped on something only the user can
-end, and lifts an extension's disconnect it finds when it starts
-([offline](offline.md#when-disconnectreason-is-used)). The system starts no extension for a
+end ([offline](offline.md#when-disconnectreason-is-used)). The system starts no extension for a
 disconnected domain (MQ-091), so a new instance never meets the agent's disconnect. An instance
 that was already running and gets a reply reconnects the domain, and the agent disconnects it
 again at the next request that reaches it.
