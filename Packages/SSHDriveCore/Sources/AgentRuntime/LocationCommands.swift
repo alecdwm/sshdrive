@@ -255,7 +255,7 @@ public enum LocationCommands {
             // `add` must fail cleanly, without leaving a half-added location.
             await AgentCommandContext.manager.dropRuntime(locationID: created.id)
             _ = try? await AgentCommandContext.manager.removeDomain(for: created)
-            try? await AgentCommandContext.manager.mutateConfiguration { file in
+            _ = try? await AgentCommandContext.manager.mutateConfiguration { file in
                 file.locations.removeAll { $0.id == created.id }
             }
             if let url = try? container.domainURL(locationID: created.id) {

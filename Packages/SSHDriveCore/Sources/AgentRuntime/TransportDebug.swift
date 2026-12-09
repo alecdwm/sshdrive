@@ -124,7 +124,7 @@ public enum TransportDebug {
 
         let destination = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sshdrive-debug-fetch-\(UUID().uuidString)")
-        FileManager.default.createFile(atPath: destination.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
         let handle = try FileHandle(forWritingTo: destination)
         defer {
             try? handle.close()
@@ -242,7 +242,7 @@ public enum TransportDebug {
         let megabytes = Int(arguments["megabytes"] ?? "64") ?? 64
         let source = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sshdrive-debug-upload-\(UUID().uuidString)")
-        FileManager.default.createFile(atPath: source.path, contents: nil)
+        _ = FileManager.default.createFile(atPath: source.path, contents: nil)
         let writeHandle = try FileHandle(forWritingTo: source)
         let block = Data(count: 1024 * 1024)
         for _ in 0..<max(1, megabytes) { try writeHandle.write(contentsOf: block) }

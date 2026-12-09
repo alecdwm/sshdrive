@@ -220,7 +220,7 @@ final class OptionAssemblyTests: XCTestCase {
         let directory = ControlSocket.temporaryDirectory()
         let name = "sshdrive-nested-\(UUID().uuidString).sqlite-wal"
         let path = (directory as NSString).appendingPathComponent(name)
-        FileManager.default.createFile(atPath: path, contents: Data("not a socket".utf8))
+        _ = FileManager.default.createFile(atPath: path, contents: Data("not a socket".utf8))
         defer { try? FileManager.default.removeItem(atPath: path) }
 
         XCTAssertFalse(ControlSocket.isSocket(path))

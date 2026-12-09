@@ -357,34 +357,36 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     // MARK: ReplicaControlling
 
     public func domains() async throws -> [ReplicaDomain] {
-        lock.lock(); defer { lock.unlock() }
-        record(.domains)
-        return domainsWithTheirState()
+        lock.withLock {
+            record(.domains)
+            return domainsWithTheirState()
+        }
     }
 
     /// `MQ-051`: the same identifier with a new display name **renames in place**. The
     /// replica's materialized set, its pending set and its atimes are untouched, which is
     /// exactly what `P8` asserts. `MQ-091`: it also lifts a disconnect.
     public func addDomain(_ domain: ReplicaDomain, testingModes: [String]) async throws {
-        lock.lock()
-        record(
-            .addDomain(
-                identifier: domain.identifier, displayName: domain.displayName,
-                testingModes: testingModes))
-        let failure = _addFailure
-        _addFailure = nil
-        var added = domain
-        added.isDisconnected = false
-        if let index = _domains.firstIndex(where: { $0.identifier == domain.identifier }) {
-            _domains[index] = added
-        } else {
-            _domains.append(added)
+        let failure = lock.withLock { () -> (error: Error, landsAnyway: Bool)? in
+            record(
+                .addDomain(
+                    identifier: domain.identifier, displayName: domain.displayName,
+                    testingModes: testingModes))
+            let failure = _addFailure
+            _addFailure = nil
+            var added = domain
+            added.isDisconnected = false
+            if let index = _domains.firstIndex(where: { $0.identifier == domain.identifier }) {
+                _domains[index] = added
+            } else {
+                _domains.append(added)
+            }
+            _disconnected[domain.identifier] = nil
+            if let failure, !failure.landsAnyway {
+                _domains.removeAll { $0.identifier == domain.identifier }
+            }
+            return failure
         }
-        _disconnected[domain.identifier] = nil
-        if let failure, !failure.landsAnyway {
-            _domains.removeAll { $0.identifier == domain.identifier }
-        }
-        lock.unlock()
         if let failure { throw failure.error }
     }
 
@@ -401,13 +403,13 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     public func removeDomain(
         _ domain: ReplicaDomain, mode: DomainRemovalMode
     ) async throws -> String? {
-        lock.lock()
-        record(.removeDomain(identifier: domain.identifier, mode: mode))
-        _domains.removeAll { $0.identifier == domain.identifier }
-        _materialized[domain.identifier] = nil
-        _pending[domain.identifier] = nil
-        _disconnected[domain.identifier] = nil
-        lock.unlock()
+        lock.withLock {
+            record(.removeDomain(identifier: domain.identifier, mode: mode))
+            _domains.removeAll { $0.identifier == domain.identifier }
+            _materialized[domain.identifier] = nil
+            _pending[domain.identifier] = nil
+            _disconnected[domain.identifier] = nil
+        }
         return mode == .preserveDownloadedUserData ? preservedPath(for: domain) : nil
     }
 
@@ -437,16 +439,14 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     public func signalEnumerator(
         locationID: String, container: ProviderItemIdentifier
     ) async throws {
-        lock.lock()
-        record(
-            .signalEnumerator(locationID: locationID, container: container.rawValue))
-        lock.unlock()
+        lock.withLock {
+            record(
+                .signalEnumerator(locationID: locationID, container: container.rawValue))
+        }
     }
 
     public func signalErrorResolved(locationID: String) async throws {
-        lock.lock()
-        record(.signalErrorResolved(locationID: locationID))
-        lock.unlock()
+        lock.withLock { record(.signalErrorResolved(locationID: locationID)) }
     }
 
     /// `MQ-087`: every operation in the domain that failed `.cannotSynchronize` is retried
@@ -473,12 +473,11 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     public func materializedIdentifiers(locationID: String) async -> [String]? {
-        lock.lock()
-        record(.materialized(locationID: locationID))
-        let hook = _onMaterialized
-        let unmanaged = _unmanaged.contains(locationID)
-        let answer = _materialized[locationID] ?? []
-        lock.unlock()
+        let (hook, unmanaged, answer) = lock.withLock {
+            record(.materialized(locationID: locationID))
+            return (
+                _onMaterialized, _unmanaged.contains(locationID), _materialized[locationID] ?? [])
+        }
         // Awaited with the lock down, exactly like `pendingItems`' hook. This is the
         // one File Provider call `status` can still make for a location whose materialized
         // set nothing has published recently, so it is where `N10` parks a location to
@@ -494,12 +493,10 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     public func pendingItems(locationID: String) async -> [PendingItem]? {
-        lock.lock()
-        record(.pending(locationID: locationID))
-        let hook = _onPending
-        let unmanaged = _unmanaged.contains(locationID)
-        let answer = _pending[locationID] ?? []
-        lock.unlock()
+        let (hook, unmanaged, answer) = lock.withLock {
+            record(.pending(locationID: locationID))
+            return (_onPending, _unmanaged.contains(locationID), _pending[locationID] ?? [])
+        }
         // Called with the lock down, so a hook may call back in. This is the first thing
         // `ChangeDetector.runCycle` asks the replica for after it starts its own
         // stopwatch, which is where a scenario hangs the clock advance that makes a cycle
@@ -514,51 +511,54 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     public func evict(locationID: String, identifier: String) async -> [String: Any] {
-        lock.lock(); defer { lock.unlock() }
-        record(.evict(locationID: locationID, identifier: identifier))
-        if let refusal = _evictionRefusals[identifier] {
-            if let remaining = _refusalsRemaining[identifier] {
-                if remaining <= 1 {
-                    _refusalsRemaining.removeValue(forKey: identifier)
-                    _evictionRefusals.removeValue(forKey: identifier)
-                } else {
-                    _refusalsRemaining[identifier] = remaining - 1
+        lock.withLock { () -> [String: Any] in
+            record(.evict(locationID: locationID, identifier: identifier))
+            if let refusal = _evictionRefusals[identifier] {
+                if let remaining = _refusalsRemaining[identifier] {
+                    if remaining <= 1 {
+                        _refusalsRemaining.removeValue(forKey: identifier)
+                        _evictionRefusals.removeValue(forKey: identifier)
+                    } else {
+                        _refusalsRemaining[identifier] = remaining - 1
+                    }
                 }
+                var report = refusal
+                report["evicted"] = false
+                return report
             }
-            var report = refusal
-            report["evicted"] = false
-            return report
+            _evicted.append(identifier)
+            _materialized[locationID]?.removeAll { $0 == identifier }
+            return ["evicted": true]
         }
-        _evicted.append(identifier)
-        _materialized[locationID]?.removeAll { $0 == identifier }
-        return ["evicted": true]
     }
 
     public func userVisibleURL(locationID: String, identifier: String) async throws -> URL {
         let hook = lock.withLock { _onUserVisibleURL }
         await hook?(locationID, identifier)
-        lock.lock(); defer { lock.unlock() }
-        record(.userVisibleURL(locationID: locationID, identifier: identifier))
-        if _unmanaged.contains(locationID) {
-            throw SSHDriveFakeReplicaError.noDomain(locationID)
+        return try lock.withLock { () throws -> URL in
+            record(.userVisibleURL(locationID: locationID, identifier: identifier))
+            if _unmanaged.contains(locationID) {
+                throw SSHDriveFakeReplicaError.noDomain(locationID)
+            }
+            // `MQ-060` is a **no-op rule**: the measured world has no gate here at all, so
+            // this returns the URL and the TTL loop's `lstat` behind it just works. The
+            // throw is the scripted counterfactual and nothing else.
+            if _tccDenied {
+                throw FakeReplica.tccDenial(
+                    path: url(locationID: locationID, identifier: identifier).path)
+            }
+            return url(locationID: locationID, identifier: identifier)
         }
-        // `MQ-060` is a **no-op rule**: the measured world has no gate here at all, so
-        // this returns the URL and the TTL loop's `lstat` behind it just works. The throw
-        // is the scripted counterfactual and nothing else.
-        if _tccDenied {
-            throw FakeReplica.tccDenial(
-                path: url(locationID: locationID, identifier: identifier).path)
-        }
-        return url(locationID: locationID, identifier: identifier)
     }
 
     public func identifierForUserVisibleFile(at url: URL, locationID: String) async -> String? {
-        lock.lock(); defer { lock.unlock() }
-        record(.identifierForFile(path: url.path))
-        if let placed = _mountIdentifiers[url.path] { return placed }
-        let prefix = mountRoot.appendingPathComponent(locationID).path + "/"
-        guard url.path.hasPrefix(prefix) else { return nil }
-        return String(url.path.dropFirst(prefix.count))
+        lock.withLock { () -> String? in
+            record(.identifierForFile(path: url.path))
+            if let placed = _mountIdentifiers[url.path] { return placed }
+            let prefix = mountRoot.appendingPathComponent(locationID).path + "/"
+            guard url.path.hasPrefix(prefix) else { return nil }
+            return String(url.path.dropFirst(prefix.count))
+        }
     }
 
     public func replicaTimes(url: URL) -> (atime: Double, mtime: Double)? {
@@ -585,15 +585,17 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     public func stabilize(locationID: String) async throws -> [String: Any] {
-        lock.lock(); defer { lock.unlock() }
-        record(.stabilize(locationID: locationID))
-        return ["stabilizeSeconds": 0, "waitForChangesSeconds": 0]
+        lock.withLock { () -> [String: Any] in
+            record(.stabilize(locationID: locationID))
+            return ["stabilizeSeconds": 0, "waitForChangesSeconds": 0]
+        }
     }
 
     public func testingOperations(locationID: String, run: Bool) async throws -> [String: Any] {
-        lock.lock(); defer { lock.unlock() }
-        record(.testingOperations(locationID: locationID, run: run))
-        return ["available": []]
+        lock.withLock { () -> [String: Any] in
+            record(.testingOperations(locationID: locationID, run: run))
+            return ["available": []]
+        }
     }
 
     public func describe(error: Error) -> [String: Any] {

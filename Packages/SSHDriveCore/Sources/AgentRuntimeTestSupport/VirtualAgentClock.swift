@@ -79,14 +79,12 @@ public final class VirtualAgentClock: AgentClock, @unchecked Sendable {
 
     public func sleep(seconds: Double) async {
         guard seconds > 0 else { return }
-        lock.lock()
-        _requestedSleeps.append(seconds)
-        _activity += 1
-        let deadline = monotonic + seconds
-        let automatic = auto
-        nextID += 1
-        let id = nextID
-        lock.unlock()
+        let (id, deadline, automatic) = lock.withLock { () -> (Int, Double, Bool) in
+            _requestedSleeps.append(seconds)
+            _activity += 1
+            nextID += 1
+            return (nextID, monotonic + seconds, auto)
+        }
         if automatic {
             advanceNow(seconds)
             return

@@ -525,7 +525,7 @@ public final class ModelAgent: AgentChannel {
                 ? "\(row.filename) (conflicted copy from \(macName))"
                 : "\(name.deletingPathExtension) (conflicted copy from \(macName)).\(ext)"
             self.conflictCopyIdentifier = UUID().uuidString
-            try? self.indexRow(
+            _ = try? self.indexRow(
                 identifier: self.conflictCopyIdentifier!, name: copyName,
                 parent: row.parent ?? IndexWriter.rootIdentifier, size: row.size)
             // The remote item as current: a bigger file with a version of its own, which
