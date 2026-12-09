@@ -281,10 +281,12 @@ public final class IndexReader {
     }
 
     /// Every explicit pin marker (docs/design/pinning.md), which is the whole of `sshdrive
-    /// pins`.
-    public func pinMarkerRows() throws -> [(path: Data, marker: Int64)] {
+    /// pins`; with `inForceOnly`, the ones the root set reads
+    /// (`IndexSchema.pinMarkerInForceQuery`).
+    public func pinMarkerRows(inForceOnly: Bool = false) throws -> [(path: Data, marker: Int64)] {
         try checkMeta()
-        let statement = try database().prepare(IndexSchema.pinMarkerQuery)
+        let statement = try database().prepare(
+            inForceOnly ? IndexSchema.pinMarkerInForceQuery : IndexSchema.pinMarkerQuery)
         defer { statement.reset() }
         var rows: [(path: Data, marker: Int64)] = []
         while try statement.step() {

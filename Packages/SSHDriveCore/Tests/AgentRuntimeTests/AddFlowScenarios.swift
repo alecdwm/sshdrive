@@ -3,6 +3,7 @@ import AgentRuntime
 import AgentRuntimeTestSupport
 import Config
 import Foundation
+import Index
 import Logging
 import SFTP
 import SSHProcess
@@ -3375,6 +3376,134 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             try written() == [["Documents/Reports", "pinned"]],
             "Q38: the whole list, without the marker the failed write had to drop")
+    }
+}
+
+// MARK: - Q39: what a server move keeps of the index
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q39** - a `set` that moves the server drops the old server's rows and keeps every
+    /// pin marker, waiting for its path.
+    ///
+    /// `docs` is mounted on `nas` with `projects` pinned, `projects/skip` excluded inside
+    /// it, and `gone`, `away` and `made` pinned. Those three are taken off the server, and
+    /// `set docs host alec@lab:2201` moves the location to another address of the same
+    /// files. The listing of the root that `set` makes takes `projects` back with its
+    /// identifier and its pin, and the listing of `projects` takes back `projects/skip`
+    /// with its exclusion; `notes.txt` gets a new identifier, and the old backup is gone.
+    /// `gone`, `away` and `made` wait: hidden, named by `status` under "not shown", out of
+    /// the root set, and still in `pins.json`. `gone` comes back with the listing that
+    /// finds it on the server again, `unpin docs away` takes `away`, and a folder created
+    /// at `made` from the Mac is a new item with no marker.
+    @Test func q39AServerMoveKeepsThePinsWaitingForTheirPaths() async throws {
+        let bed = try await Bed(profile: Self.passwordProfile()) { server in
+            server.put("notes.txt")
+            server.putDirectory("projects")
+            server.put("projects/a.txt")
+            server.putDirectory("projects/skip")
+            for name in ["gone", "away", "made"] { server.putDirectory(name) }
+        }
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs")
+        let docs = try #require(try await bed.locations.first)
+        let harness = bed.harness
+        for path in ["projects", "gone", "away", "made"] {
+            _ = try await harness.control("pin", ["name": "docs", "path": path])
+        }
+        _ = try await harness.control("unpin", ["name": "docs", "path": "projects/skip"])
+        let before = try #require(await harness.manager.startedRuntime(locationID: docs.id))
+        // Its cycles would see the three go from the server and take their rows first.
+        await harness.manager.detector(locationID: docs.id)?.stop()
+        var identifiers: [String: String] = [:]
+        for path in ["projects", "projects/skip", "notes.txt", "gone", "made"] {
+            identifiers[path] = try await before.identifier(forPath: path).identifier
+        }
+        let backup = try harness.environment.container.indexBackupURL(locationID: docs.id)
+        #expect(FileManager.default.createFile(atPath: backup.path, contents: Data("old".utf8)))
+        let pinsURL = try harness.environment.container.pinsURL(locationID: docs.id)
+        func written() throws -> [[String]] {
+            let object = try JSONSerialization.jsonObject(with: Data(contentsOf: pinsURL))
+            return AgentScenarios.EvictionAndPinScenarios.markerPairs(
+                object as? [String: Any] ?? [:])
+        }
+        for name in ["gone", "away", "made"] { bed.server.remove(name) }
+
+        _ = try await Self.setKey(
+            bed, "host", "alec@lab:2201",
+            ScriptedTerminal([.init(match: "alec@lab's password: ", answer: "lab-password")]))
+        let runtime = try #require(await harness.manager.startedRuntime(locationID: docs.id))
+        #expect(runtime !== before)
+        #expect(
+            (try? Data(contentsOf: backup)) != Data("old".utf8),
+            "Q39: the backup of the old server's index went")
+
+        // The same files at the new address: the listing of the root took `projects` back.
+        let projects = try await runtime.identifier(forPath: "projects")
+        #expect(projects.identifier == identifiers["projects"], "Q39: with its identifier")
+        #expect(projects.row.hidden == 0 && projects.row.pinState == 1 && projects.row.kept)
+        #expect(
+            try await runtime.identifier(forPath: "notes.txt").identifier
+                != identifiers["notes.txt"],
+            "Q39: a row with no marker went with the old server")
+        _ = await runtime.listOne(Data("projects".utf8))
+        let skip = try await runtime.identifier(forPath: "projects/skip")
+        #expect(skip.identifier == identifiers["projects/skip"])
+        #expect(skip.row.hidden == 0 && skip.row.pinState == -1 && !skip.row.kept)
+
+        // The paths the new server does not have wait.
+        for name in ["gone", "away", "made"] {
+            let row = try await runtime.identifier(forPath: name).row
+            #expect(
+                row.hidden == RowBuilder.hiddenAwaitingPath && row.pinState == 1,
+                "Q39: \(name) waits")
+        }
+        let status = try await harness.control("status", ["name": "docs"])
+        let statusRow = try #require((status["locations"] as? [[String: Any]])?.first)
+        #expect(
+            (statusRow["notShown"] as? [[String: Any]] ?? [])
+                .compactMap { $0["path"] as? String }.sorted() == ["away", "gone", "made"],
+            "Q39: status names them")
+        let roots = try await runtime.currentRootSet().entries.map {
+            String(decoding: $0.path, as: UTF8.self)
+        }
+        #expect(roots.contains("projects") && !roots.contains("gone"))
+        #expect(
+            try written() == [
+                ["away", "pinned"], ["gone", "pinned"], ["made", "pinned"],
+                ["projects", "pinned"], ["projects/skip", "excluded"],
+            ],
+            "Q39: pins.json keeps every marker")
+
+        // `gone` is on the server again, and the next listing of the root takes it back.
+        bed.server.putDirectory("gone")
+        _ = await runtime.listOne(Data())
+        let gone = try await runtime.identifier(forPath: "gone")
+        #expect(gone.identifier == identifiers["gone"])
+        #expect(gone.row.hidden == 0 && gone.row.pinState == 1)
+
+        // `unpin` takes a waiting marker, row and all.
+        _ = try await harness.control("unpin", ["name": "docs", "path": "away"])
+        await #expect(throws: (any Error).self) {
+            _ = try await runtime.identifier(forPath: "away")
+        }
+
+        // A folder created at `made` from the Mac is a new item, with no marker.
+        let made = try await runtime.createItem(
+            parentIdentifier: IndexWriter.rootIdentifier, filename: "made", isDirectory: true,
+            symlinkTarget: nil, contents: nil)
+        #expect(made.identifier != identifiers["made"])
+        let madeRow = try await runtime.identifier(forPath: "made").row
+        #expect(madeRow.hidden == 0 && madeRow.pinState == 0)
+        #expect(
+            try written() == [
+                ["gone", "pinned"], ["projects", "pinned"], ["projects/skip", "excluded"],
+            ],
+            "Q39: pins.json lost the two markers that went")
     }
 }
 

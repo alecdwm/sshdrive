@@ -335,9 +335,10 @@ struct SetCommand: ParsableCommand {
             changes anything ssh -G resolves, other than the options SSH Drive sets on every
             connection itself and TCPKeepAlive, IPQoS, Compression, SetEnv and SendEnv. A
             change that moves the user, hostname, port, ProxyJump or ProxyCommand ssh -G
-            resolves re-creates the domain as remote-path does; any other keeps it, with
-            its cache and pending uploads. Re-creating the domain is refused while uploads
-            are pending, unless --force.
+            resolves re-creates the domain as remote-path does, but keeps the pins: each
+            comes back when a listing finds its path on the new server. Any other change
+            keeps the domain, with its cache and pending uploads. Re-creating the domain is
+            refused while uploads are pending, unless --force.
             """)
 
     @Argument var name: String

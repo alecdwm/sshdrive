@@ -113,6 +113,18 @@ no marker (gotcha 9). A rename on the server keeps a pin only where the helper r
 rename; the polling tiers see a deletion and a creation, and the pin goes with the deleted row
 ([root set](root-set.md#directory-renames)).
 
+A `set` that moves the location to another server or account keeps every marker, in the index and in
+`pins.json`, and drops everything else the index knew of the old server ([item
+index](item-index.md#a-server-move)), so a move to the same files at a new address keeps the pins.
+Each marker waits for its path, and the first listing on the new server that names the path puts it
+back in force: for a top-level path the listing of the location root `set` makes, for a deeper one
+the first listing of its folder - Finder opening it, the download of a pinned folder above it, or
+change detection. A marker whose path the new server does not have simply waits, as long as that
+lasts. While it waits the root set does not watch for it and no listing is made for it; `status`
+lists the path under "not shown", and `pins` and `pins.json` show the marker. `pin` and `unpin`
+change it like any other marker, and a cleared one goes. An item created or moved to the path from
+the Mac takes its place: what is there is a new item, with no marker (gotcha 9).
+
 ## How a pin takes effect
 
 Finder offers only "Download Now" and "Remove Download" for a third-party domain, with no built-in

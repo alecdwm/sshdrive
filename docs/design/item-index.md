@@ -25,7 +25,8 @@ items(identifier TEXT PK, path BLOB UNIQUE, parent TEXT,
       fs_flags INTEGER,              -- NSFileProviderFileSystemFlags bitmask, derived
       link_target BLOB,              -- Mac-side symlink target after the relative
                                      -- rewrite; null for non-links
-      hidden INTEGER DEFAULT 0,      -- 1 symlink omitted, 2 name collision, 3 local-only
+      hidden INTEGER DEFAULT 0,      -- 1 symlink omitted, 2 name collision, 3 local-only,
+                                     -- 4 waiting for its path after a server move
       xattrs BLOB,                   -- Finder tags and other extended attributes, local
       local_content BLOB)            -- bytes of a local-only item such as .DS_Store
 INDEX items_parent ON items(parent)
@@ -227,9 +228,10 @@ pin marker, `pins.json` is rewritten once the deletions are applied.
   save reaches the extension as `createItem` + `deleteItem`, which loses an explicit pin or tag on
   that file. The ordinary atomic save is not one of them: TextEdit and a shell temp+rename both
   arrive as one `modifyItem` on the original item (`MQ-049`).
-- **No dangling pins.** A pin marker vanishes with its path, so `sshdrive pins` never shows one,
-  and the [root set](root-set.md), which reads the markers, stops watching for it. The only pin
-  that outlives its item is on an item whose deletion the guard is holding.
+- **No dangling pins.** A pin marker vanishes with its path, so `sshdrive pins` never shows one, and
+  the [root set](root-set.md), which reads the markers, stops watching for it. The only pins that
+  outlive their items are on an item whose deletion the guard is holding, and the markers a server
+  move keeps, which wait for their paths ([a server move](#a-server-move)).
 - **A deleted directory can outlive its row in the mount.** The system removes it only once the
   listing pending beneath it has finished, and never retries one that failed
   `.cannotSynchronize` on its own (`MQ-087`). A download the pending set lists that has no row
@@ -239,6 +241,32 @@ pin marker, `pins.json` is rewritten once the deletions are applied.
   [names and attributes](names-and-attributes.md#ds-store)). They have no remote content, so a
   `readdir` that does not mention one is no evidence it went, and the differ skips it. Only a
   `deleteItem` removes one.
+- **So are rows that wait for their path** (`hidden = 4`, [a server move](#a-server-move)). The
+  server was never seen to have the path, so a `readdir` that does not mention one says nothing, and
+  the differ skips it too.
+
+## A server move
+
+A `set` that moves the location to another server or account ([cli](cli.md#set)) re-creates the
+domain, and the index forgets the old server before the location runs again. Every item row goes,
+with its `roots` rows, held deletions, `unreadable` entries, xattrs and anchors, and so do the
+sweep's server timestamp, the tier and `index.sqlite.bak`, from which a restore would bring the old
+rows back. Two kinds of row stay: the location root, and every row that carries a pin marker, pinned
+or excluded, whose marker `pins.json` keeps too. Such a row keeps its path, its identifier and its
+marker and nothing else of the old server's, and waits for its path (`hidden = 4`):
+
+- The first listing on the new server that names the path takes the row back. It is rewritten from
+  the server's attributes, shown and given an anchor, and the marker is in force from then on. A
+  move to the same files at a new address keeps every pin this way: the top-level ones with the
+  listing of the location root `set` makes as it remounts, each deeper one with the first listing of
+  its directory.
+- Until then nothing lists it, watches it or reports it: no listing deletes it and no deletion the
+  helper reports takes it, the root set reads only the markers in force
+  ([pinning](pinning.md#where-markers-live)), and no anchor names it, so the system never hears of
+  it. `status` lists it under "not shown".
+- A path the new server does not have keeps its row waiting for as long as that lasts. A marker
+  change that clears the marker takes the row, and so does an item created or moved to the path from
+  the Mac.
 
 ## A listing is one transaction
 

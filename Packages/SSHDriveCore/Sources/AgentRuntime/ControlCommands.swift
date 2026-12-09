@@ -329,10 +329,13 @@ public enum ControlCommands {
             if report["changed"] as? Bool == true {
                 // The anchors are written; this is what makes the system read them.
                 await AgentCommandContext.manager.signalWorkingSet(locationID: location.id)
-                if request == .keep, let identifier = report["identifier"] as? String {
+                if request == .keep, report["awaitingPath"] as? Bool != true,
+                    let identifier = report["identifier"] as? String
+                {
                     // The last step of a pin, and not an optional one: without a lookup
                     // of the path in the replica the system ingests nothing and the eager
-                    // download never starts.
+                    // download never starts. A marker that waits for its path has nothing
+                    // there yet.
                     report["replicaLookup"] = await environment.replica.lookUpInReplica(
                         locationID: location.id, identifier: identifier)
                 }

@@ -853,6 +853,7 @@ is a stub of ours:
 | Q36 | A location with `helper off` or a `watchMode` below tier 2 on the same account keeps neither `set helper off` nor `remove` from taking the helper off the server |
 | Q37 | `unmount` is refused while uploads are pending, and with `--force` removes the domain and says how many changes it lost |
 | Q38 | A `pins.json` that cannot be written is logged once and shown by `status`, and the next eviction pass or marker change writes it again |
+| Q39 | A `set` that moves the server drops the old server's rows and keeps every pin marker, waiting for its path: a listing that finds the path takes the row back with its identifier, and `unpin` or a create at the path takes a waiting one |
 
 ## What stays a manual check
 

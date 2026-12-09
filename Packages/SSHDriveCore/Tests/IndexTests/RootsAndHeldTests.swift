@@ -391,6 +391,83 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertEqual(writer.takeDeletedMarkers(), [])
     }
 
+    /// A server move keeps the pin markers and nothing else of the old server's
+    /// (docs/design/item-index.md#a-server-move). Every other row goes, with the `roots`
+    /// rows, held deletions, `unreadable` entries and anchors, the sweep's stamp and the
+    /// tier; a row with a marker stays at its path with its identifier and marker, waiting
+    /// for it, with no xattrs, no change evidence and empty versions. The markers in force
+    /// leave it out, and a waiting row that goes takes no anchor and hands over no marker.
+    func testForgettingTheServerKeepsOnlyTheMarkersWaitingForTheirPaths() throws {
+        let writer = try IndexWriter(path: indexPath)
+        try writer.ensureRoot()
+        try writer.upsert(
+            IndexItem(
+                identifier: "docs", path: bytes("docs"), parent: IndexWriter.rootIdentifier,
+                type: "directory", mtimeNanoseconds: 5, inode: 7, generation: 2,
+                contentVersion: "0-0-2", metadataVersion: "old", lastFetch: 100, pinState: 1,
+                kept: true, xattrs: bytes("tags")))
+        try writer.upsert(
+            IndexItem(
+                identifier: "skip", path: bytes("docs/skip"), parent: "docs",
+                type: "directory", pinState: -1))
+        try writer.upsert(
+            IndexItem(
+                identifier: "notes", path: bytes("docs/notes.txt"), parent: "docs",
+                type: "file", kept: true))
+        try writer.upsert(
+            IndexItem(
+                identifier: "old", path: bytes("old"), parent: IndexWriter.rootIdentifier,
+                type: "directory"))
+        try writer.addRoot(path: bytes("old"), reason: "viewed")
+        try writer.hold(
+            path: bytes("old/a.txt"), dir: bytes("old"), firstMissing: StoredTime(wall: 1),
+            recheckDelay: 300, reason: "old emptied")
+        try writer.noteUnreadable(path: bytes("old"), at: StoredTime(wall: 1))
+        try writer.setMeta(IndexSchema.MetaKey.sweepServerTime, "1000")
+        try writer.setMeta(IndexSchema.MetaKey.watchTier, "helper")
+        _ = try writer.appendAnchor(identifier: "notes", kind: .modified)
+        let generation = try writer.meta(IndexSchema.MetaKey.generation)
+
+        XCTAssertEqual(try writer.forgetServer(), 2, "two markers wait")
+
+        XCTAssertEqual(
+            try writer.allItems().map(\.identifier),
+            [IndexWriter.rootIdentifier, "docs", "skip"])
+        let docs = try XCTUnwrap(try writer.item(identifier: "docs"))
+        XCTAssertEqual(docs.path, bytes("docs"))
+        XCTAssertEqual(docs.pinState, 1)
+        XCTAssertEqual(docs.hidden, IndexSchema.hiddenAwaitingPath)
+        XCTAssertNil(docs.xattrs)
+        XCTAssertNil(docs.mtimeNanoseconds)
+        XCTAssertNil(docs.inode)
+        XCTAssertNil(docs.lastFetch)
+        XCTAssertEqual(docs.generation, 0)
+        XCTAssertEqual(docs.contentVersion, "")
+        XCTAssertEqual(docs.metadataVersion, "")
+        XCTAssertEqual(try writer.item(identifier: "skip")?.pinState, -1)
+        XCTAssertEqual(try writer.item(identifier: IndexWriter.rootIdentifier)?.hidden, 0)
+        XCTAssertTrue(try writer.rootRows().isEmpty)
+        XCTAssertTrue(try writer.heldRows().isEmpty)
+        XCTAssertTrue(try writer.unreadableRows().isEmpty)
+        XCTAssertNil(try writer.meta(IndexSchema.MetaKey.sweepServerTime))
+        XCTAssertNil(try writer.meta(IndexSchema.MetaKey.watchTier))
+        XCTAssertNotEqual(try writer.meta(IndexSchema.MetaKey.generation), generation)
+        XCTAssertEqual(try writer.anchors().map(\.identifier), [IndexWriter.rootIdentifier])
+        XCTAssertEqual(try writer.pinMarkerRows().map(\.marker), [1, -1])
+        XCTAssertTrue(try writer.pinMarkerRows(inForceOnly: true).isEmpty)
+        XCTAssertEqual(writer.takeDeletedMarkers(), [])
+
+        let sequence = try writer.currentSequence()
+        XCTAssertEqual(
+            try writer.dropAwaitingRows(at: bytes("docs"), includingPath: false),
+            [bytes("docs/skip")])
+        XCTAssertEqual(
+            try writer.dropAwaitingRows(at: bytes("docs"), includingPath: true), [bytes("docs")])
+        XCTAssertEqual(try writer.currentSequence(), sequence, "no anchor for either")
+        XCTAssertEqual(writer.takeDeletedMarkers(), [])
+        XCTAssertTrue(try writer.pinMarkerRows().isEmpty)
+    }
+
     // MARK: unreadable
 
     /// A directory a sweep could not read is kept with the time it was first named, which

@@ -190,6 +190,9 @@ public actor StatusIndexReader {
             return "a symbolic link whose target is outside this location"
         case RowBuilder.hiddenLocalOnly:
             return "kept on this Mac only"
+        case RowBuilder.hiddenAwaitingPath:
+            return "a pin marker kept from before a move to another server, waiting for "
+                + "this server to have the path"
         default:
             return "a name macOS cannot tell from another here"
         }
@@ -342,7 +345,8 @@ public actor StatusIndexReader {
             (try index.metaString(IndexSchema.MetaKey.lastFullSweep)).flatMap(Double.init) ?? 0
         out["heldDeletions"] = try index.heldCount()
         let set = try LocationRuntime.rootSet(
-            from: try index.rootRows(), markers: PinMarkerSet(rows: try index.pinMarkerRows()),
+            from: try index.rootRows(),
+            markers: PinMarkerSet(rows: try index.pinMarkerRows(inForceOnly: true)),
             isDirectory: { path in
                 if path.isEmpty { return true }
                 return try index.item(path: path)?.type == "directory"

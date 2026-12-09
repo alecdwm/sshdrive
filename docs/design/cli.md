@@ -206,21 +206,24 @@ leaves the list as it was changes nothing, and the CLI says so.
 |---|---|---|
 | `nickname` | text | Renames the domain in place: one `add(domain)` on the identifier the system already holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps every cached file and leaves a pending upload pending (gotcha 28). Never refused, drops nothing |
 | `cache-ttl` | as for `add` | The eviction TTL ([eviction](eviction.md)) |
-| `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped |
-| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below. The domain is re-created only when the server or the account moves, as below |
+| `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped. The index and `pins.json` go with it, pins included |
+| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below. The domain is re-created only when the server or the account moves, as below, and the pins are kept |
 | `watch-mode` | `auto`, `poll`, `sweep`, `helper` | Change-detection tier ([change detection](change-detection.md)) |
 | `helper` | `on`, `off` | Allow the remote helper (default `on`). `off` stops it and takes the binary and its directory off the server as [`remove`](#remove) does, only when no other location of this Mac that runs the helper logs in to the same `user@hostname:port` as `ssh -G` resolves it: over the location's connection, or, when it has none, over its next one. `config.json` records the removal until it is made (`helperRemovalOwed`), so an agent restart does not lose it, and it is made once. The helper stays when another location that runs it logs in there, or when `ssh -G` fails for the location or for another one that runs it. `-v` prints the files removed, why the helper stays, or that the removal waits for the next connection |
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
 
 A `set` that runs the collect connection compares what `ssh -G` resolves before and after the
-change. When the user, hostname, port, `ProxyJump` or `ProxyCommand` differ, the location may
-now reach another server or account, where the paths in its domain name other files, so the
-domain is re-created as for `remote-path`: refused while uploads are pending (unless `--force`),
-and otherwise warning that the cache is dropped, and with `--force` that the pending uploads are
-lost. An `ssh -G` that fails before or after counts as such a change. Any other change, a new key
-or another way to log in, reaches the same files: the domain, its cache and its pending uploads
-are kept, and only the connection restarts.
+change. When the user, hostname, port, `ProxyJump` or `ProxyCommand` differ, the location may now
+reach another server or account, where the paths in its domain name other files, so the domain is
+re-created as for `remote-path`: refused while uploads are pending (unless `--force`), and otherwise
+warning that the cache is dropped, and with `--force` that the pending uploads are lost. Unlike
+`remote-path` it keeps the pins: the index drops every row of the old server but the ones that carry
+a pin marker, and each marker waits for a listing to find its path on the new server ([item
+index](item-index.md#a-server-move), [pinning](pinning.md#where-markers-live)). An `ssh -G` that
+fails before or after counts as such a change. Any other change, a new key or another way to log in,
+reaches the same files: the domain, its cache and its pending uploads are kept, and only the
+connection restarts.
 
 A `set` of the host, port, user or identity, or of an option that runs the collect connection,
 can leave the location's old account or key behind, and with it keychain items the location

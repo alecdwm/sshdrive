@@ -466,6 +466,8 @@ in brackets is a page of `docs/design/`.
 
 178. **A `pins.json` write that fails has to be seen and made again.** The reconcile walk after a restore takes the pin markers from that file, so a copy older than the index brings back markers the user cleared and loses ones they set. A failed write is logged at error level once (`pinsSidecarFailure`), shown by `status` (`pinsCopy`), and made again by every eviction pass, `cacheTTL never` included, and by the next marker change. The failure is held in memory only (`pinning.md`).
 
+179. **A server move keeps the pin markers and nothing else of the old server's.** `set` that moves the user, hostname, port, `ProxyJump` or `ProxyCommand` runs `IndexWriter.forgetServer` after the domain has gone: every row but the root and the marker rows goes, with `roots`, `held`, `unreadable`, xattrs, anchors, the sweep's stamp, the tier and the backup, and each marker row waits for its path as `hidden = 4`. No listing or helper delete event takes a waiting row and no anchor names it, the root set reads `pinMarkers(inForceOnly: true)`, and the first listing that names the path adopts the row by path with its identifier. A marker change that clears it, or a create or rename onto its path from the Mac, takes the row (`item-index.md`, `pinning.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).
