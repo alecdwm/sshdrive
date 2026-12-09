@@ -544,6 +544,7 @@ fault they apply.
 | A7 | A new sibling needs a working-set signal |
 | A8 | A 60 s `enumerateItems` is not taken away |
 | A9 | The working set enumerates no items |
+| A10 | A save anchors nothing for its directory |
 | A13 | An expiry reports a deletion whose anchor was pruned |
 
 ### B - trash

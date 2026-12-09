@@ -177,6 +177,17 @@ public struct RowBuilder: Sendable {
         return Built(row: row, hiddenReason: hiddenReason)
     }
 
+    /// Whether a rebuilt row changes what the item grants: its mode and owner, which the
+    /// capabilities of everything inside a directory are built from, and the capabilities,
+    /// flags and kept state the system is told. Size, mtime and generation are left out:
+    /// on a directory they move with every entry added or removed, ours included, and a
+    /// listing of its parent writes them.
+    public static func accessChanged(from stored: IndexItem, to rebuilt: IndexItem) -> Bool {
+        stored.mode != rebuilt.mode || stored.uid != rebuilt.uid || stored.gid != rebuilt.gid
+            || stored.capabilities != rebuilt.capabilities
+            || stored.fileSystemFlags != rebuilt.fileSystemFlags || stored.kept != rebuilt.kept
+    }
+
     /// Recomputes the metadata version of a row whose local blob or derived fields moved
     /// without a fresh `lstat` - a tag change, a pin change (docs/design/item-index.md).
     public static func restamp(_ row: inout IndexItem) {

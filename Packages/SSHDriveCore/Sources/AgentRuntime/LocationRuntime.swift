@@ -844,8 +844,11 @@ public actor LocationRuntime {
         // mode and owner. Without this a directory is rewritten only when its parent is
         // listed, which a sweep that found the change on the directory itself never does:
         // a `chmod u+w` there would reach neither the directory's row nor its children's.
-        // Re-read first, because a listing of the parent may have rewritten the row while
-        // this one waited on the wire.
+        // Only a change to what the directory grants rewrites it here. Its size and mtime
+        // move with every entry added or removed, our own uploads included, and an anchor
+        // for each would have the system re-read the directory after every save; those
+        // wait for a listing of the parent. Re-read first, because a listing of the parent
+        // may have rewritten the row while this one waited on the wire.
         var refreshedContainer: IndexItem?
         if let containerAttributes, !dirty.contains(directory.bytes),
             let current = try index.item(identifier: containerRow.identifier),
@@ -856,7 +859,7 @@ public actor LocationRuntime {
             let rebuilt = try makeRow(
                 path: directory, attributes: containerAttributes, parent: parentRow,
                 existing: current, hidden: current.hidden)
-            if rebuilt.metadataVersion != current.metadataVersion {
+            if RowBuilder.accessChanged(from: current, to: rebuilt) {
                 refreshedContainer = rebuilt
                 containerRow = rebuilt
             }
