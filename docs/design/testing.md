@@ -655,6 +655,7 @@ fault they apply.
 | F21 | The agent lifts a disconnect it did not make |
 | F22 | An extension instance reconnects only its own disconnect |
 | F23 | A command that meets a stop names it |
+| F24 | A host key `known_hosts` does not hold disconnects the domain until the key is accepted |
 
 ### G - eviction and pinning
 

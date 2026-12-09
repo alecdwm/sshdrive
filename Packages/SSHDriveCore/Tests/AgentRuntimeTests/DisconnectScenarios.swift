@@ -27,6 +27,17 @@ extension AgentScenarios {
             "the server's host key changed. If the server really has a new key, run: "
             + "ssh-keygen -R nas.local, then sshdrive auth nas"
 
+        /// `ssh`'s lines for a host key `known_hosts` does not hold, under
+        /// `StrictHostKeyChecking=yes`.
+        static let unknownKey = [
+            "No ED25519 host key is known for nas.local and you have requested strict checking.",
+            "Host key verification failed.",
+        ].map { $0 + "\r\n" }.joined()
+
+        static let unknownKeyReason =
+            "the server's host key is not in known_hosts. To check its fingerprint and accept "
+            + "it, run: sshdrive auth nas"
+
         static func passwordReason(_ name: String) -> String {
             "the server refused the password; not retried until `sshdrive auth \(name)`, "
                 + "`sshdrive debug breaker \(name) --connect`, a `set` or `sshdrive agent restart`"
@@ -44,18 +55,18 @@ extension AgentScenarios {
         ///
         /// While the domain is disconnected the system answers every request for it itself
         /// and Finder draws the sentence across the top of the mount's window (`MQ-091`). A
-        /// refused password and a changed host key are the stops a retry cannot end. A
-        /// refused key and a host key `known_hosts` does not hold are retried on the slow
-        /// schedule, and a deadline stop is re-armed by a request that arrives while the
-        /// user is present (`MQ-038`), so all three leave the domain connected, as does an
-        /// outage. A retry that meets the same stop leaves the disconnect as it is; one
-        /// that meets another reconnects the domain first, because Finder keeps drawing
-        /// the first sentence a domain was disconnected with until it is reconnected.
+        /// refused password and a host key the user has to replace or accept are the stops
+        /// a retry cannot end; F24 covers a key `known_hosts` does not hold. A refused key
+        /// is retried on the slow schedule, and a deadline stop is re-armed by a request
+        /// that arrives while the user is present (`MQ-038`), so both leave the domain
+        /// connected, as does an outage. A retry that meets the same stop leaves the
+        /// disconnect as it is; one that meets another reconnects the domain first, because
+        /// Finder keeps drawing the first sentence a domain was disconnected with until it
+        /// is reconnected.
         @Test func f19AStopOnlyTheUserCanEndDisconnectsTheDomain() async throws {
             let connected: [(SSHExitClassification, String)] = [
                 (.authenticationDeadline, ""),
                 (.authenticationFailed, "Permission denied (publickey)."),
-                (.hostKeyFailed, "Host key verification failed."),
                 (.transient, "ssh: connect to host nas.local port 22: Connection refused"),
             ]
             for (classification, stderr) in connected {
@@ -418,6 +429,58 @@ extension AgentScenarios {
             #expect(await gate.isConnected, "F23: auth returned connected")
             await bed.harness.settle { !replica.isDisconnected(locationID: docs.id) }
             #expect(!replica.isDisconnected(locationID: docs.id))
+        }
+
+        /// **F24** - a host key `known_hosts` does not hold disconnects the domain as a
+        /// changed one does, and the slow retry reconnects it once the key is accepted.
+        ///
+        /// The masters run `StrictHostKeyChecking=yes`, so nothing the agent does on its own
+        /// gets past the key, and the domain shows what `status` says: the command that
+        /// asks the fingerprint question. The slow retry carries on behind the disconnect,
+        /// each attempt a fresh `ssh` against `known_hosts`, and an attempt that meets the
+        /// same stop leaves the disconnect as it is. A key accepted outside SSH Drive - the
+        /// user answering the question in a terminal's `ssh` - tells the agent nothing, so
+        /// the next slow retry is what connects, and the reconnect sequence reconnects the
+        /// domain (docs/design/offline.md).
+        @Test func f24AnUnknownHostKeyDisconnectsUntilTheKeyIsAccepted() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas")
+            harness.launcher.fail(classification: .hostKeyFailed, stderr: Self.unknownKey)
+            try await Self.start(harness.manager)
+            await harness.settle { harness.replica.isDisconnected(locationID: location.id) }
+            #expect(
+                harness.replica.shownReason(locationID: location.id) == Self.unknownKeyReason,
+                "F24: the domain shows the command that accepts the key")
+
+            // A slow retry that meets the same key.
+            var steps = 0
+            while harness.launcher.attempts < 2, steps < 200 {
+                await harness.clock.advanceToNextDeadline()
+                steps += 1
+            }
+            #expect(harness.launcher.attempts == 2, "F24: the slow retry carried on")
+            await harness.quiesceConnects()
+            #expect(
+                harness.replica.connectionCalls(locationID: location.id)
+                    == [Self.unknownKeyReason],
+                "F24: the same stop leaves the disconnect alone")
+
+            // The key is accepted in a terminal, and the next slow retry connects.
+            harness.launcher.succeed()
+            steps = 0
+            while harness.launcher.attempts < 3, steps < 200 {
+                await harness.clock.advanceToNextDeadline()
+                steps += 1
+            }
+            #expect(harness.launcher.attempts == 3, "F24: the slow retry made its attempt")
+            await harness.settle { !harness.replica.isDisconnected(locationID: location.id) }
+            #expect(
+                !harness.replica.isDisconnected(locationID: location.id),
+                "F24: the connection reconnected the domain")
+            #expect(
+                harness.replica.connectionCalls(locationID: location.id)
+                    == [Self.unknownKeyReason, nil])
+            await harness.manager.shutdownAll()
         }
     }
 }
