@@ -310,7 +310,9 @@ protocol, not a mock of it:
 The server answers each request inside the client's own `write`, so a reply can reach the client
 before the client has sent everything it meant to have in flight. A scenario about pipelining
 depth sets `FakeSFTPStream.readdirWindow`, which holds `readdir` replies until a whole window has
-arrived, as a link with any latency does.
+arrived, as a link with any latency does. A read on the stream gives up on its deadline's clock
+(`ReadDeadline`), and a read that ends first, answered or at the end of the stream, takes its
+timer with it, so a scenario on the driven clock counts only the reads still waiting (`F18`).
 
 `SFTP.FakeTransport` remains the fast in-memory double for tests that do not care about the wire.
 
@@ -616,6 +618,7 @@ fault they apply.
 | F15 | An overlapping path change leaves no location without a path |
 | F16 | The attended window ignores the wall clock |
 | F17 | A read's deadline counts the time asleep |
+| F18 | A read that ends leaves no timer behind |
 | F19 | A stop only the user can end disconnects the domain |
 | F20 | The domain reconnects when the location can connect |
 

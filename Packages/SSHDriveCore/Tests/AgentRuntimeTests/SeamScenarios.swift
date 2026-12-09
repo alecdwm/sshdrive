@@ -337,6 +337,39 @@ extension AgentScenarios {
             #expect(clock.uptime() == wake, "F17: the read owed time awake after the wake")
         }
 
+        /// **F18** - a read that ends leaves no timer behind. `FakeSFTPStream`, the stream
+        /// `FakeSFTPServer` hands a client: a parked read with 60 s to wait arms one sleeper on
+        /// the driven clock, and the server's answer, or the end of the stream, takes it off
+        /// again at once, with the clock where it was. A timer left parked is one more deadline
+        /// for a harness to advance to and one more sleeper in a count a scenario waits on.
+        @Test func f18AReadThatEndsLeavesNoTimerBehind() async throws {
+            let clock = VirtualAgentClock()
+            let stream = FakeSFTPServer(profile: .debian).makeStream()
+            let start = clock.uptime()
+
+            let answered = Task {
+                try await stream.read(upTo: 4096, deadline: clock.deadline(after: 60))
+            }
+            try await Self.waitFor { clock.sleeperCount == 1 }
+            // SSH_FXP_INIT, version 3.
+            try await stream.write(Data([0, 0, 0, 5, 1, 0, 0, 0, 3]))
+            let version = try await answered.value
+            #expect(version.count > 5 && version[4] == 2, "the server answered SSH_FXP_VERSION")
+            let answeredCleared = await Self.becomes { clock.sleeperCount == 0 }
+            #expect(answeredCleared, "F18: the answered read's timer is still parked")
+
+            let ended = Task {
+                try await stream.read(upTo: 4096, deadline: clock.deadline(after: 60))
+            }
+            try await Self.waitFor { clock.sleeperCount == 1 }
+            stream.endOfStream()
+            let eof = try await ended.value
+            #expect(eof.isEmpty, "the end of the stream reads as EOF")
+            let endedCleared = await Self.becomes { clock.sleeperCount == 0 }
+            #expect(endedCleared, "F18: the ended read's timer is still parked")
+            #expect(clock.uptime() == start, "nothing advanced the clock")
+        }
+
         // MARK: Helpers
 
         /// Advances the driven clock to each next deadline until `done` holds, polling in
@@ -365,6 +398,17 @@ extension AgentScenarios {
                 try await Task.sleep(nanoseconds: 1_000_000)
             }
             Issue.record("the condition never held")
+        }
+
+        /// Whether `condition` comes to hold within two seconds of real time, for a test
+        /// whose own expectation names what failed.
+        private static func becomes(_ condition: @Sendable () async -> Bool) async -> Bool {
+            let deadline = Date().addingTimeInterval(2)
+            while Date() < deadline {
+                if await condition() { return true }
+                try? await Task.sleep(nanoseconds: 1_000_000)
+            }
+            return await condition()
         }
     }
 }
