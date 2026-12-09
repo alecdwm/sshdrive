@@ -1,6 +1,7 @@
 import AgentCore
 import AgentRuntime
 import AgentRuntimeTestSupport
+import Config
 import Foundation
 import ServerModel
 import Testing
@@ -38,6 +39,103 @@ extension AgentScenarios.ResilienceScenarios {
             Self.changeTheServer(harness)
             try await harness.run(for: Self.quiet)
             await Self.expectConverged(harness)
+        }
+    }
+
+    /// **R40** - the agent restarts on an index that opens but fails its integrity check,
+    /// with no backup to restore. The file is emptied under its own inode, the agent's own
+    /// connection closed before it is, and the walk builds the index again from the
+    /// replica.
+    @Test func r40AnIndexEmptiedWithNoBackupToRestore() async throws {
+        await Self.scenario { harness in
+            try await harness.run(for: 10)
+            let locationID = harness.location.id
+            let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
+            let backupURL = try harness.base.environment.container.indexBackupURL(
+                locationID: locationID)
+            // What the system holds: the files it was given, under their identifiers.
+            var held: [String: String] = [:]
+            for name in ["README.txt", "notes.txt", "old.txt"] {
+                let identifier = try await harness.currentRuntime().identifier(forPath: name)
+                    .identifier
+                try harness.replica.placeInMount(
+                    name, identifier: identifier, locationID: locationID)
+                held[name] = identifier
+            }
+            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
+            // The backup goes once the agent has stopped, which waits out one being written.
+            try await harness.restartAgent(whileStopped: {
+                try? FileManager.default.removeItem(at: backupURL)
+            })
+
+            let runtime = try await harness.currentRuntime()
+            let report = await runtime.recoveryReport
+            #expect(report["state"] as? String == "rebuilt", "R40: the index was emptied")
+            #expect(
+                (report["errors"] as? [String] ?? []).isEmpty,
+                "R40: the emptied file opened at once: \(report)")
+            #expect(await runtime.isReconciling == false, "R40: the walk cleared the flag")
+            for (name, identifier) in held.sorted(by: { $0.key < $1.key }) {
+                #expect(
+                    await harness.indexRow(name)?.identifier == identifier,
+                    "R40: the walk wrote \(name) back under the identifier the system holds")
+            }
+        }
+    }
+
+    /// **R40**, a start that cannot empty the index: the file will not open for writing at
+    /// the moment the recovery comes to truncate it. The location does not start and leaves
+    /// no gate behind, and it reconnects the domain the extension disconnected while no
+    /// agent answered, or no request would reach it. The next request from the extension
+    /// starts it again, and runs the walk the launch would have run.
+    @Test(.enabled(if: getuid() != 0, "root writes through the file's mode"))
+    func r40AStartThatCannotEmptyTheIndexIsTriedAgain() async throws {
+        await Self.scenario { harness in
+            try await harness.run(for: 10)
+            let locationID = harness.location.id
+            let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
+            let backupURL = try harness.base.environment.container.indexBackupURL(
+                locationID: locationID)
+            let identifier = try await harness.currentRuntime().identifier(forPath: "notes.txt")
+                .identifier
+            try harness.replica.placeInMount(
+                "notes.txt", identifier: identifier, locationID: locationID)
+            try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
+            let path = indexURL.path
+            let files = FileManager.default
+            harness.base.readerPeers.setOnClose {
+                try? files.setAttributes([.posixPermissions: 0o444], ofItemAtPath: path)
+            }
+            harness.replica.stageDisconnect(
+                locationID: locationID, reason: "SSH Drive's background agent is not running.")
+            // The backup goes once the agent has stopped, which waits out one being written.
+            await #expect(throws: (any Error).self, "R40: the location did not start") {
+                try await harness.restartAgent(whileStopped: {
+                    try? FileManager.default.removeItem(at: backupURL)
+                })
+            }
+            harness.base.readerPeers.setOnClose(nil)
+            try files.setAttributes([.posixPermissions: 0o644], ofItemAtPath: path)
+            let manager = harness.manager
+            #expect(await manager.startedRuntime(locationID: locationID) == nil)
+            #expect(
+                await manager.gate(locationID: locationID) == nil,
+                "R40: the start that failed left no gate behind")
+            #expect(
+                !harness.replica.isDisconnected(locationID: locationID),
+                "R40: the start that failed reconnected the domain")
+
+            let runtime = try await harness.perform("a request from the extension") {
+                try await manager.runtime(domainIdentifier: locationID)
+            }
+            let walked = try await harness.run(
+                until: { !(await runtime.isReconciling) }, within: 120)
+            #expect(walked, "R40: the walk ran after the request's start")
+            #expect(
+                await harness.indexRow("notes.txt")?.identifier == identifier,
+                "R40: the walk wrote the replica's file back")
+            let report = await runtime.recoveryReport
+            #expect(report["state"] as? String == "rebuilt")
         }
     }
 

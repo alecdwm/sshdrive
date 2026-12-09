@@ -742,6 +742,51 @@ final class RootsAndHeldTests: XCTestCase {
         XCTAssertTrue(FileManager.default.createFile(atPath: lonely, contents: Data([0x41])))
         XCTAssertNoThrow(try IndexWriter.truncateDatabaseFiles(at: lonely))
     }
+
+    /// A file that is there and cannot be written is not skipped: the truncate throws
+    /// before it has emptied any of the three, so the database is neither opened again as it
+    /// was nor emptied beside a WAL the next open would replay into it.
+    func testTruncateDatabaseFilesThrowsForAFileItCannotWrite() throws {
+        // Root writes through the mode, so there is nothing to refuse.
+        try XCTSkipIf(getuid() == 0, "running as root")
+        for locked in ["", "-wal", "-shm"] {
+            let base = directory.appendingPathComponent("locked\(locked).sqlite").path
+            for suffix in ["", "-wal", "-shm"] {
+                XCTAssertTrue(FileManager.default.createFile(atPath: base + suffix, contents: Data(repeating: 0x41, count: 4096)))
+            }
+            try FileManager.default.setAttributes([.posixPermissions: 0o444], ofItemAtPath: base + locked)
+            defer { try? FileManager.default.setAttributes([.posixPermissions: 0o644], ofItemAtPath: base + locked) }
+
+            XCTAssertThrowsError(try IndexWriter.truncateDatabaseFiles(at: base), "locked\(locked)")
+            for suffix in ["", "-wal", "-shm"] {
+                let size = (try FileManager.default.attributesOfItem(atPath: base + suffix)[.size] as? NSNumber)?.intValue
+                XCTAssertEqual(size, 4096, "locked\(locked): \(suffix) is left as it was")
+            }
+        }
+    }
+
+    /// The recovery closes the agent's own writer before it empties the file. Every call on
+    /// a closed writer throws, and the writer opened after the truncate takes the file at
+    /// once rather than waiting out the busy timeout on the closed one's lock.
+    func testAWriterClosedBeforeATruncateLeavesTheFileToTheNextOne() throws {
+        let first = try IndexWriter(path: indexPath)
+        try first.ensureRoot()
+        XCTAssertTrue(try first.integrityCheck())
+        XCTAssertTrue(first.isOpen)
+
+        first.close()
+        XCTAssertFalse(first.isOpen)
+        XCTAssertThrowsError(try first.integrityCheck())
+        XCTAssertThrowsError(try first.item(identifier: IndexWriter.rootIdentifier))
+        first.close()
+
+        try IndexWriter.truncateDatabaseFiles(at: indexPath)
+        let began = Date()
+        let second = try IndexWriter(path: indexPath)
+        XCTAssertLessThan(Date().timeIntervalSince(began), 2, "no wait on the closed writer's lock")
+        XCTAssertTrue(try second.integrityCheck())
+        XCTAssertNil(try second.item(identifier: IndexWriter.rootIdentifier), "the file was emptied")
+    }
 }
 
 // MARK: the pin queries (docs/design/pinning.md)

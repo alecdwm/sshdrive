@@ -165,6 +165,10 @@ enum IndexReconcile {
     /// the returned writer reports `isReconciling`**: this call sets that flag whenever a
     /// walk is owed and never clears it.
     ///
+    /// The truncate path closes `writer` before it empties the file. A nil writer back
+    /// from that path means the file could not be emptied and opened again, and the
+    /// writer passed in is closed by then: the caller has no index to serve from.
+    ///
     /// It runs on the caller's actor (`isolation`), as the walk does, which in the
     /// agent is the location's runtime: the health check, the restore and the truncate
     /// use the runtime's one `IndexWriter`, whose connection is not safe on two
@@ -240,9 +244,12 @@ enum IndexReconcile {
         // not negotiable - the reader holds the `-shm` mapped, and truncating a mapped
         // file under a live process faults it on its next access.
         await closeReaderBeforeTruncate(closeReader, locationID: locationID)
-        // Our own connection goes too, for the same reason: a handle on a file that has
-        // been truncated under it reads an empty database through a stale page cache.
-        // `IndexWriter` closes its connection when the last reference goes.
+        // Our own connection is closed too, and explicitly: the caller holds this same
+        // writer, so dropping the reference here closes nothing. The connections one
+        // process holds on a file share one record of its locks and one mapping of its
+        // `-shm`, so the connection opened after the truncate would wait out its busy
+        // timeout on the open one's lock, or read the truncated mapping and fault.
+        live?.close()
         live = nil
 
         do {
@@ -272,6 +279,7 @@ enum IndexReconcile {
                 // The backup itself is no good. Empty the file a second time rather than
                 // leaving half a restored database behind, and let the walk start from
                 // nothing.
+                fresh.close()
                 live = nil
                 do {
                     try IndexWriter.truncateDatabaseFiles(at: indexURL.path)

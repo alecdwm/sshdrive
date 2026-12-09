@@ -420,14 +420,22 @@ The health check and the restore run at location start. A corrupt index is resto
 backup, with the anchors since then expired, and always **into the live database, never over
 it**.
 
-1. **If SQLite cannot open the file at all:**
+1. **If SQLite cannot open the file at all, or it is corrupt with no backup that will go in:**
     1. Ask the extension, through the callback interface it already uses for transfer progress, to
        close its reader and answer `.serverUnreachable` until told to reopen. This comes first
        because the reader has the `-shm` mapped, and truncating a mapped file under a live
        process faults it on its next access.
-    2. Truncate the database and its `-wal` and `-shm` sidecars to zero length, under their own
-       inodes. The sidecars go because a zero-length database with a surviving WAL would have that
-       WAL replayed into it.
+    2. Close the agent's own connection. The connections one process holds on a file share one
+       record of its locks and one mapping of its `-shm`, so the connection opened after the
+       truncate would wait out its busy timeout on the open one's lock, or read the truncated
+       mapping and fault (`R40`).
+    3. Truncate the database and its `-wal` and `-shm` sidecars to zero length, under their own
+       inodes. The sidecars go because a zero-length database with a surviving WAL would have
+       that WAL replayed into it. A file that is there and cannot be written fails the
+       truncate; it is never skipped.
+    4. Open the emptied file. If the truncate or the open fails, the location does not start:
+       every request for it is answered `.serverUnreachable`, and the next request or command
+       naming it starts it again from the top.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection
    as destination) in one write transaction, apply the schema again as an open does - a backup
    written by an earlier version brings that version's schema back with it - and bump
@@ -543,7 +551,10 @@ extension. The system serves the walk from the replica.
 
 - **The walk runs after `NSFileProviderManager.add(domain)`,** never inside location start: it reads
   the system's replica, and `getUserVisibleURL` has nothing to answer until the domain exists.
-  The restore therefore leaves the flag set and the walk clears it (gotcha 76).
+  The restore therefore leaves the flag set and the walk clears it (gotcha 76). A mounted
+  location whose start at launch failed is started later by a request or a command naming it,
+  and it runs the walk as soon as it is up, then signals `.serverUnreachable` resolved for what
+  it refused meanwhile. Its domain is still registered from before.
 - **The walk runs on the location's runtime,** as every change-detection cycle, eviction pass,
   upkeep pass and request does, and so do the health check and the restore at location start.
   They all use the runtime's one connection to the index, which is not safe on two threads at

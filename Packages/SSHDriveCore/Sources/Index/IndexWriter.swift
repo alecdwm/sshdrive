@@ -35,6 +35,13 @@ public final class IndexWriter {
         try applySchema()
     }
 
+    /// Whether the connection is open: false once `close()` has run.
+    public var isOpen: Bool { !connection.isClosed }
+
+    /// Closes the connection now (`SQLiteConnection.close()`), for a caller about to
+    /// truncate the file: whoever else holds this writer has their next call fail.
+    public func close() { connection.close() }
+
     /// The wall clock alone. Anchors stamped with it are aged on the wall clock.
     public static func wallClock() -> StoredTime {
         StoredTime(wall: Date().timeIntervalSince1970)
@@ -1274,11 +1281,12 @@ public final class IndexWriter {
         // `sqlite3_prepare_v2` would re-prepare them, but an idle statement is one more
         // thing for `sqlite3_backup_init` to call a use of the destination.
         connection.purgeStatementCache()
+        let destination = try connection.rawHandle()
         let source = try SQLiteConnection(path: url.path, mode: .readOnly)
-        guard let backup = sqlite3_backup_init(connection.rawHandle, "main", source.rawHandle, "main")
+        guard let backup = sqlite3_backup_init(destination, "main", try source.rawHandle(), "main")
         else {
             throw SQLiteConnection.SQLiteError(
-                code: sqlite3_errcode(connection.rawHandle), message: connection.lastErrorMessage)
+                code: sqlite3_errcode(destination), message: connection.lastErrorMessage)
         }
         // -1: copy every remaining page in one step, so the whole restore is one write
         // transaction on the destination and no reader ever sees a half-restored index.
@@ -1380,14 +1388,22 @@ public final class IndexWriter {
     /// because a zero-length database with a surviving WAL would have that WAL replayed
     /// into it on the next open. Truncating rather than unlinking is what keeps the inode,
     /// so a handle that survives anyway sees an empty file rather than a stale one.
+    ///
+    /// A file that is there and cannot be opened for writing throws, before any of the
+    /// three is emptied: the database would otherwise be opened again as it was and called
+    /// rebuilt, or emptied beside a WAL that the next open replays into it.
     public static func truncateDatabaseFiles(at path: String) throws {
+        var handles: [FileHandle] = []
+        defer { for handle in handles { try? handle.close() } }
         for suffix in ["", "-wal", "-shm"] {
             let file = path + suffix
             guard FileManager.default.fileExists(atPath: file) else { continue }
-            guard let handle = FileHandle(forWritingAtPath: file) else { continue }
-            defer { try? handle.close() }
-            try handle.truncate(atOffset: 0)
+            guard let handle = FileHandle(forWritingAtPath: file) else {
+                throw CocoaError(.fileWriteNoPermission, userInfo: [NSFilePathErrorKey: file])
+            }
+            handles.append(handle)
         }
+        for handle in handles { try handle.truncate(atOffset: 0) }
     }
 
     /// `PRAGMA integrity_check`. False is the agent's cue to restore from the backup and,

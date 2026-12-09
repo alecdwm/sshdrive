@@ -25,13 +25,25 @@ public final class SQLiteConnection {
         public var errorDescription: String? { "SQLite error \(code): \(message)" }
     }
 
-    let handle: OpaquePointer
+    /// The open database, nil once `close()` has run: every call that would hand SQLite a
+    /// handle then throws instead.
+    private var handle: OpaquePointer?
     public let path: String
+
+    /// Whether `close()` has run.
+    public var isClosed: Bool { handle == nil }
 
     /// The raw `sqlite3 *`, for the one caller that needs the C API directly: the restore
     /// (docs/design/item-index.md), which copies a backup *into* this connection with
     /// `sqlite3_backup_init`. Nothing else should reach past the wrapper.
-    var rawHandle: OpaquePointer { handle }
+    func rawHandle() throws -> OpaquePointer { try openHandle() }
+
+    private func openHandle() throws -> OpaquePointer {
+        guard let handle else {
+            throw SQLiteError(code: SQLITE_MISUSE, message: "the database connection is closed")
+        }
+        return handle
+    }
 
     public init(path: String, mode: OpenMode) throws {
         self.path = path
@@ -59,7 +71,19 @@ public final class SQLiteConnection {
 
     deinit {
         for (_, statement) in statementCache { sqlite3_finalize(statement) }
+        if let handle { sqlite3_close_v2(handle) }
+    }
+
+    /// Closes the database now rather than when the last reference to this connection goes, for
+    /// a caller about to truncate the file under it. The connections one process holds on a
+    /// file share one record of its locks and one mapping of its `-shm`, so one left open makes
+    /// a connection opened after the truncate wait out its busy timeout, or read the truncated
+    /// mapping and fault. Anyone else holding this one has their next call fail instead.
+    public func close() {
+        guard let handle else { return }
+        purgeStatementCache()
         sqlite3_close_v2(handle)
+        self.handle = nil
     }
 
     /// Set by a test only, and nil in the shipping agent: called with every statement's SQL
@@ -103,6 +127,12 @@ public final class SQLiteConnection {
     /// than on the way out, so a cached statement never holds a read lock or a stale
     /// binding while it waits.
     fileprivate func checkIn(_ statement: OpaquePointer, sql: String) {
+        // A statement that outlived its connection's `close()` is what `sqlite3_close_v2`
+        // waits on; finalising it lets the close finish.
+        guard handle != nil else {
+            sqlite3_finalize(statement)
+            return
+        }
         sqlite3_reset(statement)
         sqlite3_clear_bindings(statement)
         guard statementCache[sql] == nil, statementCache.count < Self.maximumCachedStatements
@@ -125,12 +155,13 @@ public final class SQLiteConnection {
     /// The rowid the last successful INSERT on this connection wrote, straight from the C
     /// API rather than through a `SELECT last_insert_rowid()`, which costs a compile and a
     /// step per anchor - 2,000 of each in a 2,000-entry listing.
-    public var lastInsertRowID: Int64 { sqlite3_last_insert_rowid(handle) }
+    public var lastInsertRowID: Int64 { handle.map { sqlite3_last_insert_rowid($0) } ?? 0 }
 
     /// The rows the last INSERT, UPDATE or DELETE on this connection changed.
-    public var lastChangeCount: Int { Int(sqlite3_changes(handle)) }
+    public var lastChangeCount: Int { handle.map { Int(sqlite3_changes($0)) } ?? 0 }
 
     public func execute(_ sql: String) throws {
+        let handle = try openHandle()
         statementObserver?(sql, transactionDepth)
         var errorMessage: UnsafeMutablePointer<CChar>?
         let result = sqlite3_exec(handle, sql, nil, nil, &errorMessage)
@@ -149,6 +180,7 @@ public final class SQLiteConnection {
     /// `SQLITE_SCHEMA`, so the `ALTER TABLE`s of `IndexWriter.migrate` and the restore need
     /// no invalidation here.
     public func prepare(_ sql: String) throws -> SQLiteStatement {
+        let handle = try openHandle()
         statementObserver?(sql, transactionDepth)
         if let cached = statementCache.removeValue(forKey: sql) {
             return SQLiteStatement(handle: cached, connection: self, sql: sql)
@@ -205,7 +237,9 @@ public final class SQLiteConnection {
     /// executed many times, and `E2` counts executions. So each reuse says so.
     func noteExecution(_ sql: String) { statementObserver?(sql, transactionDepth) }
 
-    public var lastErrorMessage: String { String(cString: sqlite3_errmsg(handle)) }
+    public var lastErrorMessage: String {
+        handle.map { String(cString: sqlite3_errmsg($0)) } ?? "the database connection is closed"
+    }
 
     /// Whether a transaction is already open. `IndexWriter.appendAnchor` asks, because a
     /// `SAVEPOINT` around a single `INSERT` that is already inside the listing's one

@@ -188,7 +188,7 @@ public final class ResilienceHarness: @unchecked Sendable {
         maxStep = min(maxStep, Self.connectStep)
         defer { maxStep = saved }
         try await perform("bringing the location up") {
-            let runtime = try await manager.runtime(for: location)
+            let runtime = try await manager.runtime(for: location, walksOwedReconcile: false)
             if enumerate {
                 manager.noteFileProviderRequest(
                     domainIdentifier: location.id, method: "enumerateItems")
@@ -208,9 +208,13 @@ public final class ResilienceHarness: @unchecked Sendable {
     /// first - and brings a new `DomainManager` up over the same group container, index
     /// and `capabilities.json`. Nothing in memory survives: the gate, the breaker and the
     /// ladder start again. The index does, and the `viewed` roots in it.
-    public func restartAgent() async throws {
+    ///
+    /// `whileStopped` runs between the two, once the old agent has stopped:
+    /// where a scenario changes what the next agent finds on disk.
+    public func restartAgent(whileStopped: (() throws -> Void)? = nil) async throws {
         let old = manager
         try await perform("shutting the agent down") { _ = await old.shutdownAll() }
+        try whileStopped?()
         let fresh = DomainManager(environment: base.environment)
         lock.withLock { _manager = fresh }
         try await bringUp(enumerate: false)
