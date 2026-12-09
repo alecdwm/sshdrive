@@ -203,6 +203,10 @@ public struct ItemChanges: Equatable, Sendable {
     public var newExtendedAttributes: [String: Data]?
     public var newTagData: Data?
     public var newSymlinkTarget: String?
+    /// Whether the system passed a contents URL with the change. A content change comes
+    /// with one, a file emptied to nothing included, and a change to metadata alone
+    /// without (`MQ-092`).
+    public var contentsOffered: Bool
 
     public init(
         newParentIdentifier: ProviderItemIdentifier? = nil,
@@ -211,7 +215,8 @@ public struct ItemChanges: Equatable, Sendable {
         newModificationDate: Double? = nil,
         newExtendedAttributes: [String: Data]? = nil,
         newTagData: Data? = nil,
-        newSymlinkTarget: String? = nil
+        newSymlinkTarget: String? = nil,
+        contentsOffered: Bool = false
     ) {
         self.newParentIdentifier = newParentIdentifier
         self.newFilename = newFilename
@@ -220,5 +225,6 @@ public struct ItemChanges: Equatable, Sendable {
         self.newExtendedAttributes = newExtendedAttributes
         self.newTagData = newTagData
         self.newSymlinkTarget = newSymlinkTarget
+        self.contentsOffered = contentsOffered
     }
 }

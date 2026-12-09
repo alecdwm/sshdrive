@@ -228,6 +228,41 @@ final class ProviderCoreTests: XCTestCase {
         }
     }
 
+    // MARK: Modifies
+
+    /// **D18** (`MQ-092`) - a content change whose contents the extension could not open
+    /// fails `.serverUnreachable` before the agent is asked, so the server's file is never
+    /// replaced by an empty one and the system offers the change again. A change whose
+    /// contents opened, and one that came with none, reach the agent as they are.
+    func testD18ContentsTheExtensionCouldNotOpenFailTheModify() throws {
+        let agent = RefusingAgent()
+        let service = ProviderService(
+            domainIdentifier: "d", displayName: "nas", reader: UnusableReader(), agent: agent)
+        let opened = try XCTUnwrap(FileHandle(forReadingAtPath: "/dev/null"))
+        defer { try? opened.close() }
+        let cases: [(String, ProviderItemFields, Bool, FileHandle?, ProviderFailure)] = [
+            ("contents that did not open", [.contents, .contentModificationDate], true, nil,
+             .serverUnreachable),
+            ("contents that opened", [.contents, .contentModificationDate], true, opened,
+             .cannotSynchronize),
+            ("no contents with the change", [.contents], false, nil, .cannotSynchronize),
+            ("a new mtime alone", [.contentModificationDate], false, nil, .cannotSynchronize),
+        ]
+        for (name, fields, offered, contents, expected) in cases {
+            let asked = agent.modifyCalls
+            var answer: Result<ItemView, ProviderFailure>?
+            service.modifyItem(
+                identifier: ProviderItemIdentifier("id-doc"), baseVersion: "6-1796744873-0",
+                changedFields: fields, changes: ItemChanges(contentsOffered: offered),
+                contents: contents, transferID: "t"
+            ) { answer = $0 }
+            XCTAssertEqual(answer, .failure(expected), "D18: \(name)")
+            XCTAssertEqual(
+                agent.modifyCalls - asked, expected == .serverUnreachable ? 0 : 1,
+                "D18: \(name) \(expected == .serverUnreachable ? "reached" : "did not reach") the agent")
+        }
+    }
+
     /// The system tearing an instance down shuts the reader down; `close()` is the
     /// restore's alone, and a teardown that called it would report the restore's `closed`
     /// to `doctor` for every location.
@@ -309,12 +344,17 @@ final class RefusingAgent: AgentChannel {
         template: ItemTemplate, contents: FileHandle?, transferID: String,
         _ completion: @escaping (Result<CreatedItem, ProviderFailure>) -> Void
     ) { completion(createAnswer) }
+    /// How many `modifyItem` calls reached the agent.
+    private(set) var modifyCalls = 0
     func modifyItem(
         identifier: ProviderItemIdentifier, baseVersion: String?,
         changedFields: ProviderItemFields, changes: ItemChanges, contents: FileHandle?,
         transferID: String,
         _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
-    ) { completion(.failure(.cannotSynchronize)) }
+    ) {
+        modifyCalls += 1
+        completion(.failure(.cannotSynchronize))
+    }
     func deleteItem(
         identifier: ProviderItemIdentifier, baseVersion: String?, recursive: Bool,
         _ completion: @escaping (ProviderFailure?) -> Void

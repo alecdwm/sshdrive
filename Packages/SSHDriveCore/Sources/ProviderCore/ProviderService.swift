@@ -295,6 +295,17 @@ public final class ProviderService {
         transferID: String,
         _ completion: @escaping (Result<ItemView, ProviderFailure>) -> Void
     ) {
+        // Contents the extension could not open are not an empty file: sent on without
+        // them, the upload would replace the server's file with nothing. Every content
+        // change comes with contents, a file emptied to nothing as an empty one
+        // (`MQ-092`), so the change fails, and the system offers it again.
+        if changedFields.contains(.contents), changes.contentsOffered, contents == nil {
+            Log.extensionLog.error(
+                "\(self.domainIdentifier, privacy: .public): modifyItem \(identifier.rawValue, privacy: .public): the contents the system passed could not be opened; failing the change so the system offers it again"
+            )
+            completion(.failure(.serverUnreachable))
+            return
+        }
         agent.modifyItem(
             identifier: identifier, baseVersion: baseVersion, changedFields: changedFields,
             changes: changes, contents: contents, transferID: transferID, completion)

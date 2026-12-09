@@ -69,6 +69,13 @@ one round trip rather than the length of the upload.
   identity is known, the capability mapping ([names and attributes](names-and-attributes.md))
   already shows such files locked.
 
+A content change comes with a contents URL, a file emptied to nothing as an empty file, and a
+change to metadata alone without one (MQ-092). So a change whose URL the extension cannot open is
+not an empty file: sent on without its bytes, the upload would replace the server's file with
+nothing. The extension fails it `.serverUnreachable` before the agent is asked, and the system
+offers it again, as it does a create whose URL will not open
+([Reimported items](#reimported-items)).
+
 Writing in place was rejected. It would keep the inode, owner, ACLs and hard links, but leaves a
 truncated file if the connection drops mid-upload, and a partial-file window on every save.
 
