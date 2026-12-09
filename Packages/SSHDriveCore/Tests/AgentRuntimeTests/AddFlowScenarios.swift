@@ -3167,6 +3167,72 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q36: a location that never runs the helper does not keep it
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q36** - A location on the same account that never starts the helper - one with
+    /// `helper off`, and one whose `watchMode` stops below tier 2 - keeps neither `remove`
+    /// nor `set helper off` from taking the helper off the server.
+    ///
+    /// `nas` runs the helper. `fqdn` resolves to the same account with `helper off`, and
+    /// `sweeper` with `watchMode` `sweep`; neither needs a connection, so both are written
+    /// to `config.json` as they stand. `remove nas` takes the binary and its directory.
+    /// Put back, as `other` finds it on its first connection, it goes again with `set
+    /// other helper off`.
+    @Test func q36ALocationThatNeverRunsTheHelperDoesNotKeepIt() async throws {
+        let resources = try AgentScenarios.LifecycleScenarios.helperResources()
+        defer { try? FileManager.default.removeItem(at: resources) }
+        let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
+            $0.put("notes.txt")
+        }
+        defer { bed.tearDown() }
+        bed.harness.bundle.helperResourcesURL = resources
+        AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        defer {
+            // The manifest is process-wide; every later scenario must find none.
+            bed.harness.bundle.helperResourcesURL = nil
+            AgentRuntimeBootstrap.install(environment: bed.harness.environment)
+        }
+        let directory = "/home/alec/.cache/sshdrive"
+        let binary = "sshdrive-helper-0.1.0-linux-x86_64"
+        func putHelper() {
+            bed.server.putDirectory(directory)
+            bed.server.put("\(directory)/\(binary)", mode: 0o755)
+        }
+        putHelper()
+        var probe = ServerProbe.Result()
+        probe.cacheDirectory = directory
+        bed.harness.launcher.succeed(probe: probe)
+        try bed.stub.setResolvedHostname("nas.example.internal", forAlias: "nas")
+        let terminal = { ScriptedTerminal([.init(match: "password", answer: "")]) }
+        _ = try await bed.add("alec@nas:2201", terminal(), nickname: "nas")
+        let fqdn = Location(
+            nickname: "fqdn", host: "nas.example.internal", user: "alec", port: 2201,
+            helper: false)
+        let sweeper = Location(
+            nickname: "sweeper", host: "nas", user: "alec", port: 2201, watchMode: .sweep)
+        try await bed.harness.manager.mutateConfiguration { $0.locations += [fqdn, sweeper] }
+
+        let removed = try await bed.harness.control("remove", ["name": "nas"])
+        #expect(
+            removed["helperRemoved"] as? [String] == [binary],
+            "Q36: fqdn has the helper off and sweeper never reaches tier 2")
+        #expect(removed["helperKept"] as? [[String: String]] == [])
+        #expect(!bed.server.exists(directory), "and its directory with it")
+
+        putHelper()
+        _ = try await bed.add("alec@nas:2201", terminal(), nickname: "other")
+        let reply = try await bed.harness.control(
+            "set", ["name": "other", "key": "helper", "value": "off", "verbose": "true"])
+        #expect(
+            reply["notes"] as? [String] ?? [] == ["Helper files removed: \(binary)"],
+            "Q36: set helper off asks the same question")
+        #expect(!bed.server.exists(directory))
+        #expect(try await bed.locations.map(\.helperRemovalOwed) == [false, false, false])
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {
