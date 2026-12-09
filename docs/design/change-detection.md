@@ -115,9 +115,10 @@ A set of dirty remote paths. The agent re-`stat`s each over SFTP (re-`readdir`s 
 since a deletion shows only as an absence in its parent's listing), diffs against the index,
 writes working-set anchors and calls `signalEnumerator(for: .workingSet)`. The version format
 ([item index](item-index.md)) is the same at every tier, so a tier change is invisible too. A
-re-`readdir` also rewrites the directory's own row from the `lstat` it starts with
-([item index](item-index.md#the-directorys-own-row)), so a `chmod` the sweep finds on a directory
-reaches that directory's row without a listing of its parent.
+re-`readdir` also rewrites the directory's own row from the `lstat` it starts with when that
+changes what the directory grants ([item index](item-index.md#the-directorys-own-row)), so a
+`chmod` the sweep finds on a directory reaches that directory's row without a listing of its
+parent.
 
 A directory that cannot be listed (permission denied, a failure status, a connection that has
 gone) costs that directory and nothing else: the cycle lists the rest. A listing the connection

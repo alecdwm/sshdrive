@@ -178,6 +178,77 @@ extension AgentScenarios {
                 "E2: three statements an entry - the incumbent read, the row, the anchor")
         }
 
+        /// **A10** - a listing anchors its own directory only for what the directory grants.
+        ///
+        /// A listing rewrites its directory's row from the `lstat` it starts with (`D16`),
+        /// and every anchor on that row has the system re-read the directory. A
+        /// directory's mtime moves with every entry added or removed, our own uploads
+        /// included, so rewriting the row on that would anchor the directory, and signal
+        /// the working set, after every save. The mtime waits for a listing of the parent
+        /// instead and comes along whenever the row is rewritten for its mode, owner,
+        /// capabilities, flags or kept state.
+        @Test func a10ASaveAnchorsNothingForItsDirectory() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let work = try RelativePath(string: "Work")
+            try await fake.apply(.createDirectory(path: work, mode: 0o755))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (workID, before) = try await runtime.identifier(forPath: "Work")
+            _ = try await runtime.enumerateItems(container: workID, pageToken: nil)
+
+            // A save of ours writes the new file's row itself and moves the directory's
+            // mtime on the server. The fake stamps whole wall-clock seconds, so `touch`
+            // makes the move certain.
+            let source = harness.container.appendingPathComponent("save-\(UUID().uuidString)")
+            try Data("mine\n".utf8).write(to: source)
+            _ = try await runtime.createItem(
+                parentIdentifier: workID, filename: "mine.txt", isDirectory: false,
+                symlinkTarget: nil, contents: try FileHandle(forReadingFrom: source))
+            try await fake.apply(.touch(path: work))
+            let sequence = try await runtime.currentSequence()
+
+            // The sweep finds the directory and the file in it, and lists the directory.
+            let application = await runtime.applySweepHits([
+                SweepHit(path: Data("./Work".utf8), type: "d"),
+                SweepHit(path: Data("./Work/mine.txt".utf8), type: "f"),
+            ])
+            #expect(application.errors.isEmpty, "A10: \(application.errors)")
+            #expect(application.listedDirectories == 1)
+            #expect(
+                application.isEmpty,
+                "A10: nothing to signal: \(application.changed) changed")
+            #expect(
+                application.changedIdentifiers.isEmpty,
+                "A10: nothing for a held operation to be retried on: \(application.changedIdentifiers)")
+            let anchors = try await runtime.dumpAnchors(limit: 100)
+                .filter { $0.sequence > sequence }
+            #expect(anchors.isEmpty, "A10: \(anchors)")
+            let (_, listed) = try await runtime.identifier(forPath: "Work")
+            #expect(listed.mtime == before.mtime, "A10: the mtime waits for the parent")
+            #expect(listed.metadataVersion == before.metadataVersion)
+
+            // A `chmod` changes what the directory grants: one rewrite, one anchor, and the
+            // mtime comes with it.
+            try await fake.apply(.chmod(path: work, mode: 0o555))
+            let chmodded = await runtime.applySweepHits([
+                SweepHit(path: Data("./Work".utf8), type: "d")
+            ])
+            #expect(chmodded.errors.isEmpty, "A10: \(chmodded.errors)")
+            #expect(
+                chmodded.changedIdentifiers.contains(workID),
+                "A10: \(chmodded.changedIdentifiers)")
+            let (_, rewritten) = try await runtime.identifier(forPath: "Work")
+            #expect((rewritten.mode ?? 0) & 0o7777 == 0o555)
+            #expect(rewritten.mtime > before.mtime, "A10: the row is the whole `lstat`")
+            let workAnchors = try await runtime.dumpAnchors(limit: 100)
+                .filter { $0.sequence > sequence && $0.identifier == workID }
+            #expect(workAnchors.count == 1, "A10: \(workAnchors)")
+        }
+
         /// **M2** (`SQ-031`): the links in one listing are read through the window described
         /// in docs/design/sftp.md, not one at a time.
         ///

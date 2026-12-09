@@ -306,18 +306,19 @@ every other call on that location - a fetch, a write, `sshdrive status` - waits 
 
 ### The directory's own row
 
-A listing starts with an `lstat` of its directory ([security](security.md)). When that moves the
-directory's metadata version - a `chmod`, a new owner, an entry created or deleted - the
-directory's row is rewritten from it in the same transaction, with its anchor, and the children
-are built against the new row, since a child's capabilities come from its directory's mode and
-owner. Otherwise a directory is rewritten only when its parent is listed, and a sweep that finds a
-change on the directory itself lists the directory and not its parent. An entry the agent
-creates, renames or deletes itself moves its directory's mtime too. The agent records the entry
-and leaves the directory's row as it was; the next listing of the directory, or of its parent,
-rewrites that row with an anchor, as it does after a change made on the server. The row is read
-again just before it is rebuilt, because a listing of the parent may have rewritten it while
-this one waited on the wire. The location root is not `lstat`ed here; its row is rewritten from
-the `lstat` each connection makes of it.
+A listing starts with an `lstat` of its directory ([security](security.md)). When that changes what
+the directory grants, which is its mode, its owner and the capabilities, flags and kept state built
+from them, the directory's row is rewritten from it in the same transaction, with its anchor, and
+the children are built against the new row, since a child's capabilities come from its directory's
+mode and owner. A sweep that finds a change on the directory itself lists the directory and not its
+parent, so without this a `chmod` there reaches neither the directory's row nor its children's. A
+size or mtime that moved alone waits for a listing of the parent, which rewrites the row as one of
+its children, with an anchor, or for the next rewrite here. Both move with every entry created,
+renamed or deleted in the directory, the agent's own included: the agent records such an entry and
+leaves the directory's row as it was, and an anchor for each would have the system re-read the
+directory after every save (`A10`). The row is read again just before it is rebuilt, because a
+listing of the parent may have rewritten it while this one waited on the wire. The location root is
+not `lstat`ed here; its row is rewritten from the `lstat` each connection makes of it.
 
 ### Once per listing, not once per entry
 

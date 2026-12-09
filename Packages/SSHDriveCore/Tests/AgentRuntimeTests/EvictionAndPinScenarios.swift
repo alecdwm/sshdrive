@@ -861,9 +861,9 @@ extension AgentScenarios {
             // Nothing lists what is gone. The Finder route deletes over SFTP, which moves
             // the mtime of the directory the item was in. A row holds whole seconds, so when
             // the deletion falls in another second than the directory's last change, the
-            // next listing of the directory, or of its parent, rewrites the directory's row,
-            // as it would after a change made on the server. The fake's own mutations move
-            // no directory's mtime, so on every other route the cycle changes nothing.
+            // next listing of its parent rewrites the directory's row, as it would after a
+            // change made on the server. The fake's own mutations move no directory's mtime,
+            // so on every other route the cycle changes nothing.
             let directory = try #require(row.parent)
             let before = try await Self.rowsByIdentifier(runtime)
             let idle = await runtime.runPollCycle(fullSweep: false)
