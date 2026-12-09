@@ -49,8 +49,9 @@ public protocol ReplicaControlling: Sendable {
     /// `add(domain)`. The same identifier with a new display name renames in place.
     func addDomain(_ domain: ReplicaDomain, testingModes: [String]) async throws
     /// `remove(domain, mode:)`. Under `.preserveDownloadedUserData` the system moves the
-    /// domain's downloaded files to a folder it chooses and answers that folder's path;
-    /// nil means it kept nothing.
+    /// domain's downloaded files, and the changes it had not uploaded, to a folder it
+    /// chooses beside the mounts and answers that folder's path (`MQ-096`); nil means it
+    /// kept nothing.
     func removeDomain(_ domain: ReplicaDomain, mode: DomainRemovalMode) async throws -> String?
     /// `disconnect(reason:options: .temporary)`. Until `reconnect()` or the next
     /// `add(domain)`, the system fails every request for the domain itself, shows
