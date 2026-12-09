@@ -916,6 +916,67 @@ extension AgentScenarios {
             #expect(await reasons() == ["30-minute insurance sweep"])
         }
 
+        /// **H27** - a full sweep asked for while a cycle lists runs as soon as that cycle
+        /// ends.
+        ///
+        /// The cycle took its requests before it listed, so a reconnect that arrives while
+        /// it lists is the next cycle's (`H17`). The loop is asleep for the rest of its
+        /// minute, or its ten, and the clock does not move here: the next cycle runs all
+        /// the same, and it is the full sweep the reconnect asked for.
+        @Test func h27AFullSweepAskedForWhileACycleListsRunsAsSoonAsItEnds() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            try await Self.seed(fake, directory: "Docs", files: 3)
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let detector = ChangeDetector(
+                locationID: location.id, runtime: runtime, location: location,
+                capabilities: ChangeDetectionLadder.ServerCapabilities(),
+                environment: harness.environment)
+            func cycles() async -> Int { await detector.status()["cycles"] as? Int ?? 0 }
+            func lastReason() async -> String? {
+                (await detector.status()["lastCycle"] as? [String: Any])?["reason"] as? String
+            }
+
+            /// True the first time it is asked, and never again.
+            final class Once: @unchecked Sendable {
+                private let lock = NSLock()
+                private var taken = false
+                func take() -> Bool {
+                    lock.withLock {
+                        defer { taken = true }
+                        return !taken
+                    }
+                }
+            }
+
+            // The loop runs its first cycle, the full sweep a detector starts with, and sleeps.
+            await detector.start()
+            let clock = harness.clock
+            await harness.settle {
+                (await detector.status()["cycles"] as? Int ?? 0) == 1 && clock.sleeperCount > 0
+            }
+            #expect(await cycles() == 1)
+            #expect(await lastReason() == "first cycle")
+
+            // A cycle run on demand, and a reconnect while it lists.
+            let once = Once()
+            await fake.setOnReaddir { _ in
+                guard once.take() else { return }
+                await detector.requestFullSweep(reason: "reconnect")
+            }
+            await detector.runCycle()
+            #expect(!once.take(), "H27: the reconnect came while the cycle listed")
+            await harness.settle { (await detector.status()["cycles"] as? Int ?? 0) == 3 }
+            #expect(await cycles() == 3, "H27: the next cycle ran with the clock where it was")
+            #expect(
+                await lastReason() == "reconnect", "H27: the full sweep the reconnect asked for")
+            await detector.stop()
+        }
+
         /// **H18** - a directory the catch-up sweep cannot list costs that directory alone,
         /// and a lost connection ends the sweep where it was lost.
         ///

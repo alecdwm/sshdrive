@@ -465,6 +465,15 @@ public actor LocationRuntime {
         transport is (any LiveConnection) || transport is ReconnectingTransport
     }
 
+    /// Whether a call made now goes to a connection: the gate holds one, live or not yet
+    /// found dead, or the transport has no gate. A gate that holds none dropped its
+    /// connection itself - a failed call, the will-sleep message, a lost network path -
+    /// and has decided when to reconnect.
+    public func holdsConnection() async -> Bool {
+        guard isRemoteBacked else { return true }
+        return await liveConnection() != nil
+    }
+
     /// `-O exit` on the master and the SFTP channel with it, for a location that is
     /// being unmounted or removed. A fake-backed location has nothing to shut down.
     public func shutdownTransport() async {

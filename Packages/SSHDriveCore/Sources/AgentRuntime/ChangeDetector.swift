@@ -435,9 +435,9 @@ public actor ChangeDetector {
         if ladder.tier == .helper { await ensureHelper() }
 
         // Every full sweep asked for until now is this cycle's to answer. One asked for
-        // while the cycle lists - a reconnect or a wake in the middle of it - waits for
-        // the next cycle, because this cycle's listing may have run before what it was
-        // asked to catch.
+        // while the cycle lists - a reconnect or a wake in the middle of it - is the next
+        // cycle's, because this cycle's listing may have run before what it was asked to
+        // catch, and the next cycle runs as soon as this one ends.
         var reasons = fullSweepReasons
         fullSweepReasons.removeAll()
         if forceFull, !reasons.contains(Self.forcedSweepReason) {
@@ -582,6 +582,12 @@ public actor ChangeDetector {
             lastCycleSeconds = environment.clock.uptime() - started
         }
         await runtime.recordWatchCycle(outcome)
+        // A full sweep asked for after this cycle took its requests runs now, not at the
+        // schedule's next turn, which can be ten minutes away. Not where the gate holds no
+        // connection: it dropped the connection itself and has decided when to reconnect,
+        // and a cycle would only connect against that decision. The reconnect then asks
+        // for its own full sweep.
+        if !fullSweepReasons.isEmpty, await runtime.holdsConnection() { requestCycleNow() }
         return application
     }
 

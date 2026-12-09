@@ -192,7 +192,10 @@ caught, then resumes:
 The same full sweep serves a fresh working-set anchor ([item index](item-index.md)). Several
 requests before one cycle are answered by one full sweep, which names them all in `status`. One
 that arrives while a cycle is listing is answered by the next cycle, because that listing may have
-run before whatever the request is about.
+run before whatever the request is about, and the next cycle runs as soon as that one ends rather
+than at the schedule's next turn, which can be ten minutes away (`H27`). A location whose
+connection the agent has dropped and not yet brought back keeps to the schedule: a cycle would
+only connect ahead of the reconnect's own timing.
 
 A fresh anchor does not wait for the next cycle. The agent asks the detector for the full sweep
 and, in the same moment, lists over SFTP what a full tier 0 cycle lists - every root, and every
