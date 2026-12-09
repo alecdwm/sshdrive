@@ -2093,6 +2093,85 @@ extension AgentScenarios {
                 past, "H22: a sweep's window has moved past \(path)", sourceLocation: sourceLocation)
         }
 
+        // MARK: H26 - a sweep whose listing the connection failed
+
+        /// **H26** - a sweep stores its server stamp only when every listing its hits asked
+        /// for was made, or failed for a reason of the directory's own. The server changes
+        /// in `docs` five minutes before a sweep, and restarts as that sweep's listing opens
+        /// `docs`: the connection goes, and `sshd` refuses the reconnect that the listing's
+        /// one retry waits for (gotcha 59). The stamp stays where it was, and the sweep after
+        /// the reconnect, five minutes on, reaches back over the change and lists `docs`.
+        /// Stored, the stamp would open every later window a minute before the sweep that
+        /// failed, and no sweep would print the change again. A listing refused for the
+        /// directory's own sake, as in H24, holds nothing back: the index keeps the
+        /// directory's error until it lists, and the stamp moves on.
+        @Test func h26ASweepWhoseListingTheConnectionFailedStoresNoStamp() async throws {
+            let harness = try ResilienceHarness(shipsHelper: false)
+            do {
+                let settled = try await harness.start()
+                #expect(settled)
+                try await harness.run(for: 10)
+                try await Self.storeAStampAndChangeTheServer(harness, "H26")
+                let detector = try #require(
+                    await harness.manager.detector(locationID: harness.location.id))
+                let stamp = try await harness.currentRuntime().sweepServerTime()
+
+                harness.host.sshd = .refusing
+                harness.host.sever(when: .sftpOpendir(pathSuffix: "/docs"))
+                let cut = try await harness.perform("the sweep whose listing is cut off") {
+                    await detector.runCycle()
+                }
+                harness.host.sshd = .running
+                #expect(cut.listingsLostToTheConnection == 1, "H26: the listing of docs failed")
+                #expect(await harness.indexRow("docs/c.txt") == nil, "H26: docs was not listed")
+                let kept = try await harness.currentRuntime().sweepServerTime()
+                #expect(kept == stamp, "H26: the stamp stays where it was")
+
+                // The reconnect, and five more minutes before the next sweep.
+                try await harness.run(for: 300)
+                try await harness.perform("the sweep after the reconnect") {
+                    _ = await detector.runCycle()
+                }
+                await Self.expectTheChangeSwept(harness, "H26: the sweep after the reconnect")
+                let stored = try await harness.currentRuntime().sweepServerTime()
+                #expect((stored ?? 0) > (stamp ?? 0), "H26: which stores its stamp")
+
+                // A listing the server refuses: the directory keeps its error, and the stamp
+                // is stored all the same.
+                let host = harness.host
+                let refused = "\(host.root)/docs"
+                host.sftp.denied.insert(refused)
+                host.writeFile("docs/d.txt", text: "delta\n")
+                try await harness.run(for: 60)
+                let denied = try await harness.perform("a sweep whose listing is refused") {
+                    await detector.runCycle()
+                }
+                #expect(denied.listingsLostToTheConnection == 0)
+                let after = try await harness.currentRuntime().sweepServerTime()
+                #expect((after ?? 0) > (stored ?? 0), "H26: a refused listing holds no stamp")
+                let errors = await Self.listingErrors(harness).map(\.path)
+                #expect(errors == ["docs"], "H26: docs keeps its error: \(errors)")
+
+                // Readable again: the next change found there lists it, with the file the
+                // refused listing could not take in.
+                host.sftp.denied.remove(refused)
+                host.writeFile("docs/e.txt", text: "echo\n")
+                try await harness.run(for: 60)
+                try await harness.perform("a sweep that lists docs again") {
+                    _ = await detector.runCycle()
+                }
+                #expect(await harness.indexRow("docs/d.txt") != nil, "H26: d.txt arrives")
+                #expect(await Self.listingErrors(harness).isEmpty, "H26: and the error goes")
+
+                await detector.setPaused(false)
+                try await harness.run(for: 120)
+                await Self.expectConverged(harness, "H26")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
         // MARK: J20 - a directory the helper cannot read
 
         /// **J20** - a pinned `docs` at tier 2 on a server whose helper watches with

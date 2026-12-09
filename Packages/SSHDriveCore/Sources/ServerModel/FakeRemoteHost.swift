@@ -535,6 +535,9 @@ public final class FakeRemoteHost: @unchecked Sendable {
         /// An SFTP extended request with this name (`statvfs@openssh.com`, say) has
         /// arrived on any channel, before it is answered.
         case sftpExtended(name: String)
+        /// An SFTP `opendir` of a path ending in this text has arrived on any channel,
+        /// before it is answered: a listing the connection fails half-way through a cycle.
+        case sftpOpendir(pathSuffix: String)
     }
 
     private var _severTriggers: [(trigger: Trigger, stderr: String?)] = []
@@ -832,7 +835,19 @@ public final class FakeRemoteHost: @unchecked Sendable {
 
     /// The name of an SFTP extended request, or nil for any other packet.
     static func extendedRequestName(_ packet: SFTPWire.Packet) -> String? {
-        guard packet.packetType == .extended, packet.body.count >= 8 else { return nil }
+        guard packet.packetType == .extended else { return nil }
+        return firstString(packet)
+    }
+
+    /// The path of an SFTP `opendir`, or nil for any other packet.
+    static func openedDirectory(_ packet: SFTPWire.Packet) -> String? {
+        guard packet.packetType == .opendir else { return nil }
+        return firstString(packet)
+    }
+
+    /// The string after the request id: an extended request's name, a path.
+    private static func firstString(_ packet: SFTPWire.Packet) -> String? {
+        guard packet.body.count >= 8 else { return nil }
         let body = packet.body
         let length = Int(body[4]) << 24 | Int(body[5]) << 16 | Int(body[6]) << 8 | Int(body[7])
         guard length >= 0, body.count >= 8 + length else { return nil }
@@ -957,6 +972,13 @@ public final class FakeHostMaster: RemoteMaster, @unchecked Sendable {
             for packet in framer.frame(data) {
                 if let name = FakeRemoteHost.extendedRequestName(packet) {
                     host?.fire { $0 == .sftpExtended(name: name) }
+                    guard self?.alive == true else { return }
+                }
+                if let path = FakeRemoteHost.openedDirectory(packet) {
+                    host?.fire { trigger in
+                        guard case .sftpOpendir(let suffix) = trigger else { return false }
+                        return path.hasSuffix(suffix)
+                    }
                     guard self?.alive == true else { return }
                 }
                 let reply = server.answer(packet)

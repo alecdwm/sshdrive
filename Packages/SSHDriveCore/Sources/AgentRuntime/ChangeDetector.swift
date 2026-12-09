@@ -1146,9 +1146,20 @@ public actor ChangeDetector {
             outcome.hits, goneRoots: outcome.goneRoots, unreadable: outcome.unreadable)
         // The server time is stored once the sweep's results have been applied to the
         // index, never before. A truncated sweep stores nothing, so the next window still
-        // covers what this one missed.
+        // covers what this one missed, and neither does one with a hit whose listing the
+        // connection failed: the change the hit was for is in no row, and a window opened
+        // at this sweep's time would never find it again. A directory that failed for a
+        // reason of its own holds nothing back, since the index keeps its error until it
+        // lists (`LocationRuntime.listOne`).
         if let serverTime = outcome.serverTime, !outcome.truncated {
-            await runtime.setSweepServerTime(serverTime)
+            let lost = application.listingsLostToTheConnection
+            if lost == 0 {
+                await runtime.setSweepServerTime(serverTime)
+            } else {
+                Log.agent.notice(
+                    "\(self.locationID, privacy: .public): \(lost, privacy: .public) listing(s) failed on the connection; the sweep's server time is not stored"
+                )
+            }
         }
         for path in awkward {
             application.absorb(await runtime.listOne(path))
