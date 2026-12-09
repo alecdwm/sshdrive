@@ -651,6 +651,10 @@ public actor DomainManager {
     public func dropRuntime(locationID: String) async {
         startFailures[locationID] = nil
         rechecks.removeValue(forKey: locationID)?.cancel()
+        // Counted against the gate's connection generations, which the next gate numbers
+        // from one again: kept, a run of inconclusive re-checks on this gate's first
+        // connection would stop the next gate's first connection asking at all.
+        inconclusiveBudgetRechecks[locationID] = nil
         // What this agent believed about the domain goes with the gate it came from. The
         // next runtime asks the system (`startRuntime`), and a removed domain has nothing
         // left to settle.

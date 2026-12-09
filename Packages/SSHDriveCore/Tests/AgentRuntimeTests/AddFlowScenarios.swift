@@ -100,6 +100,8 @@ extension AgentScenarios {
                 extraPrompt: String? = nil,
                 extraPromptHint: String = "",
                 remoteRoot: String? = nil,
+                host: FakeRemoteHost? = nil,
+                clock: VirtualAgentClock = VirtualAgentClock(),
                 seed: (FakeSFTPServer) -> Void = { _ in }
             ) async throws {
                 stub = try FakeSSH(
@@ -133,7 +135,13 @@ extension AgentScenarios {
                     resolver: SSHGResolver(sshPath: stub.executablePath))
                 bridge.start(broker: secrets.broker)
 
-                harness = try AgentHarness(secrets: secrets) { $0.secrets = store }
+                // With a `host`, the location's own connections are made to it, through the
+                // agent's real channel probe and server probe, on `clock`; the collect
+                // connection is still the stub's.
+                harness = try AgentHarness(clock: clock, secrets: secrets) {
+                    $0.secrets = store
+                    if let host { $0.launcher = FakeHostLauncher(host: host, clock: clock) }
+                }
                 let wires = self.wires
                 harness.launcher.transportFactory = { _ in wires.take() }
             }
@@ -3504,6 +3512,63 @@ extension AgentScenarios.AddFlowScenarios {
                 ["gone", "pinned"], ["projects", "pinned"], ["projects/skip", "excluded"],
             ],
             "Q39: pins.json lost the two markers that went")
+    }
+}
+
+// MARK: - Q40: what a server move forgets of capabilities.json
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q40** - a server move forgets what the old server answered.
+    ///
+    /// `docs` runs on a server that allows ten sessions, which caches a full channel
+    /// budget, a probe and the free space in `capabilities.json`, beside the version the
+    /// collect connection of `add` read. Unmounted, it is moved with `set docs host
+    /// alec@lab:2201` to a server that allows two: the file then holds the version the
+    /// move's own collect connection read, and nothing else. Mounted again, the first
+    /// connection probes the budget and runs on two channels. A full budget kept from the
+    /// old server would be taken on trust as soon as the bulk channel opened, which two
+    /// sessions allow.
+    @Test func q40AServerMoveForgetsWhatTheOldServerAnswered() async throws {
+        let clock = VirtualAgentClock()
+        let host = FakeRemoteHost(profile: .debian, clock: clock)
+        let bed = try await Bed(profile: Self.passwordProfile(), host: host, clock: clock)
+        defer { bed.tearDown() }
+        try bed.stub.setPassword("lab-password", forHost: "lab")
+        _ = try await bed.add(
+            "alec@nas:2201",
+            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            nickname: "docs", remotePath: host.root)
+        let docs = try #require(try await bed.locations.first)
+        let harness = bed.harness
+        let cache = harness.capabilityCache
+        #expect(
+            cache.channelBudget(locationID: docs.id) == .unrestricted,
+            "Q40: ten sessions are a full budget")
+        #expect(cache.read(locationID: docs.id)["probe"] != nil)
+        #expect(cache.read(locationID: docs.id)["freeSpace"] != nil)
+        let version = try #require(cache.serverVersion(locationID: docs.id))
+        // The old server's own reading, told apart from the one the move makes.
+        cache.storeServerVersion("SSH-2.0-OpenSSH_old", locationID: docs.id)
+
+        _ = try await harness.control("unmount", ["name": "docs"])
+        host.maxSessions = 2
+        _ = try await Self.setKey(
+            bed, "host", "alec@lab:2201",
+            ScriptedTerminal([.init(match: "alec@lab's password: ", answer: "lab-password")]))
+        let left = cache.read(locationID: docs.id).keys.sorted()
+        #expect(left == ["serverVersion"], "Q40: nothing the old server answered is left: \(left)")
+        #expect(
+            cache.serverVersion(locationID: docs.id) == version,
+            "Q40: the version is the one the move's collect connection read")
+
+        _ = try await harness.control("mount", ["name": "docs"])
+        let runtime = try #require(await harness.manager.startedRuntime(locationID: docs.id))
+        let budget = await runtime.statusFacts().channelBudget
+        #expect(
+            budget.concurrentChannels == 2,
+            "Q40: the new server's budget is probed, not believed: \(budget.concurrentChannels)")
+        #expect(cache.channelBudget(locationID: docs.id)?.concurrentChannels == 2)
     }
 }
 

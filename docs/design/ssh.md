@@ -218,7 +218,10 @@ the socket (SQ-023). Only a full budget is taken from the cache on trust, and on
 bulk channel actually opening: a cached full budget that stops holding is noticed, because opening
 the bulk channel is what the answer is used for. A cached budget below three is probed again on
 every connect, an agent restart's included - two channel opens is all a wrong "MaxSessions 1"
-costs to correct. `debug transport reprobe` forgets the cache outright.
+costs to correct. `debug transport reprobe` forgets the cache outright, and so does a `set` that
+moves the location to another server or account, with everything else `capabilities.json` holds
+about the old server ([cli](cli.md#set)): kept, a full budget would be believed on a new server
+with `MaxSessions 2`, where the bulk channel opens too.
 
 The one `ssh` that can read the server's identification string is the collect connection
 ([secrets](secrets.md)). It alone runs at `LogLevel=DEBUG1`, reads the string once for the

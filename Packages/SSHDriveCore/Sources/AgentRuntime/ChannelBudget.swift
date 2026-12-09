@@ -562,6 +562,21 @@ public struct CapabilityCache: Sendable {
             object.removeValue(forKey: "channels") != nil
         }
     }
+
+    /// What a `set` that moves the location to another server or account leaves of the
+    /// file (docs/design/cli.md#set): nothing the old server answered - the channel
+    /// budget, the probe with the account's identity, its `find`, its checksum tool and
+    /// the helper's directory, and the free space. The server's version stays only as
+    /// `serverVersion`, the one the move's own collect connection read from the new
+    /// server; without one the old server's goes too.
+    public func forgetServer(locationID: String, keepingServerVersion serverVersion: String?) {
+        update(locationID: locationID) { object in
+            var kept: [String: Any] = [:]
+            if let serverVersion, !serverVersion.isEmpty { kept["serverVersion"] = serverVersion }
+            object = kept
+            return true
+        }
+    }
 }
 
 /// A lock per location, made the first time it is asked for and kept for the life of the

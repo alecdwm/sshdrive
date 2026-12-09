@@ -886,6 +886,7 @@ is a stub of ours:
 | Q37 | `unmount` is refused while uploads are pending, and with `--force` removes the domain and says how many changes it lost |
 | Q38 | A `pins.json` that cannot be written is logged once and shown by `status`, and the next eviction pass or marker change writes it again |
 | Q39 | A `set` that moves the server drops the old server's rows and keeps every pin marker, waiting for its path: a listing that finds the path takes the row back with its identifier, and `unpin` or a create at the path takes a waiting one |
+| Q40 | A `set` that moves the server leaves `capabilities.json` only the version its collect connection read, so a full channel budget cached for the old server is not believed on a new one with `MaxSessions 2` |
 
 ## What stays a manual check
 
