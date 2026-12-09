@@ -28,17 +28,54 @@ final class LogQueryTests: XCTestCase {
         }
     }
 
-    /// Every line of ours about a location carries its UUID, and the ones written for a
-    /// person its display name as well. A name the agent could not resolve is all `logs`
-    /// has to go on, so a named query matches either.
-    func testNamedPredicateMatchesBothTheIdentifierAndTheDisplayName() {
+    /// Every line of ours about a location carries its UUID, which is what a named query
+    /// matches. The display name is matched only inside the extension's start line from
+    /// before 0.1.19, the one line that named a location by its display name alone.
+    func testNamedPredicateMatchesTheIdentifierAndTheOldStartLine() {
         let predicate = LogQuery.predicate(
             domainIdentifier: "1B5C5E86-FCA9-4663-9E74-4148BF86FA41", displayName: "nas")
         XCTAssertTrue(
             predicate.contains("eventMessage CONTAINS[c] '1B5C5E86-FCA9-4663-9E74-4148BF86FA41'"))
-        XCTAssertTrue(predicate.contains("eventMessage CONTAINS[c] 'nas'"))
+        XCTAssertTrue(
+            predicate.contains("eventMessage CONTAINS[c] 'extension instance for nas started'"))
+        XCTAssertFalse(predicate.contains("CONTAINS[c] 'nas'"), predicate)
         XCTAssertEqual(
             predicate.components(separatedBy: "process == 'fileproviderd'").count - 1, 1)
+    }
+
+    /// **N16** - a short display name does not match every line.
+    ///
+    /// `CONTAINS[c]` finds a display name inside other words, so the name of a location
+    /// nicknamed `a`, as a needle of its own, is in nearly every line of every location. A
+    /// named query shows the lines that carry the location's identifier and the
+    /// extension's start line from before 0.1.19, and nothing else that merely contains
+    /// the name.
+    func testN16_AShortDisplayNameDoesNotMatchEveryLine() {
+        let id = "1B5C5E86-FCA9-4663-9E74-4148BF86FA41"
+        let other = "6F1C2D3E-0000-4000-8000-00000000000A"
+        let lines = [
+            "\(other): connected",
+            "\(other): sweep: 0 hit(s) in 0.21s over 1 batch(es), 10 bytes",
+            "agent ready with 2 location(s)",
+            "the network path came back",
+        ]
+        for line in lines {
+            XCTAssertFalse(
+                LogQuery.shows(line, domainIdentifier: id, displayName: "a"), "N16: \(line)")
+        }
+        XCTAssertTrue(LogQuery.shows("\(id): connected", domainIdentifier: id, displayName: "a"))
+        XCTAssertTrue(
+            LogQuery.shows(
+                "extension instance for a started", domainIdentifier: id, displayName: "a"),
+            "N16: the start line from before 0.1.19")
+        XCTAssertTrue(
+            LogQuery.shows(
+                "\(id): extension instance for a started", domainIdentifier: id,
+                displayName: "a"))
+        XCTAssertFalse(
+            LogQuery.shows(
+                "extension instance for nas started", domainIdentifier: id, displayName: "a"),
+            "N16: another location's start line")
     }
 
     /// fileproviderd obfuscates domain identifiers in its own messages (`uuid:63...0B`),
@@ -54,11 +91,11 @@ final class LogQueryTests: XCTestCase {
         XCTAssertTrue(all.hasSuffix(systemClause), all)
     }
 
-    /// A location whose nickname is not set displays as its host, and one named by its id
-    /// would otherwise be matched twice in the same clause.
+    /// The name `logs` could not resolve stands for both, and the identifier needle
+    /// already matches everything the start line would.
     func testDisplayNameEqualToTheIdentifierIsNotRepeated() {
         let predicate = LogQuery.predicate(domainIdentifier: "abc", displayName: "abc")
-        XCTAssertEqual(predicate.components(separatedBy: "CONTAINS[c] 'abc'").count - 1, 1)
+        XCTAssertEqual(predicate.components(separatedBy: "CONTAINS[c] ").count - 1, 1)
         XCTAssertEqual(
             LogQuery.predicate(domainIdentifier: "abc", displayName: "nas")
                 .components(separatedBy: "CONTAINS[c] ").count - 1, 2)
@@ -75,11 +112,20 @@ final class LogQueryTests: XCTestCase {
         XCTAssertFalse(LogQuery.shows("modifyItem docs changedFields=0x80", domainIdentifier: id))
         XCTAssertTrue(
             LogQuery.shows(
+                "\(id): remove left the helper on the server for NAS: in use",
+                domainIdentifier: id, displayName: "nas"))
+        XCTAssertFalse(
+            LogQuery.shows(
                 "remove left the helper on the server for NAS: in use", domainIdentifier: id,
                 displayName: "nas"))
+        XCTAssertTrue(
+            LogQuery.shows(
+                "Extension instance for NAS started", domainIdentifier: id, displayName: "nas"))
         XCTAssertFalse(
             LogQuery.shows("server probe: Linux aarch64", domainIdentifier: id, displayName: "nas"))
-        XCTAssertEqual(LogQuery.needles(domainIdentifier: id, displayName: "nas"), [id, "nas"])
+        XCTAssertEqual(
+            LogQuery.needles(domainIdentifier: id, displayName: "nas"),
+            [id, "extension instance for nas started"])
         XCTAssertEqual(LogQuery.needles(domainIdentifier: id, displayName: id), [id])
         XCTAssertEqual(LogQuery.needles(domainIdentifier: id, displayName: ""), [id])
     }

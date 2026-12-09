@@ -805,6 +805,7 @@ fault they apply.
 | N13 | `status` names a directory a batch of helper events could not list, until it lists |
 | N14 | Every line about a location names it |
 | N15 | The writers of one `capabilities.json` keep each other's keys |
+| N16 | A short display name does not match every line of `logs` |
 | N17 | `status` reports a batch of helper events that changed nothing and met an error, an `error` line or an `overflow`, as the last cycle |
 
 ### P - packaging and lifecycle
