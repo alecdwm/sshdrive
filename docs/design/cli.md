@@ -284,10 +284,21 @@ raises no question, so `auth` fails naming the `ssh-keygen -R` line to run first
 
 ### `mount`, `unmount`
 
+```
+sshdrive mount <name>
+sshdrive unmount <name> [--force]
+```
+
 `mount <name>` / `unmount <name>` add or remove the File Provider domain without forgetting the
 location. Each saves `mounted` in `config.json` first, so a save that fails leaves the location as
 it was: `unmount` leaves the domain, its cache and the connection, and `mount` starts nothing. A
 domain that outlives a saved `unmount` is removed by the next one.
+
+`unmount` removes the domain in the system's remove-all mode, which takes every cached file and
+every change not uploaded yet with it. So it refuses while uploads are pending, unless `--force`,
+as `remote-path` does ([`set`](#set)): an upload the agent has in flight, or a change in the
+domain's pending set, which the system offers again on its own schedule ([offline](offline.md)).
+A forced `unmount` prints how many changes were lost, with no `-v`.
 
 ### `status`
 

@@ -462,6 +462,8 @@ in brackets is a page of `docs/design/`.
 
 176. **Only a location that runs the helper keeps it on a shared account.** `HelperCleanup` counts the other locations of this Mac that resolve to the same `user@hostname:port` and have the sftp backend, `helper` on and `watchMode` auto or helper (`runsHelper`). A `helper off` location, or one at poll or sweep, never starts the helper, and counting it leaves the binary on the server for good once two such locations have both turned it off: each removal is kept for the other (`change-detection.md`).
 
+177. **`unmount` drops what is not uploaded.** The domain goes in the system's remove-all mode, which takes the replica, the cache and every change in the pending set, so `unmount` counts `unsentChanges` as `set` does and refuses while there are any, unless `--force`, whose warning is printed with no `-v` (`cli.md`).
+
 ## Glossary
 
 - **root set** - the bounded directory set every tier watches: `materialized` + `pinned` directories (recursive) + `holdsPin`, the directory each pin sits in (one level deep) + `viewed` (least recently enumerated evicted past 256; kept across agent restarts). The two pin reasons are read from the pin markers and never stored, and every root is a directory. Nothing else is polled (`root-set.md`).

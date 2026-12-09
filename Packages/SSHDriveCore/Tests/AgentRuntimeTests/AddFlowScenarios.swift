@@ -3233,6 +3233,69 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
+// MARK: - Q37: `unmount` and the changes not uploaded yet
+
+extension AgentScenarios.AddFlowScenarios {
+
+    /// **Q37** - `unmount` is refused while uploads are pending, and with `--force` removes
+    /// the domain and says how many changes it lost.
+    ///
+    /// `docs` is mounted on `nas` with a cached file and an edit the system holds for
+    /// upload. Removing the domain drops both, as the system's remove-all mode does
+    /// (`FakeReplica`), so `unmount docs` is refused and leaves the location mounted, with
+    /// its domain, its runtime, the cached file and the edit. `unmount docs --force`
+    /// removes the domain, and the warning the CLI prints with no `-v` says one change was
+    /// lost. With nothing pending, `unmount` warns of nothing.
+    @Test func q37AnUnmountIsRefusedWhileUploadsArePending() async throws {
+        let (bed, docs) = try await Self.mountedWithAnEdit()
+        defer { bed.tearDown() }
+        let manager = bed.harness.manager
+        let replica = bed.harness.replica
+        func cacheAndEdit() async -> [[String]?] {
+            [
+                await replica.materializedIdentifiers(locationID: docs.id),
+                await replica.pendingItems(locationID: docs.id)?.map(\.identifier),
+            ]
+        }
+        let runtime = try #require(await manager.startedRuntime(locationID: docs.id))
+
+        var refusal = ""
+        do {
+            _ = try await bed.harness.control("unmount", ["name": "docs"])
+            Issue.record("Q37: a pending edit must refuse an unmount")
+        } catch {
+            refusal = error.localizedDescription
+        }
+        #expect(
+            refusal
+                == "docs has changes that are not uploaded yet, which unmounting it would "
+                + "drop. Wait, or pass --force.")
+        #expect(try await bed.locations == [docs], "Q37: docs is still mounted")
+        #expect(!Self.touchesADomain(replica.calls), "Q37: its domain was left alone")
+        #expect(await manager.startedRuntime(locationID: docs.id) === runtime)
+        #expect(await cacheAndEdit() == [["notes-item"], ["edit-item"]])
+
+        let forced = try await bed.harness.control(
+            "unmount", ["name": "docs", "force": "true"])
+        #expect(
+            forced["warnings"] as? [String] == [
+                "unmount removes the File Provider domain, and 1 change(s) not uploaded yet "
+                    + "are lost."
+            ],
+            "Q37: the CLI prints what was lost with no -v")
+        #expect(try await bed.locations.map(\.mounted) == [false])
+        #expect(try await replica.domains().isEmpty, "Q37: the domain went")
+        #expect(await cacheAndEdit() == [[], []], "Q37: the cache and the edit with it")
+        #expect(await manager.startedRuntime(locationID: docs.id) == nil)
+
+        _ = try await bed.harness.control("mount", ["name": "docs"])
+        let quiet = try await bed.harness.control("unmount", ["name": "docs"])
+        #expect(
+            (quiet["warnings"] as? [String])?.isEmpty == true,
+            "Q37: with nothing pending there is nothing to warn of")
+    }
+}
+
 // MARK: - The rule of silence
 
 extension AgentScenarios.AddFlowScenarios {
