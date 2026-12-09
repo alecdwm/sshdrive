@@ -736,9 +736,9 @@ public enum LocationCommands {
 
     /// `set <name> option add|remove <SSHOPTION>` (docs/design/cli.md). The location is
     /// resolved with its `-o` list as it is and as it will be (`OptionChange`). An edit
-    /// that moves the account, the key or the route is checked with the collect connection
-    /// before it is saved and re-creates the domain, as a `set` of the host, user, port or
-    /// identity does; an edit that moves none of them is saved without connecting. Either
+    /// that changes anything the login can depend on is checked with the collect
+    /// connection before it is saved and re-creates the domain, as a `set` of the host,
+    /// user, port or identity does; any other edit is saved without connecting. Either
     /// way the connection restarts with the new list, and a mounted location's runtime is
     /// back before the command returns: nothing else would start its change detection and
     /// eviction again until a File Provider call, which an idle mount may not make for
@@ -811,7 +811,8 @@ public enum LocationCommands {
             }
         }
         return OptionChange(
-            before: resolved(location, "before"), after: resolved(updated, "after"))
+            before: resolved(location, "before"), after: resolved(updated, "after"),
+            identityAgentNone: !location.agentDependent)
     }
 
     /// What the collect connection of a `set` leaves to settle: the items the location
@@ -823,8 +824,8 @@ public enum LocationCommands {
         var collected: Set<String> = []
     }
 
-    /// The collect connection a `set` runs before it saves a new account, key or route
-    /// (docs/design/cli.md). It fails, changing nothing, when the connection does not
+    /// The collect connection a `set` runs before it saves a change the login can depend
+    /// on (docs/design/cli.md). It fails, changing nothing, when the connection does not
     /// authenticate. Otherwise `updated` records the pass that did and names what both
     /// connections used, so a `set` that fails after the save leaves every item named
     /// until the change has gone through. An item the location had in question that the

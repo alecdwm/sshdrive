@@ -171,14 +171,26 @@ Every change restarts the location's connection, which also clears a stopped bre
 detection and eviction running.
 
 `option add|remove` edits the extra `-o` list. `ssh -G` resolves the location with the list as it
-is and as it will be, and an edit that changes the account, the key or the route - the resolved
-`user`, `hostname` or `port`, the identity files, the `ProxyJump` chain or the `ProxyCommand` - is
-checked as a `set` of the host, port, user or identity is: the collect connection runs before
-anything is saved, nothing changes if it does not authenticate, the domain is re-created, and the
-keychain items the old settings used are settled as below. An `ssh -G` that fails, with the list
-as it is or as it will be, counts as such a change. An edit that changes none of them, such as
-`ServerAliveInterval=15`, is saved without connecting and asks for nothing. An edit that leaves the
-list as it was changes nothing, and the CLI says so.
+is and as it will be, and an edit that changes anything it resolves is checked as a `set` of the
+host, port, user or identity is: the collect connection runs before anything is saved, nothing
+changes if it does not authenticate, the domain is re-created, and the keychain items the old
+settings used are settled as below. A keyword counts whether it names the account, the key or the
+route (`User`, `HostName`, `Port`, `IdentityFile`, `ProxyJump`, `ProxyCommand`) or decides whether
+the server lets the location in (`PreferredAuthentications`, `PubkeyAuthentication`,
+`CertificateFile`, `HostKeyAlias`, `Ciphers`, `KexAlgorithms` and the like), and so does a keyword
+nobody has classified. Two kinds do not count:
+
+- The fixed override set ([ssh](ssh.md#command-lines)). The agent writes these on every command
+  line that authenticates, ahead of the location's own options, so a value the location gives one
+  of them never reaches `ssh`: `ServerAliveInterval=15` is saved without connecting and asks for
+  nothing. `IdentityAgent` is one of them for a location that runs `IdentityAgent=none`, and
+  counts for one that authenticates through the key agent.
+- A short list of keywords that cannot change where or how the location logs in: `TCPKeepAlive`
+  and `IPQoS` act on a connection that is already up, `Compression` always leaves the server the
+  choice of none, and `SetEnv` and `SendEnv` reach only a session, which opens after the login.
+
+An `ssh -G` that fails, with the list as it is or as it will be, counts as a change. An edit that
+leaves the list as it was changes nothing, and the CLI says so.
 
 | Key | Values | Effect |
 |---|---|---|
@@ -191,8 +203,8 @@ list as it was changes nothing, and the CLI says so.
 | `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
 | `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
 
-A `set` of the host, port, user or identity, or of an option that changes the account, key or
-route, can leave the location's old account or key behind, and with it keychain items the location
+A `set` of the host, port, user or identity, or of an option that runs the collect connection,
+can leave the location's old account or key behind, and with it keychain items the location
 named. Each item it named before the change that the new collect connection did not use is decided
 as [`remove`](#remove) decides a removed location's, with the location, under its new settings,
 asked first among the locations that may still use it:

@@ -95,9 +95,9 @@ Items are keyed `password:<user>@<hostname>:<port>` and `passphrase:<keypath>`, 
   location added by key or through the key agent names no password, and its `ssh` still falls
   back to the password another location's `auth` stores later. So `remove` deletes an item only
   when no remaining location names it, in `secrets` or `secretsInQuestion`, and `ssh -G` shows
-  none can use it ([cli](cli.md#remove)), and a `set` that moves a location to another account,
-  key or route does the same with the items the old settings used, the location under its new
-  settings included ([cli](cli.md#set)).
+  none can use it ([cli](cli.md#remove)), and a `set` that runs the collect connection does the
+  same with the items the old settings used, the location under its new settings included
+  ([cli](cli.md#set)).
 
 ## Prompts with no stored answer
 
@@ -149,9 +149,10 @@ the passphrase for ~/.ssh/id_lab is not stored; run `sshdrive auth talisapp`
 ## Collecting secrets at `add`
 
 Collection happens in `sshdrive add`, again when `sshdrive set` changes the host, user, port or
-identity or an `-o` option that changes the account, key or route `ssh -G` resolves
-([cli](cli.md#set)), and in `sshdrive auth` for a location that exists
-([below](#sshdrive-auth)). The CLI does not run `ssh`.
+identity or an `-o` option that changes what `ssh -G` resolves, apart from the options the agent
+overrides and a short list that cannot change the login ([cli](cli.md#set)), and in
+`sshdrive auth` for a location that exists ([below](#sshdrive-auth)). The CLI does not run
+`ssh`.
 
 1. The CLI asks the agent to make the verification connection (the **collect connection**).
 2. The agent runs the exact command it will use later, in its own environment
@@ -204,8 +205,8 @@ connection runs at most twice.
   that is missing or refuses, probed before the spawn at the path `ssh -G` resolves for
   `identityagent`, is a transient failure, not an authentication one.
 
-The collect connection of `set host|user|port|identity`, and of a `set option` that changes the
-account, key or route, repeats the same two passes. Once the change has gone through, each item
+The collect connection of `set host|user|port|identity`, and of a `set option` that changes what
+`ssh -G` resolves, repeats the same two passes. Once the change has gone through, each item
 the location named that this connection did not use is deleted unless some location names it or
 can or might use it ([cli](cli.md#set)).
 
@@ -426,7 +427,7 @@ of our own, so `ssh`, `sftp` and SSH Drive can never disagree about a server.
 
 | Connection | Host-key options | An unknown or changed key |
 |---|---|---|
-| collect (`add`, `auth`, and a `set` of the host, user, port, identity or an option that changes the account, key or route) | `ssh`'s default `StrictHostKeyChecking=ask`; `add --trust-first` passes `accept-new` instead | Unknown: `ssh`'s fingerprint question arrives at askpass with `SSH_ASKPASS_PROMPT` unset, is recognised by its text, and is relayed to the terminal; `ssh` writes the answer to `known_hosts` as it would from a tty. Under `--trust-first` no question is asked. Changed: no question at all (SQ-049); `ssh` prints its banner and exits, and the command fails, stores nothing, and names the `ssh-keygen -R` line to run first |
+| collect (`add`, `auth`, and a `set` of the host, user, port, identity or an option that changes what `ssh -G` resolves) | `ssh`'s default `StrictHostKeyChecking=ask`; `add --trust-first` passes `accept-new` instead | Unknown: `ssh`'s fingerprint question arrives at askpass with `SSH_ASKPASS_PROMPT` unset, is recognised by its text, and is relayed to the terminal; `ssh` writes the answer to `known_hosts` as it would from a tty. Under `--trust-first` no question is asked. Changed: no question at all (SQ-049); `ssh` prints its banner and exits, and the command fails, stores nothing, and names the `ssh-keygen -R` line to run first |
 | every other | `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`; any `confirm` prompt is refused | Both: `ssh` exits with "Host key verification failed.", after its "REMOTE HOST IDENTIFICATION HAS CHANGED" banner for a changed key, and the agent recognises either on stderr. The domain goes `.notAuthenticated`, the fast backoff stops ([SSH process management](ssh.md)), and `status` shows what `ssh` reported, the fingerprint of a changed key included, and the commands that fix it. The slow retry of [offline behaviour](offline.md) rule 6 continues, each attempt a fresh `ssh` against `known_hosts`, so a location that met another server's key on a foreign network comes back on its own at home and never connects to the other one |
 
 The fix is `sshdrive auth <name>`. Its collect connection runs under `ask`, so an unknown key's

@@ -4,8 +4,8 @@ import Secrets
 import SSHProcess
 
 /// Which keychain items are deleted when a location stops naming them (docs/design/cli.md):
-/// on `remove`, on a `set` that moves a location to another account, key or route, whether
-/// its change is saved or not, and on an `add` that fails after its collect connection.
+/// on `remove`, on a `set` that runs the collect connection, whether its change is saved or
+/// not, and on an `add` that fails after its collect connection.
 ///
 /// Items are keyed on what `ssh -G` resolves, never on a location (docs/design/secrets.md),
 /// so one item answers every location that resolves to the same account or offers the same

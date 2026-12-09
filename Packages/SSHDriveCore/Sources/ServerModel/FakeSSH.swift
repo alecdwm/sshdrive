@@ -557,6 +557,8 @@ public final class FakeSSH: @unchecked Sendable {
         config_file=""       # SQ-042: `-F /dev/null` is one of the three mux guards.
         batch_mode=no
         false_proxy=0
+        other_keys=""        # every other `-o` keyword, `/`-delimited, as written
+        other_options=""     # and its first value, `keyword value` lines \\001-separated
 
         while [ $# -gt 0 ]; do
           case "$1" in
@@ -603,6 +605,15 @@ public final class FakeSSH: @unchecked Sendable {
                     proxy_jump="$__v"
                     [ "$__v" = none ] || proxy_command="ssh -W %h:%p $__v"
                   fi ;;
+                # Every other keyword reaches `-G` as it was given, and readconf keeps the
+                # first setting of each (SQ-038).
+                *)
+                  case "$other_keys" in
+                    */"$__k"/*) ;;
+                    *)
+                      other_keys="$other_keys/$__k/"
+                      other_options="$other_options$__k $__v$(printf '\\001')" ;;
+                  esac ;;
               esac
               shift ;;
             -*) ;;
@@ -792,6 +803,9 @@ public final class FakeSSH: @unchecked Sendable {
           printf 'proxyjump %s%s\\n' "$__head" "$__last"
           [ -n "$host_key_alias" ] && printf 'hostkeyalias %s\\n' "$host_key_alias"
           [ -n "$identity_agent" ] && printf 'identityagent %s\\n' "$identity_agent"
+          # Every other keyword the options set, lowercased as `ssh -G` prints it.
+          printf '%s' "$other_options" | tr '\\001' '\\n' |
+            awk '{ k = $1; print tolower(k) substr($0, length(k) + 1) }'
           exit 0
         fi
 

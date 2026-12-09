@@ -7,16 +7,16 @@ import SSHProcess
 
 extension KeychainCleanup {
 
-    /// The keychain step of `sshdrive remove`, of a `set` that moves a location to another
-    /// account, key or route, whether its change is saved or not, and of an `add` that fails
-    /// after its collect connection (docs/design/cli.md): deletes what `plan` allows of
-    /// `named` against every location `config.json` holds; records each kept item on the
-    /// location that can use it, in its `secrets`, or on the one that might, in its
-    /// `secretsInQuestion`; and answers what it deleted and what it kept. An item the
-    /// keychain does not hold is neither. `command` names the command in the log.
+    /// The keychain step of `sshdrive remove`, of a `set` that runs the collect connection,
+    /// whether its change is saved or not, and of an `add` that fails after its collect
+    /// connection (docs/design/cli.md): deletes what `plan` allows of `named` against every
+    /// location `config.json` holds; records each kept item on the location that can use
+    /// it, in its `secrets`, or on the one that might, in its `secretsInQuestion`; and
+    /// answers what it deleted and what it kept. An item the keychain does not hold is
+    /// neither. `command` names the command in the log.
     ///
     /// `releasing` is the location that stops naming `named`: the one a `set` has just
-    /// moved to another account, key or route. It is asked about them first, with the
+    /// checked with the collect connection. It is asked about them first, with the
     /// settings it has now, and the write that records what it keeps takes the rest out of
     /// both its lists. It names all of them until that write: a failure before it leaves
     /// no item that no location names, and a write that fails deletes nothing.

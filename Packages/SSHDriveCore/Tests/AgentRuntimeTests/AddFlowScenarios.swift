@@ -2254,20 +2254,22 @@ extension AgentScenarios.AddFlowScenarios {
         return try await bed.harness.control("set", arguments, relay: terminal)
     }
 
-    /// **Q23** - a `set option` that moves nothing the account depends on brings the
+    /// **Q23** - a `set option` that changes nothing the login can depend on brings the
     /// location's runtime back with the new list, and asks for nothing.
     ///
     /// `docs` is mounted and idle. A folder is enumerated once ever (gotcha 29), so an
-    /// idle mount makes no File Provider call, and nothing here makes one. `ssh -G`
-    /// resolves the same account, keys and route with `ServerAliveInterval=15` as without
-    /// it, so `set docs option add ServerAliveInterval=15` saves the option without
-    /// connecting first: no prompt, no collect connection, and the domain is left alone.
-    /// The runtime it drops is back before the command returns, built from the saved
-    /// location, with change detection and eviction, and it is still there an hour later.
-    /// Nothing else would have started it again: the agent's own timers belong to the
-    /// runtime the `set` dropped, and only a File Provider call, `mount`, `status --probe`
-    /// or an agent restart builds a new one. The same `set` again changes nothing and says
-    /// so.
+    /// idle mount makes no File Provider call, and nothing here makes one. Every command
+    /// line the agent authenticates with sets `ServerAliveInterval` ahead of the
+    /// location's own options, so `set docs option add ServerAliveInterval=15` saves the
+    /// option without connecting first: no prompt, no collect connection, and the domain
+    /// is left alone. The runtime it drops is back before the command returns, built from
+    /// the saved location, with change detection and eviction, and it is still there an
+    /// hour later. Nothing else would have started it again: the agent's own timers belong
+    /// to the runtime the `set` dropped, and only a File Provider call, `mount`,
+    /// `status --probe` or an agent restart builds a new one. The same `set` again changes
+    /// nothing and says so. `StrictHostKeyChecking=no`, which the agent overrides too, and
+    /// `TCPKeepAlive=no`, on the short list of keywords that cannot change the login, are
+    /// saved the same way.
     @Test func q23ASetOptionBringsTheRuntimeBack() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -2317,11 +2319,29 @@ extension AgentScenarios.AddFlowScenarios {
             bed, "add", "ServerAliveInterval=15", ScriptedTerminal())
         #expect(again["changed"] as? Bool == false, "Q23: the option was there already")
         #expect(await manager.startedRuntime(locationID: docs.id) === after)
+
+        for option in ["StrictHostKeyChecking=no", "TCPKeepAlive=no"] {
+            let quiet = ScriptedTerminal()
+            let reply = try await Self.setOption(bed, "add", option, quiet, verbose: true)
+            #expect(reply["changed"] as? Bool == true, "\(option)")
+            #expect(quiet.prompts.isEmpty, "Q23: \(option) asks for nothing")
+            #expect(
+                !quiet.notes.contains { $0.contains("checking the connection") },
+                "Q23: \(option) is not checked")
+        }
+        #expect(bed.masterInvocations.count == masters, "Q23: no collect connection for either")
+        #expect(
+            !bed.harness.replica.calls.contains {
+                if case .removeDomain = $0 { return true } else { return false }
+            })
+        #expect(
+            try await bed.locations.map(\.sshOptions)
+                == [options + ["-o", "StrictHostKeyChecking=no", "-o", "TCPKeepAlive=no"]])
     }
 
-    /// **Q24** - a `set option` that moves the account is checked with the collect
-    /// connection before it is saved, as `set host` is, and settles the old account's
-    /// password.
+    /// **Q24** - a `set option` that changes what `ssh -G` resolves is checked with the
+    /// collect connection before it is saved, as `set host` is, and settles the old
+    /// account's password.
     ///
     /// `docs` is mounted on `nas` and names `nas`'s password. With `HostName=lab`,
     /// `ssh -G` of `docs` resolves `lab`, so `set docs option add HostName=lab` runs the
@@ -2331,7 +2351,9 @@ extension AgentScenarios.AddFlowScenarios {
     /// domain is re-created and the runtime comes back on `lab`, and `nas`'s password,
     /// which no location names or can use any more, is deleted; the reply says so, which
     /// is what `set -v` prints. Removing the option moves the account back to `nas` and
-    /// is checked the same way.
+    /// is checked the same way. So is a keyword no list names, `PreferredAuthentications`,
+    /// which decides whether the server lets the location in at all: the collect
+    /// connection runs, and `nas`'s stored password answers it without a prompt.
     @Test func q24ASetOptionThatMovesTheAccountChecksItFirst() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -2370,7 +2392,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(refusal.contains("Permission denied"), "Q24: ssh's own sentence is shown")
         #expect(
             wrong.notes.contains {
-                $0.hasPrefix("HostName=lab: ssh -G resolves a different hostname with it")
+                $0.hasPrefix("HostName=lab: ssh -G resolves hostname differently with it")
             },
             "Q24: set -v says why it connects")
         #expect(try await bed.locations == [docs], "Q24: nothing was saved")
@@ -2405,6 +2427,25 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try bed.store.accounts() == [nas])
         #expect(try await bed.locations.map(\.sshOptions) == [[]])
         #expect(try await bed.locations.map(\.secrets) == [[nas]])
+
+        let masters = bed.masterInvocations.count
+        let login = ScriptedTerminal()
+        let preferred = try await Self.setOption(
+            bed, "add", "PreferredAuthentications=password", login, verbose: true)
+        #expect(preferred["changed"] as? Bool == true)
+        #expect(
+            login.notes.contains {
+                $0.hasPrefix(
+                    "PreferredAuthentications=password: ssh -G resolves "
+                        + "preferredauthentications differently with it")
+            },
+            "Q24: a keyword no list names counts as a change")
+        #expect(bed.masterInvocations.count > masters, "Q24: the collect connection ran")
+        #expect(login.prompts.isEmpty, "Q24: nas's stored password answered it")
+        #expect(
+            try await bed.locations.map(\.sshOptions)
+                == [["-o", "PreferredAuthentications=password"]])
+        #expect(try bed.store.accounts() == [nas])
     }
 }
 

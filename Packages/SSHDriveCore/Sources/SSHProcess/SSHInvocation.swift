@@ -94,10 +94,18 @@ public enum SSHCommandBuilder {
         /// (docs/design/secrets.md).
         public static let hostKeys = ["StrictHostKeyChecking", "UpdateHostKeys"]
 
-        public static var all: [String] {
+        /// The keywords every command line that authenticates carries with a value of the
+        /// agent's own ahead of the location's options: the master's, the collect
+        /// connection's and each hop's. `ssh` takes the first value it reads, so a value
+        /// the location gives one of these never reaches it. `IdentityAgent=none` is on
+        /// all of them too except for an `agentDependent` location, and is not listed.
+        public static var fixed: [String] {
             connectionSharing + timeouts + hostKeys + sessionShape
-                + ["NumberOfPasswordPrompts", "UseKeychain", "LogLevel", "IdentityAgent",
-                   "ProxyJump", "ProxyCommand"]
+                + ["NumberOfPasswordPrompts", "UseKeychain", "LogLevel"]
+        }
+
+        public static var all: [String] {
+            fixed + ["IdentityAgent", "ProxyJump", "ProxyCommand"]
         }
     }
 
