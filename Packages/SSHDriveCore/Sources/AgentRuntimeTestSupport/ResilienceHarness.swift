@@ -58,6 +58,14 @@ public final class ResilienceHarness: @unchecked Sendable {
     /// this is; the step only bounds how late a timer can fire whose task had not parked
     /// yet when the step was taken, which `settle()` makes rare.
     public var maxStep: Double = 5
+    /// The longest advance while a location is brought up, and while C3 waits for its
+    /// probe file. `settle()` sees no work it has no counter for, and on a loaded machine
+    /// that includes a task waiting for a processor: a settle that ends during such a wait
+    /// moves the clock a step towards deadlines the agent would have met. Two five-second
+    /// steps are the channel probe's ten-second handshake and one is C3's three seconds;
+    /// in these steps it takes ten and twelve such settles in a row.
+    static let connectStep: Double = 1
+    static let deliveryStep: Double = 0.25
     /// Consecutive quiet windows (`quietWindowNanoseconds` of real time each, with
     /// scheduler turns between) that count as "everything that woke has finished".
     public var quietWindows = 3
@@ -176,6 +184,9 @@ public final class ResilienceHarness: @unchecked Sendable {
         let manager = self.manager
         let location = self.location
         await manager.installSystemObservers()
+        let saved = maxStep
+        maxStep = min(maxStep, Self.connectStep)
+        defer { maxStep = saved }
         try await perform("bringing the location up") {
             let runtime = try await manager.runtime(for: location)
             if enumerate {
@@ -572,6 +583,9 @@ public final class ResilienceHarness: @unchecked Sendable {
         let sweepsBefore = host.sweepCount
         let eventsBefore = helper["events"] as? Int ?? 0
         var out: [String] = []
+        let saved = maxStep
+        maxStep = min(maxStep, Self.deliveryStep)
+        defer { maxStep = saved }
 
         host.writeFile(name, text: contents)
         let arrived = (try? await run(

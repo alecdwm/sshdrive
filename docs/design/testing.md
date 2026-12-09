@@ -447,7 +447,11 @@ activity, and the group container lives in `/dev/shm` where there is one: on a s
 atomic write takes long enough that virtual time would run ahead of work still in flight and fire
 deadlines the agent never really missed. The fake host computes each file's SHA-256 once for the
 same reason: the hash is pure Swift, takes milliseconds in a debug build and more on a loaded
-machine, and every restart of the helper asks for three.
+machine, and every restart of the helper asks for three. Nor can a settle see a task waiting for
+a processor, and one that ends during such a wait moves the clock a step towards deadlines the
+agent would meet. So the harness brings a location up in steps of a second and waits for C3's
+probe file in steps of a quarter: it takes ten or twelve such settles in a row to reach the channel
+probe's ten-second handshake or C3's three seconds, where five-second steps take two and one.
 
 ## The quirk catalogue
 
