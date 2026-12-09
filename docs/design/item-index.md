@@ -512,9 +512,11 @@ extension. The system serves the walk from the replica.
   the system's replica, and `getUserVisibleURL` has nothing to answer until the domain exists.
   The restore therefore leaves the flag set and the walk clears it (gotcha 76).
 - **The walk runs on the location's runtime,** as every change-detection cycle, eviction pass,
-  upkeep pass and request does. They all use the runtime's one connection to the index, which is
-  not safe on two threads at once, so between the walk's own waits for the system nothing else on
-  the runtime runs (`E12`).
+  upkeep pass and request does, and so do the health check and the restore at location start.
+  They all use the runtime's one connection to the index, which is not safe on two threads at
+  once, so between the walk's own waits for the system nothing else on the runtime runs. The
+  start's recovery runs before anything can reach the runtime, and is held to it all the same,
+  so that the order is not what keeps it safe (`E12`).
 - **The walk has a deadline and an item cap,** because a replica of a million materialized files
   must not stall a domain indefinitely. A walk that hits either limit **still clears the flag**:
   the alternative is a domain stalled for ever. The paths it never reached get fresh identifiers
