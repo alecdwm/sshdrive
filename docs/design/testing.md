@@ -602,6 +602,8 @@ fault they apply.
 | E10 | The backup is daily, after a reconcile and after pin changes, retried after a failure, and written while the runtime answers |
 | E11 | Pin changes are backed up at most once a minute |
 | E12 | A corrupt index is restored from its backup, by a recovery and a walk that hold the runtime |
+| E13 | An anchor expiry anchors every row again |
+| E14 | A re-anchor is not pruned by the row cap |
 | E15 | A replaced sequence that cannot be read still expires every anchor |
 | E16 | Change detection waits for the reconcile walk |
 

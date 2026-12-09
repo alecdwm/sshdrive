@@ -60,17 +60,18 @@ extension LocationRuntime {
         return max(1, min(untilPrune, nextBackup().seconds, IndexUpkeep.backupRetry))
     }
 
-    /// Prunes `anchors` to the newest 30 days and 1,000,000 rows (`IndexWriter.pruneAnchors`)
-    /// and answers how many rows went. An anchor the system still holds below the oldest
-    /// kept row is then answered `.syncAnchorExpired`, and the agent's answer to that is
-    /// one full sweep (`DomainManager.workingSetAnchorExpired`).
+    /// Prunes `anchors` to the newest 30 days and the newest `maximumRows` rows beyond the
+    /// newest re-anchor's (`IndexWriter.pruneAnchors`) and answers how many rows went. An
+    /// anchor the system still holds below the oldest kept row is then answered
+    /// `.syncAnchorExpired`, and the agent's answer to that is one full sweep and a
+    /// re-anchor (`DomainManager.workingSetAnchorExpired`).
     @discardableResult
-    public func pruneAnchors() -> Int {
+    public func pruneAnchors(maximumRows: Int64 = IndexWriter.anchorRowCap) -> Int {
         do {
-            let pruned = try index.pruneAnchors()
+            let pruned = try index.pruneAnchors(maximumRows: maximumRows)
             if pruned > 0 {
                 Log.agent.notice(
-                    "\(self.location.id, privacy: .public): pruned \(pruned, privacy: .public) anchor(s) past 30 days or the newest 1,000,000"
+                    "\(self.location.id, privacy: .public): pruned \(pruned, privacy: .public) anchor(s) past 30 days or the row cap"
                 )
             }
             return pruned

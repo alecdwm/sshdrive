@@ -651,9 +651,19 @@ public final class IndexWriter {
         return statement.int(0)
     }
 
-    /// Pruned to the newest 30 days and to the newest 1,000,000 rows, both limits applying.
+    /// The row cap `pruneAnchors` keeps beyond the newest re-anchor.
+    public static let anchorRowCap: Int64 = 1_000_000
+
+    /// Pruned to the newest 30 days and to the newest 1,000,000 rows beyond the newest
+    /// re-anchor's, both limits applying. Returns how many rows went.
+    ///
     /// The row cap is deliberately generous: a pin change writes an anchor per known
-    /// descendant. Returns how many rows went.
+    /// descendant. The newest re-anchor (`anchorEveryRow`) is kept on top of it, because it
+    /// writes one anchor per row: on a location with more rows than the cap it would
+    /// otherwise prune away the fresh anchor it was written after, the system holding that
+    /// anchor would be expired again, and the agent would re-anchor again. With the
+    /// allowance, that fresh anchor is pruned by count only when more than `maximumRows`
+    /// anchors other than the re-anchor's follow it, as it would be with no re-anchor.
     ///
     /// An anchor written in this boot is aged on the clock that counts sleep, which no
     /// step of the wall clock moves; one written in an earlier boot, or with no reading of
@@ -666,7 +676,7 @@ public final class IndexWriter {
     /// up to date with every change it had not read (`MQ-004`).
     @discardableResult
     public func pruneAnchors(
-        maximumRows: Int64 = 1_000_000, maximumAge: TimeInterval = 30 * 86400
+        maximumRows: Int64 = anchorRowCap, maximumAge: TimeInterval = 30 * 86400
     ) throws -> Int {
         let now = clock()
         return try connection.transaction {
@@ -707,11 +717,13 @@ public final class IndexWriter {
                 pruned += connection.lastChangeCount
             }
 
+            let reanchored =
+                try meta(IndexSchema.MetaKey.reanchoredRows).flatMap { Int64($0) } ?? 0
             let byCount = try connection.prepare("""
                 DELETE FROM anchors WHERE seq <= (
                     SELECT COALESCE(MAX(seq), 0) - ?1 FROM anchors)
                 """)
-            byCount.bind(1, maximumRows)
+            byCount.bind(1, maximumRows + max(0, reanchored))
             try byCount.run()
             pruned += connection.lastChangeCount
             return pruned
@@ -719,13 +731,48 @@ public final class IndexWriter {
     }
 
     /// Expires every anchor the system might still hold, which is what a rebuild does and
-    /// what `sshdrive debug anchor expire` simulates.
+    /// what `sshdrive debug anchor expire` simulates. The re-anchor goes with the rest, and
+    /// so does the allowance `pruneAnchors` keeps for it.
     public func expireAnchors() throws {
         try connection.transaction {
             try connection.execute("DELETE FROM anchors")
+            try setMeta(IndexSchema.MetaKey.reanchoredRows, "0")
             // One fresh row keeps MIN(seq) above any anchor the system holds, so the
             // reader answers syncAnchorExpired rather than an empty change set.
             try appendAnchorLocked(identifier: Self.rootIdentifier, kind: .modified)
+        }
+    }
+
+    /// Appends a `.modified` anchor for every row whose `hidden` is one of `shownHidden`,
+    /// in path order so that a directory comes before what is in it, keeps their number in
+    /// `meta.reanchored_rows` for `pruneAnchors`, and answers it. A hidden name is left
+    /// out: the system never holds it, and an anchor would show it to the system.
+    ///
+    /// This is the agent's answer to an expired anchor, after the full sweep
+    /// (docs/design/item-index.md, "Pruning and expiry"). A change the index already held
+    /// when its anchor was pruned is no difference a listing can find, so it reaches the
+    /// system only through an anchor written after the fresh one.
+    @discardableResult
+    public func anchorEveryRow(shownHidden: [Int64]) throws -> Int {
+        guard !shownHidden.isEmpty else { return 0 }
+        let now = clock()
+        let values = (0..<shownHidden.count).map { "?\($0 + 4)" }.joined(separator: ", ")
+        return try connection.transaction {
+            let statement = try connection.prepare("""
+                INSERT INTO anchors (changed_identifier, change_kind, at, at_continuous)
+                SELECT identifier, ?1, ?2, ?3 FROM items
+                WHERE hidden IN (\(values)) ORDER BY path
+                """)
+            statement.bind(1, IndexAnchorEntry.Kind.modified.rawValue)
+            statement.bind(2, now.wall)
+            statement.bind(3, now.continuous)
+            for (offset, value) in shownHidden.enumerated() {
+                statement.bind(Int32(offset + 4), value)
+            }
+            try statement.run()
+            let written = connection.lastChangeCount
+            try setMeta(IndexSchema.MetaKey.reanchoredRows, String(written))
+            return written
         }
     }
 

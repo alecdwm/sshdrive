@@ -196,9 +196,9 @@ public final class IndexReader {
         return statement.int(0)
     }
 
-    /// The working-set change stream. Throws `.syncAnchorExpired` when the anchor is older
-    /// than the oldest row we still hold; the caller then hands out a fresh anchor and
-    /// tells the agent, whose response is one full sweep of the root set.
+    /// The working-set change stream. Throws `.syncAnchorExpired` when the anchor is older than
+    /// the oldest row we still hold; the caller then hands out a fresh anchor and tells the
+    /// agent, whose response is one full sweep of the root set and an anchor for every row.
     ///
     /// The query itself is `IndexChangeStream`, shared with the writer, so the extension's
     /// direct read and the agent's XPC fallback answer the same question.
