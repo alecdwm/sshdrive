@@ -195,6 +195,51 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
+    /// **R42** - a helper stream installed after the root set changed is sent the new set.
+    /// The stream starts with the set as it is then, and the helper takes 60 s to say
+    /// `ready`. Meanwhile a folder is opened, and with the loop paused no cycle sends it:
+    /// the folder reaches the helper when the stream is installed, not at the next cycle,
+    /// which can be ten minutes away.
+    @Test func r42AStreamInstalledAfterTheRootsChangedIsSentThem() async throws {
+        await Self.scenario { harness in
+            let host = harness.host
+            let detector = try #require(
+                await harness.manager.detector(locationID: harness.location.id))
+            await detector.setPaused(true)
+            let cycles = await detector.status()["cycles"] as? Int
+            host.helperReadyDelay = 60
+            let starts = host.helperStarts
+            // What the reconnect does with the helper's stream.
+            await detector.connectionCameUp()
+            let starting = try await harness.run(
+                until: { host.helperStarts > starts }, within: 30)
+            #expect(starting, "a new stream is starting")
+
+            let runtime = try await harness.currentRuntime()
+            let docs = try await runtime.identifier(forPath: "docs").identifier
+            try await harness.perform("opening docs in Finder") {
+                _ = try await runtime.enumerateItems(container: docs, pageToken: nil)
+            }
+            let roots = try await runtime.currentRootSet().entries.map(\.path)
+            #expect(roots.contains(Data("docs".utf8)), "the folder is a root: \(roots)")
+            #expect(!Self.helperWasSent("docs", host), "the stream started without it")
+
+            let sent = try await harness.run(
+                until: { Self.helperWasSent("docs", host) }, within: 90)
+            #expect(sent, "R42: the stream was sent the folder when it was installed")
+            #expect(
+                await detector.status()["cycles"] as? Int == cycles,
+                "R42: and no cycle ran to send it")
+            await detector.setPaused(false)
+        }
+    }
+
+    /// Whether the last root set a helper on `host` read names `path`.
+    private static func helperWasSent(_ path: String, _ host: FakeRemoteHost) -> Bool {
+        guard let line = host.helperRootsLines.last else { return false }
+        return String(decoding: line, as: UTF8.self).contains("\"\(path)\"")
+    }
+
     /// The helper stops producing anything - no events, no heartbeat - while its wrapper
     /// and the connection stay up: a helper stuck on a hung filesystem. A stream silent
     /// for 60 s, its own 15 s heartbeat included, is dead and is replaced.

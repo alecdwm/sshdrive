@@ -43,7 +43,9 @@ all. Everything after the first listing reaches the window through the working s
 
 So `viewed` is armed from our own `enumerateItems`, which fires once per folder, and is kept in
 the `roots` table across agent restarts: a restart brings no second enumeration, so a viewed set
-cleared on restart would never refill. A folder with nothing downloaded and nothing pinned is
+cleared on restart would never refill. An index rebuilt from the replica gets the set back from
+the [reconcile walk](item-index.md#reconcile-against-the-replica), which puts every directory the
+replica holds a listing for back in it. A folder with nothing downloaded and nothing pinned is
 refreshed only by the poll, and only while it is still in the viewed set.
 
 ## Bounding `viewed`: the 256 cap

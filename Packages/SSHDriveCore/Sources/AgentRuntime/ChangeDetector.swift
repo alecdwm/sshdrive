@@ -744,6 +744,11 @@ public actor ChangeDetector {
         helperSerial = serial
         await previous?.stop()
         await runtime.setWatchTier(ladder.tier.rawValue)
+        // The stream started with the root set as it was then, and a cycle sends a new set
+        // only to a stream that is running. A set that changed while the helper walked it -
+        // the walk of a rebuild putting the viewed set back, a folder opened - is sent now,
+        // not at the next cycle, which can be ten minutes away (`R42`).
+        await pushRootsToHelper()
         // The stream starts watching *now*, and everything that changed on the server
         // before it did is invisible to it. That is exactly the case the reconnect
         // sweep exists for, so one is asked for here rather than assumed.

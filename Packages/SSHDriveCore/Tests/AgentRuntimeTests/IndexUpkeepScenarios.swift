@@ -526,6 +526,62 @@ extension AgentScenarios {
             #expect(answered.isSet, "the call was answered once the start went on")
         }
 
+        /// **E12**, the viewed set: the walk puts each directory the replica holds a listing
+        /// for back in the `viewed` set, into the room the 256-entry cap has left, the
+        /// shallowest first and as the most recently seen, and none a recursive pin covers.
+        /// It evicts nothing, so a viewed set restored from the backup keeps its order.
+        @Test func e12TheWalkPutsTheListedFoldersBackInTheViewedSet() async throws {
+            let directory = URL(fileURLWithPath: NSTemporaryDirectory())
+                .appendingPathComponent("sshdrive-refill-\(UUID().uuidString)", isDirectory: true)
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            defer { try? FileManager.default.removeItem(at: directory) }
+            let writer = try IndexWriter(path: directory.appendingPathComponent("index.sqlite").path)
+            let replica = FakeReplica(mountRoot: directory.appendingPathComponent("CloudStorage"))
+            let locationID = UUID().uuidString
+            let viewed = RootReason.viewed.rawValue
+
+            // What the backup brought back: 249 viewed directories, leaving room for seven.
+            for index in 0 ..< 249 { try writer.addRoot(path: Data("kept-\(index)".utf8), reason: viewed) }
+            let kept = try writer.roots()
+            // A pinned folder whose row the backup holds with its marker.
+            _ = try writer.ensureRoot()
+            try writer.upsert(
+                IndexItem(
+                    identifier: "pinned", path: Data("pinned".utf8),
+                    parent: IndexWriter.rootIdentifier, type: "directory", pinState: 1))
+
+            // The replica: six folders listed at the top, one inside the pin, one a level
+            // deeper, and one empty, which might never have been listed.
+            for folder in ["pinned", "pinned/inner", "a", "a/deep", "b", "c", "d", "e", "empty"] {
+                try replica.placeInMount(
+                    folder, identifier: folder, locationID: locationID, isDirectory: true)
+            }
+            for file in ["pinned/inner/x.txt", "a/1.txt", "a/deep/1.txt", "b/1.txt", "c/1.txt", "d/1.txt", "e/1.txt"] {
+                try replica.placeInMount(file, identifier: file, locationID: locationID)
+            }
+
+            let report = await IndexReconcile.reconcileAgainstReplica(
+                locationID: locationID, writer: writer, permissions: .mode, identity: .unknown,
+                replica: replica, container: GroupContainer(directory: directory))
+            #expect(report.viewedRestored == 7, "\(report.asJSON)")
+
+            let after = try writer.roots().filter { $0.reason == viewed }
+            let paths = after.map { String(decoding: $0.path, as: UTF8.self) }
+            #expect(after.count == RootSet.viewedCap)
+            #expect(Set(["", "pinned", "a", "b", "c", "d", "e"]).isSubset(of: paths))
+            #expect(!paths.contains("a/deep"), "E12: the shallowest go in first")
+            #expect(!paths.contains("pinned/inner"), "E12: the pin's watch already covers it")
+            #expect(!paths.contains("empty"))
+            for row in kept {
+                #expect(
+                    after.first { $0.path == row.path }?.seenOrder == row.seenOrder,
+                    "E12: the walk moves nothing the backup brought back")
+            }
+            #expect(
+                after.max { $0.seenOrder < $1.seenOrder }?.path == Data(),
+                "E12: the location root is the most recently seen")
+        }
+
         /// **E12** - the walk holds the runtime. Every change-detection cycle, eviction
         /// pass, upkeep pass and request goes through the location's runtime and its one
         /// `IndexWriter`, whose connection and statement cache are not safe on two threads
