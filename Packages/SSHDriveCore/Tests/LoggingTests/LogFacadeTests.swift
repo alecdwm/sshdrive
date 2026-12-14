@@ -258,8 +258,8 @@ final class LogFacadeTests: XCTestCase {
 
     // MARK: - The identifiers `sshdrive logs` matches on
 
-    /// The subsystem and categories (docs/design/components.md), which the `logs`
-    /// predicates are written against. `os.Logger` will not give a category back, so the
+    /// The subsystem and categories, which the `logs` predicates (docs/design/cli.md)
+    /// are written against. `os.Logger` will not give a category back, so the
     /// constants are asserted instead - and, where the loggers are ours, that they were
     /// built from them.
     func testSubsystemAndCategoryConstantsMatchTheLogsPredicates() {

@@ -136,8 +136,9 @@ The agent's listener accepts a connection only from a peer that satisfies a code
 set with `setCodeSigningRequirement` before the connection is resumed:
 
 - signed through Apple's Developer ID chain for team `RWGDZAYBM8`, and
-- carrying one of the four identifiers in [components and identifiers](components.md), listed
-  explicitly, because the requirement language matches identifiers exactly and has no prefix form.
+- carrying the signing identifier of one of the bundle's four executables
+  ([components and identifiers](components.md)), each listed explicitly, because the requirement
+  language matches identifiers exactly and has no prefix form.
 
 Debug builds are signed with an Apple Development certificate, so the requirement is generated at
 build time from the build's own signing chain: Developer ID in release, Apple Development for the

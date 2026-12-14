@@ -24,7 +24,8 @@ let package = Package(
         .library(name: "ServerModel", targets: ["ServerModel"]),
     ],
     targets: [
-        // os.Logger subsystems, shared by all processes.
+        // The logging facade every process shares: os.Logger on Darwin, and a stderr
+        // logger with the same calls where there is no `os`.
         .target(name: "Logging"),
 
         // Paths, the SFTPTransport protocol, and the fake backend that is the test double.
@@ -70,18 +71,24 @@ let package = Package(
         // (docs/design/ssh.md, docs/design/security.md).
         .target(name: "SSHProcess", dependencies: ["Logging", "Config", "XPCProtocols"]),
 
-        // The agent's own derivations, kept in the package so they are unit-testable
-        // without an app bundle: section 5.4's mode-to-capabilities mapping and name
-        // rules, and section 6.2's transfer scheduler.
+        // What the agent decides, as types that are unit-testable without an app bundle
+        // or a running agent. Most are pure and are handed the time they decide on: the
+        // circuit breaker, the root set, the sweep's plan and parser, the tier ladder, the
+        // mass-deletion guard, the poll schedule, the eviction plan, the pin policy, the
+        // reconnect sequence, the wake watch, and how a row is built from what the server
+        // reported. The rest suspend: the transfer scheduler, and those that work through
+        // a transport or a channel they are handed, as the upload protocol, the sweep and
+        // the server probe do.
         .target(name: "AgentCore", dependencies: ["Logging", "Config", "Index", "ProviderCore", "SFTP", "Secrets", "SSHProcess", "XPCProtocols"]),
 
         // Everything Apps/FileProvider decides (docs/design/testing.md):
         // the enumerators, the working-set change path, the reader store and its
         // readiness rule, item construction, the trash contract, the error selection and
         // the two Finder actions - behind ProviderFailure, EnumerationObserving,
-        // ChangeObserving, AgentChannel, ReaderStoring and ProviderClock, with neutral
-        // mirrors of Apple's identifiers, capabilities, flags, fields, content policy and
-        // error codes. Apps/FileProvider is the adapter above it and holds no decision.
+        // ChangeObserving, AgentChannel, ReaderStoring, ProviderClock and
+        // ProviderDomainSignalling, with neutral mirrors of Apple's identifiers,
+        // capabilities, flags, fields, content policy and error codes. Apps/FileProvider
+        // is the adapter above it and holds no decision.
         .target(name: "ProviderCore", dependencies: ["Logging", "Config", "Index", "XPCProtocols"]),
 
         // Everything Apps/Agent decides (docs/design/testing.md):
@@ -91,8 +98,9 @@ let package = Package(
         // behind ReplicaControlling, SecretsStore, LoginItemControlling,
         // LaunchdControlling, PowerObserving, NetworkPathObserving, PresenceReporting,
         // ScreenLockObserving, PeerIdentifying, IndexReaderPeering, BundleInspecting,
-        // TransportLauncher, TerminalRelaying, AgentEndpoint and AgentClock. Apps/Agent is
-        // the adapter above it and holds no decision.
+        // KeychainDiagnosing, TransportLauncher, TerminalRelaying, AgentEndpoint and
+        // AgentClock, all but TerminalRelaying carried in one AgentEnvironment. Apps/Agent
+        // is the adapter above it and holds no decision.
         .target(
             name: "AgentRuntime",
             dependencies: [
@@ -100,10 +108,11 @@ let package = Package(
                 "SSHProcess", "XPCProtocols",
             ]),
 
-        // In-memory implementations of every AgentRuntime seam, so the agent's logic can
-        // be driven on Linux with no Mac, no network and no keychain. `ServerModel` is
-        // for the resilience harness, whose launcher connects the agent's real connect
-        // path to a `FakeRemoteHost`.
+        // In-memory implementations of the AgentRuntime seams, `AgentHarness`, which
+        // builds an agent on them in a container of its own, and `VirtualAgentClock`, the
+        // clock a scenario drives - so the agent's logic runs on Linux with no Mac, no
+        // network and no keychain. `ServerModel` is for the resilience harness, whose
+        // launcher connects the agent's real connect path to a `FakeRemoteHost`.
         .target(
             name: "AgentRuntimeTestSupport",
             dependencies: [

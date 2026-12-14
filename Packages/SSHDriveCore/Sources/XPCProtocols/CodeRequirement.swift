@@ -2,9 +2,9 @@ import Foundation
 
 /// The code requirement the agent's listener applies to every peer
 /// (docs/design/extension.md): signed through Apple's chain for team RWGDZAYBM8 and
-/// carrying one of the four signing identifiers listed in
-/// docs/design/components.md, spelled out one by one because the requirement language
-/// matches identifiers exactly and has no prefix form.
+/// carrying one of the four signing identifiers in
+/// `SSHDriveIdentifiers.peerSigningIdentifiers`, spelled out one by one because the
+/// requirement language matches identifiers exactly and has no prefix form.
 ///
 /// Release builds are Developer ID signed; debug builds carry an Apple Development
 /// certificate. The two differ only in the leaf certificate's marker OID, so the

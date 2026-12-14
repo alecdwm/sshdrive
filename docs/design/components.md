@@ -28,20 +28,8 @@ SSH Drive.app                          (LSUIElement agent app, Developer ID sign
 
 ## The shared package
 
-```
-Shared Swift package: SSHDriveCore
-├── Config         location model, JSON store in the app-group container
-├── Secrets        keychain wrapper (shared access group, data-protection keychain)
-├── SFTP           SFTP v3 wire-protocol client over a byte stream, plus OpenSSH extensions
-├── SSHProcess     spawns and supervises ssh, ControlMaster, exec channels
-├── Index          SQLite path <-> item identifier index, per domain
-├── XPCProtocols   the agent's interfaces for the extension and the CLI
-├── XPCInterfaces  the @objc NSXPC half of those interfaces (macOS only)
-├── AgentCore      the decision types the agent's parts share, all pure and clock-injected
-├── ProviderCore   everything the extension decides, behind platform-free protocols
-├── AgentRuntime   everything the agent decides, behind the protocols of one AgentEnvironment
-└── Logging        os.Logger subsystems, shared by all processes
-```
+Everything the executables share is one Swift package, `SSHDriveCore`; its modules and what each
+holds are in `Packages/SSHDriveCore/Package.swift`.
 
 The four executables are adapters. They translate between Apple's types and the package and hold
 no branch worth testing; a new rule belongs in `ProviderCore` or `AgentRuntime` with a scenario
@@ -144,29 +132,38 @@ only by the agent ([secrets](secrets.md)).
 
 ## Identifiers
 
-| Thing | Value |
-|---|---|
-| Apple Developer Team ID | `RWGDZAYBM8` |
-| App bundle (`SSH Drive.app`) | `org.shirls.sshdrive` |
-| File Provider extension (`.appex`) | `org.shirls.sshdrive.fileprovider` |
-| Background agent launchd label | `org.shirls.sshdrive.agent` |
-| CLI and askpass executables | `sshdrive`, `sshdrive-askpass`, signed as part of the app with the explicit signing identifiers `org.shirls.sshdrive.cli` and `org.shirls.sshdrive.askpass`; a bare tool's default identifier is its product name, which would fail the agent's code requirement ([the extension](extension.md)) |
-| App group | `RWGDZAYBM8.org.shirls.sshdrive` (macOS app groups are Team-ID prefixed) |
-| Keychain access group | `RWGDZAYBM8.org.shirls.sshdrive` (same string, listed under `keychain-access-groups`) |
-| XPC mach service (agent ↔ extension, agent ↔ CLI) | `RWGDZAYBM8.org.shirls.sshdrive.agent` (app-group prefixed so the sandboxed extension may connect) |
-| `os.Logger` subsystem | `org.shirls.sshdrive`, categories `extension`, `agent`, `cli`, `sftp`, `ssh` |
-| Finder mount root | `~/Library/CloudStorage/`, the directory name derived by the system ([platform facts](platform.md)) |
-| Homebrew cask | `sshdrive`, in the tap `alecdwm/tap` (repo `alecdwm/homebrew-tap`, see [packaging and install](packaging.md)) |
-| Source repository | `https://github.com/alecdwm/sshdrive` |
-| Domain identifier | the location's UUID ([the location model](locations.md)) |
+The fixed identifiers are declared in
+`Packages/SSHDriveCore/Sources/XPCProtocols/Identifiers.swift`. The entitlements, the Info.plists,
+the launchd plist and `project.yml` carry the same strings and are edited together with it.
+
+macOS app groups are Team-ID prefixed, and the keychain access group is the same string as the app
+group. The XPC mach service that the extension and the CLI connect to carries the app-group prefix
+so that the sandboxed extension may connect to it. The `os.Logger` subsystem is the app's bundle
+identifier; it and the log categories are declared in
+`Packages/SSHDriveCore/Sources/Logging/Log.swift`.
+
+The CLI and askpass are signed as part of the app with explicit signing identifiers. A bare tool's
+default identifier is its product name, which would fail the agent's code requirement
+([the extension](extension.md)).
+
+A domain identifier is the location's UUID ([the location model](locations.md)). The system mounts
+each domain under `~/Library/CloudStorage/` and derives the directory name itself
+([platform facts](platform.md)).
 
 ## Entitlements
 
-| Target | Entitlements | Notes |
-|---|---|---|
-| Extension | `com.apple.security.app-sandbox`, `com.apple.security.application-groups`, `com.apple.developer.fileprovider.testing-mode` (debug builds only) | The app group is required to connect to the group-prefixed mach service. No network entitlement: the extension never opens a socket. |
-| App / agent | hardened runtime, `com.apple.security.application-groups`, `keychain-access-groups` | Not sandboxed ([security](security.md)). `keychain-access-groups` is restricted and needs a Developer ID provisioning profile, which only a bundle can embed; the bundle carries one, so the agent, as its main executable, is the only process with keychain access. |
-| CLI and askpass | hardened runtime only | Bare executables in `Contents/MacOS` cannot embed a profile, and need no entitlement: both are pure XPC clients of the agent ([secrets](secrets.md)). |
+Every executable is signed with the hardened runtime.
+
+The agent is not sandboxed ([security](security.md)). `keychain-access-groups`, which it carries, is
+restricted and needs a Developer ID provisioning profile, which only a bundle can embed; the bundle
+carries one, so the agent, as its main executable, is the only process with keychain access.
+
+The extension is sandboxed. It carries the app group, which it needs to connect to the
+group-prefixed mach service, and no network entitlement: it never opens a socket. Its File Provider
+testing-mode entitlement is in debug builds only.
+
+The CLI and askpass carry no entitlement. Bare executables in `Contents/MacOS` cannot embed a
+profile, and these two need none: both are pure XPC clients of the agent ([secrets](secrets.md)).
 
 !!! warning "A profile only authorises its own certificate"
     Signed with a different Developer ID Application certificate than the profile names, every

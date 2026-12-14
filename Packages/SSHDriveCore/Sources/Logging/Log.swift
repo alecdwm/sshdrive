@@ -17,7 +17,7 @@ import Foundation
     public typealias SSHDriveLog = SSHDriveLogger
 #endif
 
-/// Logging subsystems and categories (docs/design/components.md).
+/// The logging subsystem (docs/design/components.md) and its categories.
 ///
 /// Hostnames and paths are logged `.public` on purpose (docs/design/security.md), so
 /// `sshdrive logs` is readable without a debugger attached. Secrets never reach a log
@@ -38,8 +38,7 @@ public enum Log {
         public static let sftp = "sftp"
         public static let ssh = "ssh"
 
-        /// Every category `sshdrive logs` can show, in the order the components design
-        /// page lists them.
+        /// Every category `sshdrive logs` can show.
         public static let all = [extensionLog, agent, cli, sftp, ssh]
     }
 

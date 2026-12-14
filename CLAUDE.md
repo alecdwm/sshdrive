@@ -167,7 +167,7 @@ Everything under `docs/design/` is one page per subject. Read the page, not the 
 |---|---|
 | `docs/design/goals.md` | Goals and non-goals: SFTP only, no GUI, no trash, no multi-user; the auth promise and its exceptions |
 | `docs/design/platform.md` | The File Provider, OpenSSH and launchd facts every other choice rests on, each with what it forces on us; minimum macOS 14 |
-| `docs/design/components.md` | The four processes, why the agent owns everything, the identifier and entitlement tables, the group-container layout |
+| `docs/design/components.md` | The four processes, why the agent owns everything, why each identifier and entitlement is what it is, the group-container layout |
 | `docs/design/locations.md` | `config.json` field by field, and how a location reuses `~/.ssh/config` through `ssh -G` (attribution by diffing against `-F /dev/null`, the fixed override set) |
 | `docs/design/secrets.md` | The askpass token protocol, the prompt classification table, keychain keying, the two-pass collect connection, touch-key refusal, the authentication deadline and its re-arm, and `known_hosts` handling |
 | `docs/design/extension.md` | What the extension answers itself, the system-call to agent-action table, error mapping to `NSFileProviderError`, the XPC shape, FileHandle passing, the read-only WAL reader and the code requirement |
