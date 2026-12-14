@@ -33,6 +33,10 @@ packaging/homebrew-tap/
 # Release output of scripts/release.sh (the DMG and its .sha256).
 dist/
 
+# The settings of the machine scripts/mac-build.sh and scripts/release.sh are started on
+# (.env.example is the template).
+/.env
+
 # The testbed Tailscale auth key lives here (testbed/.env.example is the template).
 testbed/.env
 

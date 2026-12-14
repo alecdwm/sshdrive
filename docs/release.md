@@ -195,9 +195,10 @@ what the tap already has.
 
 ## Building a release by hand
 
-When CI cannot run, `scripts/release.sh` is the same script. Without `RELEASE_LOCAL=1` it
-drives the Mac over ssh from the Linux box; everything happens on the Mac, since the Linux box
-has no Xcode, no `codesign`, no `hdiutil` and no `notarytool`.
+When CI cannot run, `scripts/release.sh` is the same script. With `MAC_HOST` set it drives
+that Mac over ssh, and everything happens there: Linux has no Xcode, no `codesign`, no
+`hdiutil` and no `notarytool`. Without `MAC_HOST`, or with `RELEASE_LOCAL=1`, it runs on the
+Mac it is started on.
 
 ```sh
 scripts/build-helper.sh             # or take the helper workflow's artifacts into Resources/helper
@@ -215,7 +216,9 @@ With no argument it does all of it in one pass. The DMG and its `.sha256` land i
 
 The script's environment is documented at its top. The variables that matter here:
 `RELEASE_LOCAL`, `MAC_HOST`, `SIGN_IDENTITY`, `RELEASE_PROFILE`, `KEYCHAIN_PATH`,
-`NOTARY_KEY`/`NOTARY_KEY_ID`/`NOTARY_ISSUER`, and the two `RELEASE_REQUIRE_*` switches.
+`NOTARY_KEY`/`NOTARY_KEY_ID`/`NOTARY_ISSUER`, and the two `RELEASE_REQUIRE_*` switches. The
+script reads them from the environment and then from `.env` at the repository root, which git
+ignores; `.env.example` is the template.
 
 ## How the release is signed
 

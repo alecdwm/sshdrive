@@ -80,7 +80,9 @@ icon) · `Apps/FileProvider/` (appex) · `Apps/CLI/` (`sshdrive`) · `Apps/Askpa
 set is rendered from) · `helper/` (the `sshdrive-helper` Rust crate; `cargo test` runs on
 Linux, `scripts/build-helper.sh` emits `Resources/helper/` which `mac-build.sh` copies into the bundle,
 and neither is in git) · `scripts/` (`set-version.sh`, `render-icon.sh`, `build-helper.sh`,
-`mac-build.sh`, `release.sh`) · `.github/workflows/` (`helper.yml` cross-compiles the helper,
+`mac-build.sh`, `release.sh`, and `env.sh`, through which `mac-build.sh` and `release.sh` read
+`.env`) · `.env.example` (the settings of the machine those two are started on; `.env` itself is
+git-ignored) · `.github/workflows/` (`helper.yml` cross-compiles the helper,
 `release.yml` builds and publishes a tag, `pages.yml` deploys the docs site) · `mkdocs.yml` and
 `docs/` (`design/`, `quirks/`, `troubleshooting.md`, `release.md`, `assets/`; also the Pages site) ·
 `packaging/cask/sshdrive.rb` (the tracked cask template; the release workflow stamps its version
@@ -107,7 +109,8 @@ on the VM).
   `helper/` runs here too.
 - **App bundles need a Mac.** `scripts/mac-build.sh` syncs the tree to `$MAC_HOST:~/sshdrive`,
   runs xcodegen, `swift test` and an ad-hoc signed `xcodebuild` (`app` or `test` argument to run one
-  half). On Linux: edit code, then run the script.
+  half). `MAC_HOST` and the other settings of the machine come from `.env` at the repo root, which
+  is not in git; `.env.example` lists them. On Linux: edit code, then run the script.
 - **The VM measures; the Linux suite proves.** A behaviour of macOS or of a server is measured on the
   VM (or on a real Mac, for anything Finder draws), written into `docs/quirks/macos.md` or
   `docs/quirks/servers.md` as a row with its version and date, taught to `SystemModel`/`ServerModel`

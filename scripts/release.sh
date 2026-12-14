@@ -2,11 +2,11 @@
 # Build, sign, notarize and package a release of SSH Drive
 # (docs/design/packaging.md, docs/release.md).
 #
-# Every step needs Xcode, `codesign`, `hdiutil` and `notarytool`, none of which exist on
-# the Linux machine this repo is usually edited from, so by default the script drives a
-# Mac over ssh exactly as scripts/mac-build.sh does. With RELEASE_LOCAL=1 it runs the same
-# commands on the machine it is started on, which is what .github/workflows/release.yml
-# does on a macOS runner. Nothing here mutates git on either side.
+# Every step needs Xcode, `codesign`, `hdiutil` and `notarytool`. With MAC_HOST set the
+# script drives that Mac over ssh exactly as scripts/mac-build.sh does. Without it, or
+# with RELEASE_LOCAL=1, it runs the same commands on the machine it is started on, which
+# is what .github/workflows/release.yml does on a macOS runner. Nothing here mutates git
+# on either side.
 #
 # What it does, in order:
 #
@@ -56,12 +56,11 @@
 #                                       does (stop, replace, re-register the login item).
 #                                       Also runs after `all` when RELEASE_INSTALL=1.
 #
-# Environment:
+# Environment, or .env at the repository root (scripts/env.sh, .env.example):
 #   RELEASE_LOCAL                   1 to run every step on this machine instead of over
 #                                   ssh. Implied by an empty MAC_HOST. MAC_DIR is then the
 #                                   repository root and no sync happens.
-#   MAC_HOST, MAC_DIR, XCODEGEN     as in scripts/mac-build.sh. XCODEGEN defaults to
-#                                   plain `xcodegen` (on PATH) when running locally.
+#   MAC_HOST, MAC_DIR, XCODEGEN     as in scripts/mac-build.sh
 #   VERSION                         the release version; default: the VERSION file at the
 #                                   repo root, which scripts/set-version.sh stamps into
 #                                   the project, the helper crate and the cask
@@ -89,24 +88,29 @@
 
 set -eu
 
-MAC_HOST="${MAC_HOST:-mac-vm}"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$REPO_ROOT/scripts/env.sh"
+
+MAC_HOST="${MAC_HOST:-}"
+XCODEGEN="${XCODEGEN:-xcodegen}"
 SCHEME="${SCHEME:-SSH Drive}"
 CONFIGURATION=Release
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
 # Where the build steps run. Locally, the tree that is built is this checkout, so there is
 # nothing to sync and MAC_DIR is the repository root; over ssh, MAC_DIR is a path on
 # MAC_HOST and is left unquoted in the commands below so the remote shell expands its ~.
 # Neither form survives a path with a space in it.
 if [ "${RELEASE_LOCAL:-0}" = "1" ] || [ -z "$MAC_HOST" ]; then
+	if [ "$(uname -s)" != "Darwin" ]; then
+		echo "release.sh: this machine is not a Mac. Set MAC_HOST to one, in .env or the environment (.env.example)" >&2
+		exit 1
+	fi
 	RELEASE_LOCAL=1
 	MAC_DIR="${MAC_DIR:-$REPO_ROOT}"
-	XCODEGEN="${XCODEGEN:-xcodegen}"
 	mac() { sh -c "$1"; }
 else
 	RELEASE_LOCAL=0
 	MAC_DIR="${MAC_DIR:-~/sshdrive}"
-	XCODEGEN="${XCODEGEN:-~/bin/xcodegen/bin/xcodegen}"
 	mac() { ssh -o BatchMode=yes "$MAC_HOST" "$1"; }
 fi
 
@@ -128,7 +132,7 @@ KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-}"
 # Unquoted where it is used, so a leading ~ is expanded by the shell that runs the unlock.
 KEYCHAIN_PATH="${KEYCHAIN_PATH:-~/Library/Keychains/login.keychain-db}"
 # Resolved against the build machine's home directory below when left empty.
-RELEASE_PROFILE="${RELEASE_PROFILE:-${APP_PROFILE:-}}"
+RELEASE_PROFILE="${RELEASE_PROFILE:-}"
 
 # A release that signs without keychain-access-groups runs, mounts and syncs and cannot
 # reach a stored password or key passphrase, and an unnotarized DMG is refused by
@@ -154,8 +158,9 @@ if [ "$WHAT" != "notarize" ] && [ "$WHAT" != "install" ]; then
 	if [ "$RELEASE_LOCAL" = "0" ]; then
 		echo "==> syncing $REPO_ROOT to $MAC_HOST:$MAC_DIR"
 		# The same exclusions as scripts/mac-build.sh: helper/target and .build hold Linux
-		# objects, and an excluded .build is not deleted, so the Mac's own survives.
-		rsync -a --delete --exclude .git --exclude helper/target --exclude .build \
+		# objects, and an excluded .build is not deleted, so the Mac's own survives; .env
+		# is this machine's settings.
+		rsync -a --delete --exclude .git --exclude helper/target --exclude .build --exclude .env \
 			"$REPO_ROOT/" "$MAC_HOST:$MAC_DIR/"
 	fi
 

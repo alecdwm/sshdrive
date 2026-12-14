@@ -1,8 +1,6 @@
 #!/bin/sh
-# Sync this repo to a Mac, regenerate the Xcode project and build it there.
-#
-# There is no Swift toolchain on the machine this repo is usually edited from, so the
-# build happens over ssh. Nothing here mutates git on either side.
+# Sync this repo to a Mac, regenerate the Xcode project and build it there, over ssh.
+# Nothing here mutates git on either side.
 #
 # Usage:
 #   scripts/mac-build.sh              sync, generate, swift test, xcodebuild, embed helper,
@@ -14,20 +12,29 @@
 #                                     the Apple Development identity and the provisioning
 #                                     profiles under ~/Developer on the Mac
 #
-# Override the host or the remote directory from the environment:
-#   MAC_HOST=mac-vm MAC_DIR=~/sshdrive scripts/mac-build.sh
+# The Mac is MAC_HOST, as ssh reaches it. It and every other variable below come from the
+# environment or from .env at the repository root (scripts/env.sh, .env.example):
+#   MAC_HOST=builder@mac.example MAC_DIR=~/sshdrive scripts/mac-build.sh
 
 set -eu
 
-MAC_HOST="${MAC_HOST:-mac-vm}"
+REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
+. "$REPO_ROOT/scripts/env.sh"
+
+MAC_HOST="${MAC_HOST:-}"
+if [ -z "$MAC_HOST" ]; then
+	echo "mac-build.sh: set MAC_HOST to the Mac that builds, in .env or the environment (.env.example)" >&2
+	exit 1
+fi
 MAC_DIR="${MAC_DIR:-~/sshdrive}"
-XCODEGEN="${XCODEGEN:-~/bin/xcodegen/bin/xcodegen}"
+XCODEGEN="${XCODEGEN:-xcodegen}"
 SCHEME="${SCHEME:-SSH Drive}"
 CONFIGURATION="${CONFIGURATION:-Debug}"
-REPO_ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 
-# Signed mode (see below). The identity is matched by name against the login keychain.
-SIGN_IDENTITY="${SIGN_IDENTITY:-Apple Development}"
+# Signed mode (see below). The identity is matched by name against the login keychain. It
+# has a name of its own because SIGN_IDENTITY is release.sh's Developer ID certificate and
+# one .env serves both scripts.
+DEV_SIGN_IDENTITY="${DEV_SIGN_IDENTITY:-Apple Development}"
 TEAM_ID="${TEAM_ID:-RWGDZAYBM8}"
 # The app's development profile. Embedded at Contents/embedded.provisionprofile, which is
 # what makes the restricted keychain-access-groups entitlement acceptable to AMFI.
@@ -60,8 +67,9 @@ echo "==> syncing $REPO_ROOT to $MAC_HOST:$MAC_DIR"
 # megabytes of object files for targets the Mac cannot use. Resources/helper - the
 # binaries themselves - is NOT excluded: that is what gets embedded in the bundle.
 # .build is SwiftPM's build directory, Linux objects on this side; excluded, the Mac's own
-# survives the --delete and the next `swift build` there is incremental.
-rsync -a --delete --exclude .git --exclude helper/target --exclude .build \
+# survives the --delete and the next `swift build` there is incremental. .env holds this
+# machine's settings and a keychain password, and the Mac needs neither.
+rsync -a --delete --exclude .git --exclude helper/target --exclude .build --exclude .env \
 	"$REPO_ROOT/" "$MAC_HOST:$MAC_DIR/"
 
 echo "==> generating the Xcode project"
@@ -188,11 +196,11 @@ if [ "$WHAT" = "signed" ]; then
 		ssh -o BatchMode=yes "$MAC_HOST" \
 			"security unlock-keychain -p '$KEYCHAIN_PASSWORD' ~/Library/Keychains/login.keychain-db"
 	fi
-	echo "==> signing with \"$SIGN_IDENTITY\""
+	echo "==> signing with \"$DEV_SIGN_IDENTITY\""
 	ssh -o BatchMode=yes "$MAC_HOST" "sh -eu -c '
 		cd $MAC_DIR
 		APP=\"build/Build/Products/$CONFIGURATION/SSH Drive.app\"
-		IDENTITY=\"$SIGN_IDENTITY\"
+		IDENTITY=\"$DEV_SIGN_IDENTITY\"
 		APP_PROFILE=\"$APP_PROFILE\"
 		EXT_PROFILE=\"$EXT_PROFILE\"
 		[ -n \"\$APP_PROFILE\" ] || APP_PROFILE=\"\$HOME/Developer/SSH_Drive.provisionprofile\"
