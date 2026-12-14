@@ -7,79 +7,13 @@ the remote tree. The agent is its sole writer; the extension reads it read-only
 
 ## Schema
 
-```
-items(identifier TEXT PK, path BLOB UNIQUE, parent TEXT,
-      -- path is BLOB: server names are bytes and need not be UTF-8
-      type TEXT,                     -- file | directory | symlink
-      size INTEGER, mtime INTEGER,   -- whole-second mtime
-      mtime_ns INTEGER, inode INTEGER,  -- when the helper or a GNU sweep reports them
-      uid INTEGER, gid INTEGER, mode INTEGER,
-      generation INTEGER DEFAULT 0,  -- bumped when ns-mtime or inode evidence shows a
-                                     -- change SFTP cannot (below)
-      content_version TEXT, metadata_version TEXT,  -- the two versions the system holds
-      last_fetch REAL,
-      pin_state INTEGER DEFAULT 0,   -- 0 inherit, 1 pinned, -1 excluded: the marker
-      kept INTEGER DEFAULT 0,        -- effective state, derived by the agent from the
-                                     -- markers at and above
-      capabilities INTEGER,          -- NSFileProviderItemCapabilities bitmask, derived
-      fs_flags INTEGER,              -- NSFileProviderFileSystemFlags bitmask, derived
-      link_target BLOB,              -- Mac-side symlink target after the relative
-                                     -- rewrite; null for non-links
-      hidden INTEGER DEFAULT 0,      -- 1 symlink omitted, 2 name collision, 3 local-only,
-                                     -- 4 waiting for its path after a server move
-      xattrs BLOB,                   -- Finder tags and other extended attributes, local
-      local_content BLOB)            -- bytes of a local-only item such as .DS_Store
-INDEX items_parent ON items(parent)
-INDEX items_pin_markers ON items(path, pin_state) WHERE pin_state != 0
-                                     -- partial and covering: the pin markers alone, in
-                                     -- path order, for every build of the root set
-anchors(seq INTEGER PK AUTOINCREMENT, changed_identifier TEXT,
-        change_kind TEXT,            -- modified | deleted
-        at REAL,                     -- when the change was recorded, on the wall clock
-        at_continuous REAL)          -- and on the clock that counts sleep; its boot is
-                                     -- meta.anchors_boot
-roots(path BLOB, reason TEXT,        -- materialized | viewed; the pin reasons are
-                                     -- read from items.pin_state
-      seen_order INTEGER,            -- when the reason was last refreshed, in a count the
-                                     -- writer keeps; the viewed LRU key
-      listed_order INTEGER,          -- when tier 0 last listed it, in the same count; the
-                                     -- rotation key
-      last_seen REAL,                -- the wall clock at those two moments, for
-      last_listed REAL DEFAULT 0,    -- debug roots; nothing sorts by them
-      PRIMARY KEY (path, reason))    -- the change-detection root set; one directory may
-                                     -- carry several reasons, and leaves the set only
-                                     -- when the last one goes
-held(path BLOB PK, dir BLOB,
-     first_missing REAL,             -- first seen missing, on the wall clock
-     first_missing_continuous REAL,  -- and on the clock that counts sleep
-     first_missing_boot TEXT,        -- the boot those readings belong to
-     recheck_at REAL,                -- first_missing plus the delay to the next re-check
-     checks INTEGER DEFAULT 0,       -- re-checks made, at 5 and 30 minutes
-     reason TEXT)                    -- why the deletion is held, for status
-                                     -- (the mass-deletion guard)
-unreadable(path BLOB PK,             -- a directory a sweep could not read or search,
-           first_seen REAL,          -- first named, on the wall clock
-           first_seen_continuous REAL,  -- and on the clock that counts sleep
-           first_seen_boot TEXT)     -- the boot those readings belong to; kept until a
-                                     -- sweep can read it and it has been listed
-listing_errors(path BLOB PK,         -- a directory whose listing failed for a reason of
-               error TEXT,           -- its own, with what the last failure met,
-               first_failed REAL,    -- when it first failed, on the wall clock
-               first_failed_continuous REAL,  -- and on the clock that counts sleep
-               first_failed_boot TEXT)  -- the boot those readings belong to; kept until
-                                     -- it lists, its row goes or nothing watches it
-meta(key TEXT PK, value TEXT)        -- schema_version (4), reconciling, generation,
-                                     -- remote_root, sweep_server_time and the moment it
-                                     -- was stored (sweep_server_time_local, _continuous,
-                                     -- _boot), last_full_sweep, watch_tier, the boot
-                                     -- the anchors after anchors_boot_after_seq were
-                                     -- written in (anchors_boot), and the moment the
-                                     -- backup was written (last_backup_wall,
-                                     -- _continuous, _boot), and how many anchors the
-                                     -- newest re-anchor wrote (reanchored_rows)
-```
+The tables, their columns and the `meta` keys are declared in
+`Packages/SSHDriveCore/Sources/Index/IndexSchema.swift`. A path is stored as bytes, because a
+server's names are bytes and need not be UTF-8
+([names and attributes](names-and-attributes.md#names-that-are-not-utf-8)). What the other columns
+and tables mean is on other pages:
 
-| Columns | Explained in |
+| Column or table | Explained in |
 |---|---|
 | `pin_state`, `kept` | [pinning](pinning.md) |
 | `capabilities`, `fs_flags`, `hidden`, `xattrs`, `local_content` | [names and attributes](names-and-attributes.md) |
