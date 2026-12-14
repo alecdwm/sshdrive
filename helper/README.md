@@ -30,99 +30,15 @@ sshdrive-helper sweep --root <dir> [--since <epoch seconds>] [--shallow P]…
 
 ## The protocol
 
-NDJSON on stdout, one line per event, `\n`-framed, parsed as bytes:
+NDJSON on stdout, one event per line, and on stdin a ping and the root set from the agent.
+The helper's lines are declared in `helper/src/proto.rs` and the agent's are read in
+`helper/src/control.rs`. `docs/design/change-detection.md` describes both directions, with
+the reason for each line that carries no filesystem event and for the path spelling the two
+share.
 
-```json
-{"op":"ready","version":"0.1.0","os":"linux","arch":"aarch64","mechanism":"inotify","roots":3}
-{"op":"create","path":"a/b.txt","type":"f","size":3,"mtime_ns":…,"inode":42,"mode":420,"uid":1000,"gid":1000}
-{"op":"rename","from":"a/b.txt","path":"a/c.txt","type":"f",…}
-{"op":"delete","path":"a/c.txt"}
-{"op":"overflow","reason":"the kernel event queue overflowed"}
-{"op":"root_gone","path":"work/projects/app"}
-{"op":"rescan","path":"docs/sub"}
-{"op":"heartbeat","t":1788538116}
-```
-
-Two of those lines carry no filesystem event. **`ready`** is there because the ladder settles
-on "the first tier that starts successfully", and the agent needs one byte that says the
-binary is running rather than that `sh` printed something. **`error`** is there so a helper
-that cannot establish a watch says why.
-
-**`root_gone`** says a root was deleted or renamed and only the root's own watch saw it go:
-a directory's watch reports nothing of the directory itself leaving, so where nothing
-watches the directory a root sat in, this line is the only report there is. It is never a
-`delete`. The agent applies a `delete` at once, and answers `root_gone` by listing the
-nearest directory the server still has, so the deletion goes through the mass-deletion
-guard and a renamed root is found under its new name
-(`docs/design/change-detection.md`).
-
-**`rescan`** says the helper cannot tell what changed in a directory it watches, and the
-agent lists the directory: a listing that fails keeps every row (`SQ-091` in
-`docs/quirks/servers.md`). The kqueue build learns what changed by reading the directory
-and comparing the reading with its last one, and a directory it cannot read in full - no
-read or search permission, an error part-way through - would otherwise read as one whose
-every entry was deleted. So it writes `rescan`, keeps its last complete reading for the
-next comparison, and writes `rescan` too for the first complete reading of a directory it
-could not read when its watch began. The inotify build writes it for a directory a
-change arrived in while the account could not read or search it, and for a directory
-that appeared inside a recursive root, or one under it, whose contents it could not
-read, once the account can. Whether it can is found out by opening the directory and
-looking a name up in it, its first entry or `.`, as the agent's listing will, and not
-with `access(2)`, which can grant what the open refuses (`SQ-094` in
-`docs/quirks/servers.md`). Both write it for a directory whose watch was refused for
-want of permission, once the watch is in place, and for every directory under it the
-watch then reaches, the inotify build once the account can search each as well. A
-refused directory has no watch of its own, and a directory above a watched one
-regaining search permission raises nothing on the watch below it, so every 15 s both
-builds try again what they could not watch or read. A watch refused for want of watches
-(inotify's `ENOSPC`) or of descriptors is tried again the same way (`SQ-092`).
-
-The `sweep` subcommand, which the agent does not run (tier 1 is `find`), writes one walk
-of the roots: `sweep_start` with the server's clock, a `modify` line with size, mtime
-and inode for each entry whose ctime is at or after `--since`, or for every entry
-without it, an **`unreadable`** line for each directory under which it looked at
-nothing, and `sweep_end` with the number of entries:
-
-```json
-{"op":"sweep_start","server_time":1788538116}
-{"op":"modify","path":"docs/a.txt","type":"f","size":3,"mtime_ns":…,"inode":42,"mode":420,"uid":1000,"gid":1000}
-{"op":"unreadable","path":"docs/locked"}
-{"op":"sweep_end","count":1}
-```
-
-A directory is `unreadable` when `readdir` refused it or its entries refused `lstat`,
-and a root is when a directory above it refused a search. What is below either is
-unknown, not unchanged (`SQ-093` in `docs/quirks/servers.md`).
-
-Paths are **relative to `--root`** and are in server bytes. A name that is valid UTF-8
-travels as `"path"`; one that is not travels as `"path_b64"`, base64 of the raw bytes,
-because a JSON string is UTF-8 by definition and a server filename need not be
-(`docs/design/names-and-attributes.md`). That is the one thing tier 1 cannot do: `set --` is
-a String pipeline end to end (`docs/design/security.md`), so a non-UTF-8 root has to be
-dropped from a sweep.
-
-On **stdin** the agent sends `.` as a ping every 15 s and, when the root set changes,
-
-```json
-{"op":"roots","shallow":["a","b/c"],"recursive":["pin"],"excluded":["pin/big"]}
-```
-
-Its paths are spelled the way the events spell theirs: relative to `--root`, the root
-itself `""`, never the `./name` a sweep root is spelled for `find`. A path that is not UTF-8
-travels as `{"b64":…}`.
-
-Sixty seconds without a line, or EOF, and the helper exits. That is a second, independent
-kill switch beside the heartbeat wrapper.
-
-**How stdin reaches it.** Background children never share the script's stdin: they are
-started `</dev/null` so they cannot swallow the heartbeat lines (`docs/design/security.md`),
-while the helper is fed its root set and its pings on stdin
-(`docs/design/change-detection.md`). Both cannot be the channel's stdin, and only one process
-may read a pipe. So the wrapper stays the only reader and **relays** every line it reads into
-a FIFO in the helper's own directory, which the helper is given as its stdin
-(`RemoteScript.stdinRelay`). A server where `mkfifo` fails runs the helper `</dev/null` with
-its initial root set on its own argv; it then watches what it was started with, and the
-wrapper is its only kill switch.
+The agent does not run the `sweep` subcommand: tier 1 is `find`. A server where `mkfifo`
+fails runs the helper `</dev/null` with its initial root set on its own argv; it then
+watches what it was started with.
 
 ## `--version`, and how the agent verifies the binary
 
