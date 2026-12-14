@@ -173,11 +173,17 @@ jobs:
           identity=$(security find-identity -v -p codesigning "$keychain" |
             awk '/Developer ID Application/ { print $2; exit }')
           if [ -z "$identity" ]; then
-            echo "the .p12 holds no Developer ID Application identity:"
-            security find-identity -v -p codesigning "$keychain"
+            echo "the .p12 holds no Developer ID Application identity"
             exit 1
           fi
-          security find-identity -v -p codesigning "$keychain"
+          # This log is public. The certificate's hash, its name and the person's name in
+          # it are masked wherever a later step prints them (codesign -dvv, spctl -v).
+          name=$(security find-identity -v -p codesigning "$keychain" |
+            sed -n 's/.*"\(Developer ID Application: .*\)".*/\1/p' | head -n 1)
+          person=$(printf %s "$name" | sed 's/^Developer ID Application: \(.*\) ([A-Z0-9]*)$/\1/')
+          echo "::add-mask::$identity"
+          echo "::add-mask::$name"
+          echo "::add-mask::$person"
 
           {
             echo "KEYCHAIN_PATH=$keychain"
@@ -199,7 +205,7 @@ jobs:
           # Neither file is copied into the repository, the bundle or the DMG; the profile
           # is embedded in the app and the key's path is all notarytool is given.
           security cms -D -i "$profile" | plutil -convert xml1 -o - - | \
-            python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); print(p.get("Name"), p.get("UUID"), p.get("ExpirationDate"))'
+            python3 -c 'import plistlib,sys; p=plistlib.loads(sys.stdin.buffer.read()); print(p.get("Name"), p.get("ExpirationDate"))'
           {
             echo "RELEASE_PROFILE=$profile"
             echo "NOTARY_KEY=$key"
