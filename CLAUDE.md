@@ -185,7 +185,7 @@ Everything under `docs/design/` is one page per subject. Read the page, not the 
 | `docs/design/cli.md` | What each command decides beyond its `help` text, the verbosity rule, `logs` and its two-halved predicate, how `status` is built and the capability report it prints |
 | `docs/design/security.md` | The security properties, the `RelativePath` chokepoint and canonical root, and how remote commands run (`sh -s`, the sentinel, quoting) |
 | `docs/design/packaging.md` | Bundle layout, CI, the cask postflight/uninstall/zap, `KeepAlive` semantics, upgrade handover, the release flow, signing and notarization credentials |
-| `docs/design/testing.md` | The testing principle, the seam list, `SystemModel`/`ServerModel`, and what stays a manual check |
+| `docs/design/testing.md` | The testing principle, what a seam is and where the seams are declared, `SystemModel`/`ServerModel`, and what stays a manual check |
 | `docs/design/future-work.md` | Explicitly out of v1, including the worked-out inotify tier design |
 
 Beside them:

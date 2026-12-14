@@ -14,15 +14,15 @@ import XPCProtocols
 // Everything under `Apps/Agent` that names an Apple framework is one of these protocols.
 // The Darwin implementation stays in `Apps/Agent` as an adapter with no branch worth
 // testing; the Linux implementation is a fake in `AgentRuntimeTestSupport`, so every
-// decision above the seam runs on this box.
+// decision above the seam runs on Linux.
 //
-// Two deviations from the seam table, both forced and both deliberate:
+// Two names are not the ones a reader would look for, and both are deliberate:
 //
 // - the presence seam is `PresenceReporting`, not `PresenceReading`: `AgentCore` already
 //   owns a *value* called `PresenceReading` (the two readings of the user's presence),
 //   and a protocol of the same name in a module that imports it would be ambiguous at
 //   every use;
-// - `ProcessAncestryReading` is `Secrets.ProcessAncestry`, a protocol with a `/proc`
+// - process ancestry is read through `Secrets.ProcessAncestry`, a protocol with a `/proc`
 //   implementation off Darwin, so nothing is redefined here.
 
 // MARK: The replica

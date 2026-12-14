@@ -90,28 +90,25 @@ targets) has `#if canImport(Darwin)` file bodies and compiles to nothing off Dar
 
 ## The seams
 
+A seam is a protocol in the package that stands in front of the platform. Its Darwin
+implementation is an adapter under `Apps/` with no branch worth testing, its double needs no Mac,
+and so every decision above it runs on Linux. Under `Packages/SSHDriveCore/Sources/`, the
+extension's protocols are declared in `ProviderCore/` and the agent's in
+`AgentRuntime/Seams.swift`, with their doubles in `AgentRuntimeTestSupport/`, apart from the
+double of the keychain diagnostics, which is in `AgentRuntime/NullSeams.swift`. Three more seams
+are declared in `Secrets/`, each with its double beside it: the keychain store, the
+process-ancestry check and the `ssh -G` resolver.
+
 ### The extension's (`ProviderCore`)
 
 Everything `Apps/FileProvider` would otherwise decide is in `ProviderCore`: the two enumerators,
 the working-set change path and its fallback, the reader store and its readiness rule, item
-construction, the trash contract, error selection and the two Finder actions. It sits behind
-platform-free protocols:
-
-| Name | What it is |
-|---|---|
-| `ProviderFailure` | an enum of every answer the extension may give: `.serverUnreachable`, `.noSuchItem`, `.cannotSynchronize`, `.syncAnchorExpired`, `.filenameCollision`, `.notAuthenticated`, `.insufficientQuota`, `.nonEvictable`, `.featureUnsupported`, `.deletionRejected`, `.excludedFromSync`. Every rule about *which error* is a rule about this type |
-| `EnumerationObserving` | mirrors `NSFileProviderEnumerationObserver` |
-| `ChangeObserving` | mirrors `NSFileProviderChangeObserver` |
-| `ProviderEnumerating` | what `ContainerEnumeration` and `WorkingSetEnumeration` implement |
-| `AgentChannel` | the extension's whole view of the agent. Two implementations: the NSXPC proxy in `Apps/FileProvider`, and `SystemModel.ModelAgent`, which answers over a real index database |
-| `ReaderStoring` | the read-only WAL index reader, as `IndexReaderStore` implements it |
-| `ProviderClock` | `now()`, injected |
-| `ProviderDomainSignalling` | the signals the extension raises back at the system |
+construction, the trash contract, error selection and the two Finder actions. Every rule about
+*which error* the extension answers is a rule about `ProviderFailure`.
 
 Apple's identifiers, capability bits, `fileSystemFlags` bits, `changedFields` bits, content policy
-and error codes are mirrored as `ProviderItemIdentifier`, `ProviderSyncAnchor`,
-`ProviderCapabilities`, `ProviderFileSystemFlags`, `ProviderItemFields` and
-`ProviderContentPolicy`, so `AgentCore` and `ProviderCore` need no `import FileProvider`.
+and error codes are mirrored in the package, so `AgentCore` and `ProviderCore` need no
+`import FileProvider`.
 
 A mirror that drifted would be silent: the adapter keeps compiling and the Linux suite keeps
 passing. `Tests/ProviderCoreTests/MirroredProviderConstantsTests.swift` and
@@ -121,80 +118,38 @@ on the Mac.
 
 ### The agent's (`AgentRuntime`)
 
-`LocationRuntime` and its extensions, `DomainManager`, `ChangeDetector`, `CacheEvictor`,
-`IndexReconcile`, `ReconnectingTransport` and its gate, `SSHBackedTransport`, the channel budget,
-the helper's deployment and stream, the collect connection and both command handlers live in
-`AgentRuntime` behind these protocols:
+Everything `Apps/Agent` would otherwise decide is in `AgentRuntime`. The seams are one value,
+`AgentEnvironment`, and `DomainManager` is constructed with it rather than reading singletons.
+That is what lets one process run two agents.
 
-| Protocol | Darwin implementation (`Apps/Agent`) | Linux implementation |
-|---|---|---|
-| `ReplicaControlling` | `FileProviderReplica` over `NSFileProviderManager` | `FakeReplica` |
-| `SecretsStore` | the keychain store (`Security`) | `InMemorySecretsStore` |
-| `LoginItemControlling` | `SMAppService` | `FakeLoginItem` |
-| `LaunchdControlling` | `launchctl print` polling | `FakeLaunchd` |
-| `PowerObserving` | IOKit, `IOAllowPowerChange` | `ScriptedPower` |
-| `NetworkPathObserving` | `NWPathMonitor` | `ScriptedNetwork` |
-| `PresenceReporting` | `CGEventSource` + `CGSessionCopyCurrentDictionary` | `ScriptedPresence` |
-| `ScreenLockObserving` | the `com.apple.screenIsUnlocked` notifications | `ScriptedScreenLock` |
-| `PeerIdentifying` | `PeerExecutable` + `SecStaticCode` | `ScriptedPeers` |
-| `IndexReaderPeering` | the extension connection table | `RecordingReaderPeers` |
-| `BundleInspecting` | quarantine xattr, bundle path, the executable vnode watch, PlugInKit and the LaunchServices records | `FakeBundle` |
-| `KeychainDiagnosing` | the `OSStatus` round trip `doctor` reports | scripted |
-| `TransportLauncher` | spawns `/usr/bin/ssh` | `FakeTransportLauncher`, or the real launcher with `ServerModel.FakeSSH` installed at `SSHProcess.sshBinaryPath` |
-| `AgentEndpoint` | the NSXPC listener and `exit` | `RecordingEndpoint` |
-| `AgentClock` | the system clock | `VirtualAgentClock` |
+`AgentEnvironment.container` is the group container the agent keeps `config.json` and every
+location's files in: the app group's own in the agent, and a temporary directory of the harness's
+own in a scenario. The extension hands `IndexReaderStore` its container the same way. Only
+`Apps/` looks the app group's own up, so no test can reach the installed app's container.
+`controlSocketDirectory` is the only directory the orphan sweep and the stray-master sweep act on.
+`AgentHarness` gives each harness a directory inside its own container, because those sweeps kill
+`ssh` processes by the control path on their command line, and the real `$TMPDIR` holds the
+masters of an installed agent and of every suite running alongside.
 
-Two protocols sit beside the fifteen: `TerminalRelaying` (the CLI as the collect connection sees
-it, one note and one prompt; `ScriptedTerminal` off Darwin) and `LiveConnection` (an
-`SFTPTransport` the gate hands out or does not).
+`AgentHarness` gives a scenario an `AgentEnvironment` it can drive, a `DomainManager` on it, a
+real SQLite index and its own container, and a harness's agent works in that container and in no
+other, a task a finished test left parked included. The container goes when the test that made it
+ends, not when the harness is released, because a harness a closure or a parked task still holds
+is never released. A task that outlives its container looks it up, finds none and fails. Nothing
+it writes can bring the container back, because only a locator creates one: a `config.json` save
+or a new domain directory fails once the container has gone.
 
-`AgentEnvironment` also carries two values. `container` is the group container the agent keeps
-`config.json` and every location's files in: the app group's own in the agent, and a temporary
-directory of the harness's own in a scenario. The extension hands `IndexReaderStore` its container
-the same way. Only `Apps/` looks the app group's own up, so no test can reach the installed app's
-container. `controlSocketDirectory` is the only directory the orphan sweep and the stray-master
-sweep act on. The agent's is the per-user `$TMPDIR`; `AgentHarness` gives each harness a directory
-inside its own container, because those sweeps kill `ssh` processes by the control path on their
-command line, and the real directory holds the masters of an installed agent and of every suite
-running alongside.
+The harness's `configWritable` stops every save of `config.json`, as on a full disk, while reads
+answer what was last saved (Q22). A read-only container would not do: the release workflow runs
+the suite as root, which writes into one anyway.
 
-`DomainManager` is also handed the `ConfigAccess` it reads and writes `config.json` through.
-`AgentHarness` gives it a `ConfigStore` whose writer `configWritable` can stop, so a scenario sees
-every save fail as on a full disk while reads answer what was last saved (Q22). A read-only
-container would not do: the release workflow runs the suite as root, which writes into one anyway.
+`AgentEndpoint.terminate(status:)` does not return `Never`: the real one calls `exit`, the harness
+records the status, and `P4` asserts that SIGTERM exits 0.
 
-Details that matter when writing a scenario:
-
-- `AgentClock` answers `now()` (wall clock, what times of day are in), `uptime()` (monotonic and
-  stopped while the Mac sleeps, what the breaker's backoff is in), `continuousTime()` (monotonic
-  and counting the time asleep, which less `uptime()` is how long the Mac has slept, and what the
-  schedules are in), `bootIdentifier()` (the boot both monotonic clocks count from),
-  `sleep(seconds:)` on uptime and `sleep(continuousSeconds:)` on `continuousTime()`, so a scenario
-  drives the readings together. `VirtualAgentClock` moves all three while the Mac is awake, the
-  wall clock and `continuousTime()` for a sleep, and the wall clock alone for a step of it; a
-  reboot starts both monotonic clocks again under a new boot identifier. A sleep on
-  `continuousTime()` that a sleep has passed goes off at the next move of the clock, the wake; it
-  is never in `requestedSleeps` and `autoAdvance` never moves the clock for it, because the
-  agent's look at its clocks re-arms one for as long as it runs and every read with a deadline
-  arms one (`ReadDeadline`).
-- `AgentEndpoint.terminate(status:)` does not return `Never`: the real one calls `exit`, the
-  harness records the status, and `P4` asserts that SIGTERM exits 0.
-- The seams are one value, `AgentEnvironment`, and `DomainManager` is constructed with it rather
-  than reading singletons. That is what lets one process run two agents.
-- `DomainManager.shared` still exists for the XPC command layer, which is reached from an object
-  made per connection and has nothing else to hold. A scenario binds its own through
-  `AgentCommandContext`, a task local, for the duration of one call.
-
-`AgentRuntimeTestSupport` is the in-memory half: the fakes above plus `AgentHarness`, which gives
-a scenario an `AgentEnvironment` it can drive, a `DomainManager` on it, a real SQLite index and a
-temporary directory standing in for the group container. The container is one of the seams,
-`AgentEnvironment.container`, so a harness's agent works in its own container and in no other, a
-task a finished test left parked included. The container goes when the test that made it ends: a
-trait on `AgentScenarios` runs `AgentHarness.removeContainers()` after every test, because a
-harness a closure or a parked task still holds is never released and `deinit` would never run. A
-task that outlives its container looks it up, finds none and fails. Nothing it writes can bring
-the container back, because only a locator creates one: a `config.json` save or a new domain
-directory fails once the container has gone.
+On the driven clock (`VirtualAgentClock`) a sleep on `continuousTime()` that a sleep has passed
+goes off at the next move of the clock, the wake. It is never in `requestedSleeps` and
+`autoAdvance` never moves the clock for it, because the agent's look at its clocks re-arms one for
+as long as it runs and every read with a deadline arms one (`ReadDeadline`).
 
 ## `SystemModel`
 
