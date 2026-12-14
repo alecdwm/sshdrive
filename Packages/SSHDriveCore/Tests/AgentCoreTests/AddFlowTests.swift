@@ -265,13 +265,13 @@ final class AddFlowTests: XCTestCase {
             resolver: StaticSSHResolver(
                 fallback: SSHResolution(
                     destination: destination,
-                    identityFiles: ["/Users/alec/.ssh/sshdrive-spike-enc"])),
+                    identityFiles: ["/Users/alec/.ssh/sshdrive-testbed-enc"])),
             ancestry: AlwaysDescendant())
         let harness = AskpassHarness(
             broker: broker, locationID: "L", purpose: .collect,
             resolution: SSHResolution(
                 destination: destination,
-                identityFiles: ["/Users/alec/.ssh/sshdrive-spike-enc"]))
+                identityFiles: ["/Users/alec/.ssh/sshdrive-testbed-enc"]))
         return (broker, harness)
     }
 
@@ -289,17 +289,17 @@ final class AddFlowTests: XCTestCase {
         var asked: [String] = []
         broker.collectResponder = { request in
             asked.append(request.promptText)
-            return "spike-password"
+            return "testbed-password"
         }
         let reply = harness.prompt("pw@192.168.64.1's password: ")
-        XCTAssertEqual(reply, .answer("spike-password"))
+        XCTAssertEqual(reply, .answer("testbed-password"))
         XCTAssertEqual(asked.count, 1)
         // Nothing is stored until the connection has authenticated (docs/design/secrets.md).
         XCTAssertTrue(store.items.isEmpty)
 
         let written = try broker.commit(token: harness.token)
         XCTAssertEqual(written.map(\.account), ["password:pw@192.168.64.1:2201"])
-        XCTAssertEqual(store.items["password:pw@192.168.64.1:2201"], "spike-password")
+        XCTAssertEqual(store.items["password:pw@192.168.64.1:2201"], "testbed-password")
     }
 
     func testASecondAddOnTheSameHostAnswersFromTheKeychainWithNoPrompt() {
@@ -308,13 +308,13 @@ final class AddFlowTests: XCTestCase {
         // docs/design/secrets.md, docs/design/cli.md).
         let destination = SSHDestination(user: "pw", hostname: "192.168.64.1", port: 2201)
         let store = MemoryStore()
-        store.items["password:pw@192.168.64.1:2201"] = "spike-password"
+        store.items["password:pw@192.168.64.1:2201"] = "testbed-password"
         let (broker, harness) = broker(store, destination: destination)
 
         var relayed = 0
         broker.collectResponder = { _ in relayed += 1; return "typed-again" }
         XCTAssertEqual(
-            harness.prompt("pw@192.168.64.1's password: "), .answer("spike-password"))
+            harness.prompt("pw@192.168.64.1's password: "), .answer("testbed-password"))
         XCTAssertEqual(relayed, 0)
         XCTAssertTrue(harness.misses.isEmpty)
     }
@@ -406,7 +406,7 @@ final class AddFlowTests: XCTestCase {
         let (broker, harness) = broker(store, destination: destination)
         broker.collectResponder = { _ in "" }
         XCTAssertEqual(
-            harness.prompt("Enter passphrase for key '/Users/alec/.ssh/sshdrive-spike-enc': "),
+            harness.prompt("Enter passphrase for key '/Users/alec/.ssh/sshdrive-testbed-enc': "),
             .empty)
         XCTAssertEqual(try? broker.commit(token: harness.token).count, 0)
         XCTAssertTrue(store.items.isEmpty)
@@ -442,7 +442,7 @@ final class AddFlowTests: XCTestCase {
             resolution: SSHResolution(destination: hopA),
             argv: ["/usr/bin/ssh", "-N", "inner"])
 
-        var answers = ["spike-password-a", "spike-password-b"]
+        var answers = ["testbed-password-a", "testbed-password-b"]
         broker.collectResponder = { _ in answers.removeFirst() }
         // The master's own prompt: its argv matches, so the known resolution is used.
         _ = broker.answer(
@@ -456,8 +456,8 @@ final class AddFlowTests: XCTestCase {
         let written = (try? broker.commit(token: token).map(\.account).sorted()) ?? []
         XCTAssertEqual(
             written, ["password:hop@192.168.64.1:2210", "password:hop@bastion-b:22"])
-        XCTAssertEqual(store.items["password:hop@192.168.64.1:2210"], "spike-password-a")
-        XCTAssertEqual(store.items["password:hop@bastion-b:22"], "spike-password-b")
+        XCTAssertEqual(store.items["password:hop@192.168.64.1:2210"], "testbed-password-a")
+        XCTAssertEqual(store.items["password:hop@bastion-b:22"], "testbed-password-b")
     }
 
     func testACollectTokenOutlivesTheSixtySecondUnattendedDeadline() {

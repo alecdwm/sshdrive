@@ -237,7 +237,7 @@ extension AgentScenarios {
         }
 
         /// A password-authenticating `deb`, on the port the testbed publishes it on.
-        static func passwordProfile(_ password: String = "spike-password") -> ServerProfile {
+        static func passwordProfile(_ password: String = "testbed-password") -> ServerProfile {
             ServerProfile.debian.with(auth: .password(password))
         }
 
@@ -330,7 +330,7 @@ extension AgentScenarios.AddFlowScenarios {
         // config produces.
         try bed.stub.setResolvedHostname("nas.example.internal", forAlias: "nas")
 
-        let first = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let first = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         _ = try await bed.add(
             "alec@nas:2201", first, nickname: "nas",
             sshOptions: ["HostKeyAlias=nas-alias"])
@@ -347,7 +347,7 @@ extension AgentScenarios.AddFlowScenarios {
         let expected = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas.example.internal", port: 2201))
         #expect(try bed.store.accounts() == [expected.account])
-        #expect(try bed.store.secret(for: expected) == "spike-password")
+        #expect(try bed.store.secret(for: expected) == "testbed-password")
         let stored = try await bed.locations.first?.secrets
         #expect(stored == [expected.account], "the location records the item it wrote")
 
@@ -480,11 +480,11 @@ extension AgentScenarios.AddFlowScenarios {
     @Test func q4KeyboardInteractiveSharesThePlainPasswordKey() async throws {
         let bed = try await Bed(
             profile: ServerProfile.debianKbdInt.with(
-                auth: .keyboardInteractive("spike-password"), port: 2204)
+                auth: .keyboardInteractive("testbed-password"), port: 2204)
         ) { $0.put("notes.txt") }
         defer { bed.tearDown() }
 
-        let terminal = ScriptedTerminal([.init(match: "Password: ", answer: "spike-password")])
+        let terminal = ScriptedTerminal([.init(match: "Password: ", answer: "testbed-password")])
         _ = try await bed.add("kbd@kbdint:2204", terminal, nickname: "kbdint")
 
         #expect(
@@ -498,7 +498,7 @@ extension AgentScenarios.AddFlowScenarios {
             SSHDestination(user: "kbd", hostname: "kbdint", port: 2204))
         #expect(try bed.store.accounts() == [key.account],
                 "SQ-062: the same `password:` key a plain password would have used")
-        #expect(try bed.store.secret(for: key) == "spike-password")
+        #expect(try bed.store.secret(for: key) == "testbed-password")
 
         // And the shape really was the keyboard-interactive one, not a plain password
         // prompt that happens to read the same.
@@ -530,7 +530,7 @@ extension AgentScenarios.AddFlowScenarios {
         // A password for this very destination is already in the keychain, which is what
         // makes the misclassification dangerous rather than merely wrong.
         let key = SecretKey.password(SSHDestination(user: "alec", hostname: "nas", port: 2201))
-        try declined.store.setSecret("spike-password", for: key)
+        try declined.store.setSecret("testbed-password", for: key)
 
         let no = ScriptedTerminal([.init(match: "continue connecting", answer: "no")])
         await #expect(throws: (any Error).self) {
@@ -555,7 +555,7 @@ extension AgentScenarios.AddFlowScenarios {
         // The stored password was never handed to the question.
         #expect(record.reply == .answer("no"))
         for other in declined.bridge.records {
-            #expect(other.reply != .answer("spike-password"),
+            #expect(other.reply != .answer("testbed-password"),
                     "Q5: a stored password is never answered to the host-key question")
         }
         try await declined.expectNothingHalfAdded("Q5")
@@ -569,11 +569,11 @@ extension AgentScenarios.AddFlowScenarios {
                 user: "alec", hostname: "nas", port: 2201)))
         #expect(
             harness.prompt(OpenSSHPrompts.password(user: "alec", host: "nas"), kind: "")
-                == .answer("spike-password"),
+                == .answer("testbed-password"),
             "a secret prompt with no hint is answered from the keychain - as it must be")
         let asHostKey = harness.prompt(OpenSSHPrompts.hostKey(host: "nas"), kind: "")
         #expect(
-            asHostKey != .answer("spike-password"),
+            asHostKey != .answer("testbed-password"),
             "Q5: classifying on the hint would answer that password to `Are you sure …`")
         guard case .refuse = asHostKey else {
             Issue.record("Q5: outside a relayed `add` the question is refused")
@@ -588,7 +588,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { accepted.tearDown() }
         let yes = ScriptedTerminal([
             .init(match: "continue connecting", answer: "yes"),
-            .init(match: "password", answer: "spike-password"),
+            .init(match: "password", answer: "testbed-password"),
         ])
         _ = try await accepted.add("alec@nas:2201", yes, nickname: "nas")
         #expect(yes.unscripted.isEmpty)
@@ -688,7 +688,7 @@ extension AgentScenarios.AddFlowScenarios {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
 
-        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         _ = try await bed.add("alec@nas:2201", terminal, nickname: "nas")
 
         let record = try #require(bed.bridge.records.first)
@@ -706,7 +706,7 @@ extension AgentScenarios.AddFlowScenarios {
 
         // Committed on success, then forgotten: the token cannot be replayed.
         let key = SecretKey.password(SSHDestination(user: "alec", hostname: "nas", port: 2201))
-        #expect(try bed.store.secret(for: key) == "spike-password")
+        #expect(try bed.store.secret(for: key) == "testbed-password")
         let broker = bed.secrets.broker
         #expect(broker.info(token: record.token) == nil, "the session is gone")
         #expect(
@@ -789,7 +789,7 @@ extension AgentScenarios.AddFlowScenarios {
             extraPrompt: "Enter PIN for ED25519-SK key SHA256:abc: ")
         defer { pinned.tearDown() }
         let pinTerminal = ScriptedTerminal([
-            .init(match: "PIN", answer: "1234"), .init(match: "password", answer: "spike-password"),
+            .init(match: "PIN", answer: "1234"), .init(match: "password", answer: "testbed-password"),
         ])
         var message = ""
         do {
@@ -849,7 +849,7 @@ extension AgentScenarios.AddFlowScenarios {
         async throws
     {
         let bed = try await Bed(
-            profile: ServerProfile.debian.with(auth: .keyOrPassword("spike-password")),
+            profile: ServerProfile.debian.with(auth: .keyOrPassword("testbed-password")),
             agentOnlyKey: true
         ) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -935,7 +935,7 @@ extension AgentScenarios.AddFlowScenarios {
     @Test func q10AuthStoresWhatAPromptFoundMissingAndReconnectsInPlace() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
-        let first = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let first = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         _ = try await bed.add("alec@nas:2201", first, nickname: "nas")
         let account = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
@@ -983,7 +983,7 @@ extension AgentScenarios.AddFlowScenarios {
         let callsBefore = bed.harness.replica.calls.count
         let attemptsBefore = bed.harness.launcher.attempts
         bed.harness.launcher.succeed()
-        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
 
         #expect(
@@ -995,7 +995,7 @@ extension AgentScenarios.AddFlowScenarios {
                 "It will be stored in your keychain as the password for alec@nas.") == true,
             "the banner names the item the answer becomes")
         #expect(terminal.unscripted.isEmpty)
-        #expect(try bed.store.secret(forKey: account) == "spike-password", "Q10: and is stored")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password", "Q10: and is stored")
         #expect(try await bed.locations.first?.secrets == [account])
         #expect(report["stored"] as? [String] == ["password stored for alec@nas"])
         #expect(report["agentDependentChanged"] as? Bool == false)
@@ -1081,7 +1081,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// was built with. No domain is added or removed.
     @Test func q12AuthClearsAgentDependentWithoutTouchingTheDomain() async throws {
         let bed = try await Bed(
-            profile: ServerProfile.debian.with(auth: .keyOrPassword("spike-password")),
+            profile: ServerProfile.debian.with(auth: .keyOrPassword("testbed-password")),
             agentOnlyKey: true
         ) { $0.put("notes.txt") }
         defer { bed.tearDown() }
@@ -1093,7 +1093,7 @@ extension AgentScenarios.AddFlowScenarios {
         let before = try #require(await bed.harness.manager.gate(locationID: location.id))
         let callsBefore = bed.harness.replica.calls.count
 
-        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         let report = try await bed.harness.control(
             "auth", ["name": "nas", "verbose": "true"], relay: terminal)
 
@@ -1104,7 +1104,7 @@ extension AgentScenarios.AddFlowScenarios {
         let saved = try #require(try await bed.locations.first)
         #expect(!saved.agentDependent, "Q12: config.json says so")
         #expect(saved.secrets == [account])
-        #expect(try bed.store.secret(forKey: account) == "spike-password")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password")
         let configuration = try SSHProcess.masterConfiguration(
             for: saved, environment: ProcessInfo.processInfo.environment)
         #expect(!configuration.agentDependent, "the next master runs `IdentityAgent=none`")
@@ -1130,7 +1130,7 @@ extension AgentScenarios.AddFlowScenarios {
     @Test func q13AuthForOneLocationReconnectsEveryLocationMissingTheSameItem() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
-        let first = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let first = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         _ = try await bed.add("alec@nas:2201", first, nickname: "workshop")
         _ = try await bed.add("alec@nas:2201", ScriptedTerminal(), nickname: "dencfg")
         let account = SecretKey.password(
@@ -1162,11 +1162,11 @@ extension AgentScenarios.AddFlowScenarios {
                 == "the password for alec@nas is not stored; run `sshdrive auth dencfg`")
 
         bed.harness.launcher.succeed()
-        let terminal = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let terminal = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         let report = try await bed.harness.control("auth", ["name": "workshop"], relay: terminal)
 
         #expect(terminal.prompts.count == 1, "Q13: asked once, for both")
-        #expect(try bed.store.secret(forKey: account) == "spike-password")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password")
         #expect(report["alsoReconnecting"] as? [String] == ["dencfg"])
         for gate in gates {
             await bed.harness.settle { await gate.isConnected }
@@ -1309,7 +1309,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         let first = ScriptedTerminal([
             .init(match: "passphrase", answer: ""),
-            .init(match: "password", answer: "spike-password"),
+            .init(match: "password", answer: "testbed-password"),
         ])
         _ = try await bed.add("alec@nas:2201", first, nickname: "nas")
         let password = SecretKey.password(
@@ -1336,7 +1336,7 @@ extension AgentScenarios.AddFlowScenarios {
             "Q14: asked for the passphrase and nothing else")
         #expect(terminal.unscripted.isEmpty)
         #expect(
-            bed.stub.passwordAttempts.dropFirst(sent).map(\.password) == ["spike-password"],
+            bed.stub.passwordAttempts.dropFirst(sent).map(\.password) == ["testbed-password"],
             "Q14: the stored password was sent once, without asking")
         #expect(!terminal.notes.contains { $0.contains("was refused on the last attempt") })
         #expect(try bed.store.secret(forKey: passphrase) == "open sesame")
@@ -1473,7 +1473,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "nas")
         let location = try #require(try await bed.locations.first)
         let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
@@ -1593,7 +1593,7 @@ extension AgentScenarios.AddFlowScenarios {
     }
 
     /// A server that takes a key held only in the key agent, or a password.
-    static func agentKeyOrPasswordProfile(_ password: String = "spike-password") -> ServerProfile {
+    static func agentKeyOrPasswordProfile(_ password: String = "testbed-password") -> ServerProfile {
         ServerProfile.debian.with(auth: .keyOrPassword(password))
     }
 
@@ -1628,7 +1628,7 @@ extension AgentScenarios.AddFlowScenarios {
 
         let report = try await bed.harness.control(
             "auth", ["name": "nas"],
-            relay: ScriptedTerminal([.init(match: "password", answer: "spike-password")]))
+            relay: ScriptedTerminal([.init(match: "password", answer: "testbed-password")]))
         let account = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
         #expect(report["alsoReconnecting"] as? [String] == [])
@@ -1657,7 +1657,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             Self.resolvedHosts(bed, since: since) == ["nas"],
             "one ssh -G, for the one command line both locations have")
-        #expect(try bed.store.secret(forKey: account) == "spike-password", "Q16: still there")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password", "Q16: still there")
         #expect(
             try await bed.locations.map(\.secrets) == [[account]],
             "Q16: and the location that can use it names it now")
@@ -1698,7 +1698,7 @@ extension AgentScenarios.AddFlowScenarios {
 
         let report = try await bed.harness.control(
             "auth", ["name": "nas"],
-            relay: ScriptedTerminal([.init(match: "password", answer: "spike-password")]))
+            relay: ScriptedTerminal([.init(match: "password", answer: "testbed-password")]))
         let account = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas.example.internal", port: 2201)).account
         #expect(report["alsoReconnecting"] as? [String] == [], "a connected location is not retried")
@@ -1716,7 +1716,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             Self.resolvedHosts(bed, since: since) == ["nas", "nas.example.internal"],
             "each location once, shared by the helper check and the keychain step")
-        #expect(try bed.store.secret(forKey: account) == "spike-password", "Q17: still there")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password", "Q17: still there")
         #expect(try await bed.locations.map(\.secrets) == [[account]])
     }
 
@@ -1803,7 +1803,7 @@ extension AgentScenarios.AddFlowScenarios {
             "alec@den:2201",
             ScriptedTerminal([
                 .init(match: "alec@bastion-a's password: ", answer: "hop-a-password"),
-                .init(match: "alec@den's password: ", answer: "spike-password"),
+                .init(match: "alec@den's password: ", answer: "testbed-password"),
             ]),
             nickname: "work", jump: "alec@bastion-a:2301")
         _ = try await bed.add(
@@ -1900,7 +1900,7 @@ extension AgentScenarios.AddFlowScenarios {
             return terminal.notes.filter { $0.hasPrefix("Keychain item") }
         }
 
-        let typed = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let typed = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         #expect(
             try await failedAdd("alec@nas:2201", typed)
                 == ["Keychain item kept: \(nas) (docs can use it)"])
@@ -1917,11 +1917,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             try await failedAdd(
                 "alec@den:2201",
-                ScriptedTerminal([.init(match: "password", answer: "spike-password")]))
+                ScriptedTerminal([.init(match: "password", answer: "testbed-password")]))
                 == ["Keychain items removed: \(den)"])
         #expect(try bed.store.accounts() == [nas], "Q19: no location can use den's")
 
-        let quiet = ScriptedTerminal([.init(match: "password", answer: "spike-password")])
+        let quiet = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         #expect(try await failedAdd("alec@den:2201", quiet, verbose: false).isEmpty)
         #expect(quiet.prompts.count == 1, "den's item was deleted, so it is asked for again")
         #expect(try bed.store.accounts() == [nas])
@@ -1945,7 +1945,7 @@ extension AgentScenarios.AddFlowScenarios {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         let item = SecretKey.passphrase(path: "/Users/alec/.ssh/id_shared").account
-        try bed.store.setSecret("spike-passphrase", forKey: item)
+        try bed.store.setSecret("testbed-passphrase", forKey: item)
         let one = Location(
             nickname: "one", host: "nas", user: "alec", port: 2201, secrets: [item])
         let two = Location(
@@ -1980,7 +1980,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "one")
         let nas = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
@@ -2125,7 +2125,7 @@ extension AgentScenarios.AddFlowScenarios {
         let den = password("den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let manager = bed.harness.manager
@@ -2231,7 +2231,7 @@ extension AgentScenarios.AddFlowScenarios {
         bed.harness.launcher.succeed(probe: probe)
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let off = ["name": "docs", "key": "helper", "value": "off"]
 
@@ -2285,7 +2285,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let manager = bed.harness.manager
@@ -2375,7 +2375,7 @@ extension AgentScenarios.AddFlowScenarios {
         let den = password("den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let manager = bed.harness.manager
@@ -2429,7 +2429,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(await manager.detector(locationID: docs.id) != nil)
 
         let back = ScriptedTerminal([
-            .init(match: "alec@nas's password: ", answer: "spike-password"),
+            .init(match: "alec@nas's password: ", answer: "testbed-password"),
         ])
         let returned = try await Self.setOption(bed, "remove", "HostName", back)
         #expect(back.prompts.count == 1, "nas's password was deleted, so it is asked for again")
@@ -2539,7 +2539,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "one")
         let nas = SecretKey.password(SSHDestination(user: "alec", hostname: "nas", port: 2201))
         let den = SecretKey.password(SSHDestination(user: "alec", hostname: "den", port: 2201))
@@ -2594,7 +2594,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "one")
         let nas = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
@@ -2651,7 +2651,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         bed.harness.replica.setMaterialized(["notes-item"], locationID: docs.id)
@@ -2821,7 +2821,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let nas = SecretKey.password(
             SSHDestination(user: "alec", hostname: "nas", port: 2201)).account
@@ -2841,7 +2841,7 @@ extension AgentScenarios.AddFlowScenarios {
         /// and the terminal.
         func unsaved() async -> (String, ScriptedTerminal) {
             let terminal = ScriptedTerminal([
-                .init(match: "alec@nas's password: ", answer: "spike-password"),
+                .init(match: "alec@nas's password: ", answer: "testbed-password"),
             ])
             bed.harness.configWritable = false
             defer { bed.harness.configWritable = true }
@@ -2883,7 +2883,7 @@ extension AgentScenarios.AddFlowScenarios {
 
         bed.harness.launcher.succeed()
         let terminal = ScriptedTerminal([
-            .init(match: "alec@nas's password: ", answer: "spike-password"),
+            .init(match: "alec@nas's password: ", answer: "testbed-password"),
         ])
         let report = try await bed.harness.control("auth", ["name": "docs"], relay: terminal)
         #expect(report["reconnecting"] as? Bool == true)
@@ -2910,7 +2910,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let manager = bed.harness.manager
@@ -2980,7 +2980,7 @@ extension AgentScenarios.AddFlowScenarios {
         bed.harness.launcher.succeed(probe: probe)
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let nas = SecretKey.password(
@@ -3132,7 +3132,7 @@ extension AgentScenarios.AddFlowScenarios {
         bed.harness.launcher.succeed(probe: probe)
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "nas")
         let nas = try #require(try await bed.locations.first)
         _ = try await bed.harness.control("unmount", ["name": "nas"])
@@ -3416,7 +3416,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let harness = bed.harness
@@ -3537,7 +3537,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs", remotePath: host.root)
         let docs = try #require(try await bed.locations.first)
         let harness = bed.harness
@@ -3591,7 +3591,7 @@ extension AgentScenarios.AddFlowScenarios {
         defer { bed.tearDown() }
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs", remotePath: host.root)
         #expect(!host.probeChecks.isEmpty && host.probeChecks.allSatisfy { $0 })
         #expect(host.sftp.node(host.cacheDirectory) == nil, "Q43: nothing was deployed")
@@ -3645,7 +3645,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         // What the last connection to `nas` probed, as a connection caches it.
@@ -3710,7 +3710,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let harness = bed.harness
@@ -3809,7 +3809,7 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("den-password", forHost: "den")
         _ = try await bed.add(
             "alec@nas:2201",
-            ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+            ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs")
         let docs = try #require(try await bed.locations.first)
         let harness = bed.harness

@@ -14,8 +14,8 @@ import XCTest
 /// one (docs/design/sftp.md), which is what the README's `bashbg` trap is about.
 final class SFTPIntegrationTests: XCTestCase {
 
-    private static let debian = "spike-deb"
-    private static let alpine = "spike-alp"
+    private static let debian = "testbed-deb"
+    private static let alpine = "testbed-alp"
 
     private var opened: [SFTPSubprocess] = []
 
@@ -337,7 +337,7 @@ final class SFTPIntegrationTests: XCTestCase {
         print("[deb] 1 GB read: sshdrive \(ourDescription); sftp(1) \(theirsDescription)")
     }
 
-    /// `sftp -b - spike-deb` fetching the same file to /dev/null, timed.
+    /// `sftp -b - testbed-deb` fetching the same file to /dev/null, timed.
     private static func timeSftpGet(_ remotePath: String) -> Double? {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: "/usr/bin/sftp")

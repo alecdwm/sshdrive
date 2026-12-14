@@ -24,8 +24,8 @@ final class ProxyCommandQuotingTests: XCTestCase {
         )
         XCTAssertEqual(try JumpHop.parse("[2001:db8::1]:22"), JumpHop(host: "2001:db8::1", port: 22))
         XCTAssertEqual(
-            try JumpHop.parseChain("spike-bastion-a,spike-bastion-b"),
-            [JumpHop(host: "spike-bastion-a"), JumpHop(host: "spike-bastion-b")]
+            try JumpHop.parseChain("testbed-bastion-a,testbed-bastion-b"),
+            [JumpHop(host: "testbed-bastion-a"), JumpHop(host: "testbed-bastion-b")]
         )
         XCTAssertEqual(try JumpHop.parseChain("none"), [])
         XCTAssertThrowsError(try JumpHop.parse("@host"))
@@ -57,11 +57,11 @@ final class ProxyCommandQuotingTests: XCTestCase {
     /// exactly as it would under `ssh -J`.
     func testAliasHopGetsNoDashLOrDashP() {
         let arguments = ProxyChainBuilder.hopArguments(
-            JumpHop(host: "spike-bastion-a"), identityAgentNone: true, innerProxyCommand: nil
+            JumpHop(host: "testbed-bastion-a"), identityAgentNone: true, innerProxyCommand: nil
         )
         XCTAssertFalse(arguments.contains("-l"))
         XCTAssertFalse(arguments.contains("-p"))
-        XCTAssertEqual(arguments.last, "spike-bastion-a")
+        XCTAssertEqual(arguments.last, "testbed-bastion-a")
     }
 
     func testAgentDependentHopKeepsTheConfigsIdentityAgent() {
@@ -83,7 +83,7 @@ final class ProxyCommandQuotingTests: XCTestCase {
     }
 
     /// Two hops: the outer hop carries the inner one as its own ProxyCommand, quoted a
-    /// second time. This is what a `spike-bastion-a,spike-bastion-b` chain becomes.
+    /// second time. This is what a `testbed-bastion-a,testbed-bastion-b` chain becomes.
     func testTwoHopChainNestsAndRequotes() throws {
         let command = try XCTUnwrap(ProxyChainBuilder.proxyCommand(
             for: try JumpHop.parseChain("hop@192.168.64.1:2210,hop@bastion-b"),
@@ -107,7 +107,7 @@ final class ProxyCommandQuotingTests: XCTestCase {
 
     /// The identity-path-with-a-space-and-a-quote case: it survives two levels of shell.
     func testIdentityPathWithASpaceAndAQuoteSurvivesTwoLevels() throws {
-        let awkward = "/Users/alec/.ssh/spike key's copy"
+        let awkward = "/Users/alec/.ssh/testbed key's copy"
         let hop = JumpHop(host: "bastion", user: "hop")
         let inner = ShellQuoting.commandLine(
             ProxyChainBuilder.hopArguments(hop, identityAgentNone: true, innerProxyCommand: nil)
@@ -159,7 +159,7 @@ final class ProxyCommandQuotingTests: XCTestCase {
     func testRealShAgreesWithOurQuoting() throws {
         let awkward = [
             "space in name", "quote'name", "$(echo pwned)", "[bracket]", "back\\slash",
-            "*star*", "line\nbreak", "utf8-caf\u{e9}", ".hidden", "~/.ssh/spike key's copy",
+            "*star*", "line\nbreak", "utf8-caf\u{e9}", ".hidden", "~/.ssh/testbed key's copy",
             "a\"double\"quote", "semi;colon", "back`tick`", "!bang",
         ]
         let line = ShellQuoting.commandLine(["/usr/bin/printf", "%s\\000"] + awkward)
@@ -179,7 +179,7 @@ final class ProxyCommandQuotingTests: XCTestCase {
     /// Two levels of shell: the outer ProxyCommand is run by ssh through /bin/sh -c, and
     /// the inner one by the hop's own ssh through another /bin/sh -c.
     func testRealShAgreesAfterTwoRoundsOfQuoting() throws {
-        let awkward = "~/.ssh/spike key's copy"
+        let awkward = "~/.ssh/testbed key's copy"
         let inner = ShellQuoting.commandLine(["/usr/bin/printf", "%s\\000", awkward])
         let outer = ShellQuoting.commandLine(["/bin/sh", "-c", inner])
         let process = Process()

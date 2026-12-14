@@ -126,7 +126,7 @@ final class AskpassTokenTests: XCTestCase {
         let provider = RecordingTokenProvider()
         provider.nextToken = "testbed-token"
 
-        let target = SSHTarget(host: "spike-deb", user: "pw")
+        let target = SSHTarget(host: "testbed-deb", user: "pw")
         let master = SSHMaster(configuration: .init(
             locationID: UUID().uuidString,
             target: target,

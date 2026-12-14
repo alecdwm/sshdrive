@@ -231,7 +231,7 @@ public struct JumpHop: Sendable, Equatable {
         return name
     }
 
-    /// Splits a resolved `proxyjump` value: `spike-bastion-a,spike-bastion-b`.
+    /// Splits a resolved `proxyjump` value: `testbed-bastion-a,testbed-bastion-b`.
     public static func parseChain(_ value: String) throws -> [JumpHop] {
         let trimmed = value.trimmingCharacters(in: .whitespaces)
         guard !trimmed.isEmpty, trimmed.lowercased() != "none" else { return [] }

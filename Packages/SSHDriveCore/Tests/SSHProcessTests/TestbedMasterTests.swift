@@ -18,7 +18,7 @@ final class TestbedMasterTests: XCTestCase {
     /// untouched: that is the whole reason every channel is its own process.
     func testMasterWithTwoMuxClientsAndKillingOne() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try Testbed.master(host: "spike-deb")
+        let master = try Testbed.master(host: "testbed-deb")
         self.master = master
         try await master.connect()
 
@@ -72,7 +72,7 @@ final class TestbedMasterTests: XCTestCase {
     /// master lost, never as an authentication failure.
     func testMuxClientWithoutASocketExitsAtOnceAndIsMasterLost() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try Testbed.master(host: "spike-deb")
+        let master = try Testbed.master(host: "testbed-deb")
         self.master = master
         try await master.connect()
         let socket = await master.controlPath
@@ -94,14 +94,14 @@ final class TestbedMasterTests: XCTestCase {
     }
 
     /// A host block written for interactive use breaks both the master and a hop:
-    /// `spike-deb-shapes` carries RemoteCommand, RequestTTY force and
+    /// `testbed-deb-shapes` carries RemoteCommand, RequestTTY force and
     /// ForkAfterAuthentication yes. The overrides must keep the master in the foreground
     /// and the mux clients working.
     func testSessionShapeOverrides() async throws {
         try Testbed.skipUnlessEnabled()
         // First: the config really does carry the shapes, so the test is not vacuous.
         let resolution = try SSHConfigResolver.resolve(
-            target: SSHTarget(host: "spike-deb-shapes"), environment: Testbed.environment
+            target: SSHTarget(host: "testbed-deb-shapes"), environment: Testbed.environment
         )
         XCTAssertEqual(resolution["requesttty"], "force")
         XCTAssertEqual(resolution["forkafterauthentication"], "yes")
@@ -109,7 +109,7 @@ final class TestbedMasterTests: XCTestCase {
         XCTAssertNotNil(resolution["remotecommand"])
         XCTAssertNotEqual(resolution["remotecommand"], "none")
 
-        let master = try Testbed.master(host: "spike-deb-shapes")
+        let master = try Testbed.master(host: "testbed-deb-shapes")
         self.master = master
         try await master.connect()
         let running = await master.isRunning
@@ -126,7 +126,7 @@ final class TestbedMasterTests: XCTestCase {
     /// MaxSessions 2: the third channel must come back classified rather than hang.
     func testMaxSessionsProducesAClassifiedError() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try Testbed.master(host: "spike-maxsess")
+        let master = try Testbed.master(host: "testbed-maxsess")
         self.master = master
         try await master.connect()
 
@@ -159,7 +159,7 @@ final class TestbedMasterTests: XCTestCase {
     /// this proves is that the channel is a real byte stream in both directions.
     func testTwoSFTPChannelsAndAnExecChannelShareOneConnection() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try Testbed.master(host: "spike-deb")
+        let master = try Testbed.master(host: "testbed-deb")
         self.master = master
         try await master.connect()
 

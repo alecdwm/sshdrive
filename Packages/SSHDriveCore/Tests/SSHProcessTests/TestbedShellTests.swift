@@ -15,7 +15,7 @@ final class TestbedShellTests: XCTestCase {
     }
 
     private func master(user: String) async throws -> SSHMaster {
-        let master = try Testbed.master(host: "spike-shells", user: user)
+        let master = try Testbed.master(host: "testbed-shells", user: user)
         masters.append(master)
         try await master.connect()
         return master

@@ -355,7 +355,7 @@ extension AgentScenarios {
             defer { bed.tearDown() }
             _ = try await bed.add(
                 "alec@nas:2201",
-                ScriptedTerminal([.init(match: "password", answer: "spike-password")]),
+                ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
                 nickname: "docs")
             let docs = try #require(try await bed.locations.first)
             let manager = bed.harness.manager

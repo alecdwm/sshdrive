@@ -13,10 +13,10 @@ final class AskpassPromptTests: XCTestCase {
     /// `%s@%s's password: ` - sshconnect2.c, password auth. Captured against
     /// `pw@192.168.64.1:2201`.
     static let passwordPrompt = "pw@192.168.64.1's password: "
-    /// `Enter passphrase for key '%.100s': `. Captured for `~/.ssh/sshdrive-spike-enc`,
+    /// `Enter passphrase for key '%.100s': `. Captured for `~/.ssh/sshdrive-testbed-enc`,
     /// which `ssh` prints expanded.
     static let passphrasePrompt =
-        "Enter passphrase for key '/Users/alec/.ssh/sshdrive-spike-enc': "
+        "Enter passphrase for key '/Users/alec/.ssh/sshdrive-testbed-enc': "
     /// `(%s@%s) %s` - keyboard-interactive, the tail supplied by the server's PAM stack.
     /// Captured against `kbd@192.168.64.1:2204`.
     static let keyboardInteractivePrompt = "(kbd@192.168.64.1) Password: "
@@ -53,7 +53,7 @@ final class AskpassPromptTests: XCTestCase {
         let classified = AskpassPromptClassifier.classify(
             prompt: Self.passphrasePrompt, promptKind: "")
         XCTAssertEqual(
-            classified, .passphrase(keyPathPrefix: "/Users/alec/.ssh/sshdrive-spike-enc"))
+            classified, .passphrase(keyPathPrefix: "/Users/alec/.ssh/sshdrive-testbed-enc"))
     }
 
     func testKeyboardInteractivePasswordPrompt() {

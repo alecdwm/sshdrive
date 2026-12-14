@@ -28,9 +28,9 @@ set -eu
 
 SVC="${SVC:-unnamed}"
 HK="/hostkeys/$SVC"
-CONF="/etc/ssh/sshd_config.spike"
-MATCH="/tmp/sshd_match.spike"
-PASSWORD="${PASSWORD:-spike-password}"
+CONF="/etc/ssh/sshd_config.testbed"
+MATCH="/tmp/sshd_match.testbed"
+PASSWORD="${PASSWORD:-testbed-password}"
 
 log() { printf '[testbed:%s] %s\n' "$SVC" "$*" >&2; }
 is_alpine() { [ -f /etc/alpine-release ]; }

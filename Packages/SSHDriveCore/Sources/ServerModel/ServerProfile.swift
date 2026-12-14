@@ -487,7 +487,7 @@ public extension ServerProfile {
         findFlavour: .gnu,
         loginShell: .bashQuiet,
         identificationString: "OpenSSH_9.2p1 Debian-2+deb12u10",
-        auth: .password("spike-password"),
+        auth: .password("testbed-password"),
         port: 2201,
         home: "/home/pw",
         quirks: [ServerQuirks.promptStringsAreExact])
@@ -501,7 +501,7 @@ public extension ServerProfile {
         findFlavour: .gnu,
         loginShell: .bashQuiet,
         identificationString: "OpenSSH_9.2p1 Debian-2+deb12u10",
-        auth: .keyOrPassword("spike-password"),
+        auth: .keyOrPassword("testbed-password"),
         port: 2201,
         home: "/home/keypass",
         quirks: [ServerQuirks.keyAndPasswordTogether, ServerQuirks.promptStringsAreExact])
@@ -559,7 +559,7 @@ public extension ServerProfile {
         findFlavour: .gnu,
         loginShell: .bashQuiet,
         identificationString: "OpenSSH_9.2p1 Debian-2+deb12u10",
-        auth: .keyboardInteractive("spike-password"),
+        auth: .keyboardInteractive("testbed-password"),
         port: 2204,
         home: "/home/kbd",
         quirks: [ServerQuirks.keyboardInteractivePromptShape, ServerQuirks.promptStringsAreExact])
@@ -574,7 +574,7 @@ public extension ServerProfile {
         loginShell: .bashQuiet,
         maxSessions: 2,
         identificationString: "OpenSSH_9.2p1 Debian-2+deb12u10",
-        auth: .keyOrPassword("spike-password"),
+        auth: .keyOrPassword("testbed-password"),
         port: 2205,
         quirks: [ServerQuirks.maxSessionsTwoLeavesOneSpare,
                  ServerQuirks.aChannelIsProvedByItsHandshake])
@@ -609,7 +609,7 @@ public extension ServerProfile {
         .with(name: "alp-nocmin", findFlavour: .busyboxNoCmin, port: 2208,
               quirks: [ServerQuirks.noBusyboxCmin, ServerQuirks.noBusyboxPrintf])
 
-    /// `bastion-a`, 2210: hop 1 of the `ProxyJump` chain, password `spike-password-a`.
+    /// `bastion-a`, 2210: hop 1 of the `ProxyJump` chain, password `testbed-password-a`.
     static let bastionA = ServerProfile(
         name: "bastion-a",
         sftp: .opensshInternal,
@@ -617,7 +617,7 @@ public extension ServerProfile {
         findFlavour: .gnu,
         loginShell: .bashQuiet,
         identificationString: "OpenSSH_9.2p1 Debian-2+deb12u10",
-        auth: .password("spike-password-a"),
+        auth: .password("testbed-password-a"),
         port: 2210,
         home: "/home/hop",
         quirks: [ServerQuirks.hopsAreToldApartByArgv, ServerQuirks.hopNeedsControlPathNone])
@@ -625,12 +625,12 @@ public extension ServerProfile {
     /// `bastion-b`: hop 2, with a **different** password, so per-host keychain keying is
     /// visibly doing its job (`SQ-063`).
     static let bastionB = ServerProfile.bastionA
-        .with(name: "bastion-b", auth: .password("spike-password-b"), port: .some(nil))
+        .with(name: "bastion-b", auth: .password("testbed-password-b"), port: .some(nil))
 
     /// `inner`: the destination behind both hops.
     static let inner = ServerProfile.debian
         .with(name: "inner", clientAliveInterval: .some(nil),
-              auth: .keyOrPassword("spike-password"), port: .some(nil))
+              auth: .keyOrPassword("testbed-password"), port: .some(nil))
 
     /// `ts-ssh`: a **Tailscale SSH** node. `tailscaled` serves SSH itself, so `none` auth
     /// (`SQ-061`), a Go `pkg/sftp` subsystem advertising exactly three extensions
@@ -706,7 +706,7 @@ public extension ServerProfile {
         hasMkfifo: false,
         unameSM: "Linux x86_64",
         identificationString: "OpenSSH_8.2p1",
-        auth: .password("spike-password"),
+        auth: .password("testbed-password"),
         home: "/volume1/homes/alec",
         quirks: [ServerQuirks.noBusyboxCmin, ServerQuirks.containersShareTheHostClock])
 

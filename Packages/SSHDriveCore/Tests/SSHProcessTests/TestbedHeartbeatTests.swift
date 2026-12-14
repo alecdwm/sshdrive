@@ -76,27 +76,27 @@ final class TestbedHeartbeatTests: XCTestCase {
     /// the ordinary Linux case, not a fringe one (docs/design/change-detection.md).
     func testHeartbeatWrapperOnDebianWhereShIsDash() async throws {
         try Testbed.skipUnlessEnabled()
-        try await assertSleeperDies(host: "spike-deb", marker: marker())
+        try await assertSleeperDies(host: "testbed-deb", marker: marker())
     }
 
     /// busybox ash: `read -t` exists, so this is the other branch.
     func testHeartbeatWrapperOnAlpineBusybox() async throws {
         try Testbed.skipUnlessEnabled()
-        try await assertSleeperDies(host: "spike-alp", marker: marker())
+        try await assertSleeperDies(host: "testbed-alp", marker: marker())
     }
 
     /// An account whose *login* shell is dash as well, so nothing in the chain has
     /// `read -t`.
     func testHeartbeatWrapperUnderADashLoginShell() async throws {
         try Testbed.skipUnlessEnabled()
-        try await assertSleeperDies(host: "spike-shells", user: "dashuser", marker: marker())
+        try await assertSleeperDies(host: "testbed-shells", user: "dashuser", marker: marker())
     }
 
     /// The silence branch rather than the EOF branch: the channel stays open and the agent
     /// simply stops writing. Short settings so the test is seconds rather than a minute.
     func testSilenceAloneKillsTheChildEvenWithTheChannelOpen() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let sleeper = marker()
         // The watchdog compares mtimes at one-second granularity (dash's `test -nt` reads
         // st_mtime, not st_mtim), so the tick has to be comfortably longer than a second
@@ -144,7 +144,7 @@ final class TestbedHeartbeatTests: XCTestCase {
     /// child on the far side of the FIFO to have received it.
     func testTheStdinRelayReachesTheChildOnARealShell() async throws {
         try Testbed.skipUnlessEnabled()
-        for host in ["spike-deb", "spike-alp"] {
+        for host in ["testbed-deb", "testbed-alp"] {
             let master = try await master(host: host)
             let relay = "/tmp/sshdrive-relay-test-\(Int.random(in: 100_000...999_999))"
             // The child copies whatever reaches its stdin straight back out, so anything

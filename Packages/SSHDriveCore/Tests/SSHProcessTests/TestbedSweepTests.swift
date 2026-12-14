@@ -44,7 +44,7 @@ final class TestbedSweepTests: XCTestCase {
     /// needing no follow-up `stat`.
     func testGnuSweepCarriesTheServerClockAndFullRecords() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let root = try await home(on: master)
 
         let before = Int64(Date().timeIntervalSince1970)
@@ -79,7 +79,7 @@ final class TestbedSweepTests: XCTestCase {
     /// The window really bounds the answer, and it is minutes on the *server's* clock.
     func testTheWindowBoundsWhatTheSweepReports() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let root = try await home(on: master)
 
         // Nothing under the seeded tree has changed in the last minute.
@@ -107,7 +107,7 @@ final class TestbedSweepTests: XCTestCase {
     /// loses exactly this.
     func testCminCatchesAChmodThatMminMisses() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let root = try await home(on: master)
         let body = """
             __d="$HOME/data/s7-cmin"
@@ -146,7 +146,7 @@ final class TestbedSweepTests: XCTestCase {
     /// 2026-09-04), so a plan built for it must run and parse with bare paths.
     func testBusyboxSweepRunsWithMminAndBarePaths() async throws {
         try Testbed.skipUnlessEnabled()
-        for host in ["spike-alp", "spike-alp-nocmin"] {
+        for host in ["testbed-alp", "testbed-alp-nocmin"] {
             let master = try await master(host: host)
             let root = try await home(on: master)
             let plan = SweepPlan(
@@ -174,7 +174,7 @@ final class TestbedSweepTests: XCTestCase {
     /// `$(echo pwned)` must be a path.
     func testAwkwardRootsAndAwkwardOutputSurviveTheSweep() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let root = try await home(on: master)
         let roots = [
             "./data/weird/$(echo pwned)", "./data/weird/quote'name",
@@ -207,7 +207,7 @@ final class TestbedSweepTests: XCTestCase {
     /// connection, three channels, all at once.
     func testSweepCoexistsWithTwoSFTPChannelsOnOneConnection() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let root = try await home(on: master)
 
         let metadataChannel = try await master.openSFTPChannel()
@@ -270,7 +270,7 @@ final class TestbedSweepTests: XCTestCase {
     /// (docs/design/security.md, and the trap testbed/README.md records).
     func testSweepReturnsOnABashbgAccountWhereEOFNeverArrives() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-shells", user: "bashbg")
+        let master = try await master(host: "testbed-shells", user: "bashbg")
         let root = try await home(on: master)
         let started = Date()
         let outcome = try await RemoteSweep.run(
@@ -286,7 +286,7 @@ final class TestbedSweepTests: XCTestCase {
     /// other root's changes.
     func testOneUnreadableRootDoesNotLoseTheRestOfTheSweep() async throws {
         try Testbed.skipUnlessEnabled()
-        let master = try await master(host: "spike-deb")
+        let master = try await master(host: "testbed-deb")
         let root = try await home(on: master)
         let outcome = try await RemoteSweep.run(
             master: master, canonicalRoot: root,

@@ -156,15 +156,15 @@ final class AttributeScenarios: XCTestCase {
             return nil
         }
         harness.finder.setExtendedAttribute(
-            harness.id(file), name: "org.sshdrive.spike", value: Data("s4-4".utf8))
+            harness.id(file), name: "org.sshdrive.testbed", value: Data("s4-4".utf8))
         harness.finder.setExtendedAttribute(
-            harness.id(file), name: "org.sshdrive.spike2#S", value: Data("syncable-value".utf8))
+            harness.id(file), name: "org.sshdrive.testbed2#S", value: Data("syncable-value".utf8))
         harness.finder.setExtendedAttribute(
             harness.id(file), name: "com.apple.FinderInfo", value: Data([0, 1]))
         harness.system.advance(1)
 
         XCTAssertEqual(delivered.count, 1, "MQ-044: one of the three")
-        XCTAssertEqual(delivered.first.map { Array($0.keys) }, ["org.sshdrive.spike2#S"])
+        XCTAssertEqual(delivered.first.map { Array($0.keys) }, ["org.sshdrive.testbed2#S"])
 
         // MQ-045: and all three are still on the file after it goes dataless. The
         // eviction takes the `MQ-017` retry, being issued straight after a reply.
@@ -173,7 +173,7 @@ final class AttributeScenarios: XCTestCase {
         XCTAssertFalse(item.isDownloaded)
         XCTAssertEqual(
             item.extendedAttributes.keys.sorted(),
-            ["com.apple.FinderInfo", "org.sshdrive.spike", "org.sshdrive.spike2#S"])
+            ["com.apple.FinderInfo", "org.sshdrive.testbed", "org.sshdrive.testbed2#S"])
     }
 
     // MARK: L6 - `.DS_Store` never arrives

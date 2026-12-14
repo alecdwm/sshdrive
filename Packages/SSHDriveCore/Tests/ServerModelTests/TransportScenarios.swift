@@ -457,7 +457,7 @@ final class TransportScenarios: XCTestCase {
         let stub = try fakeSSH(.debianPassword, hostKeyKnown: false)
         let askpass = try stub.makeAskpass(answers: [
             (match: "continue connecting", answer: "yes"),
-            (match: "password:", answer: "spike-password"),
+            (match: "password:", answer: "testbed-password"),
         ])
         let path = controlPath(stub)
         let master = self.master(
@@ -496,7 +496,7 @@ final class TransportScenarios: XCTestCase {
     /// `(<user>@<host>) Password: ` and is stored under the same key as a plain password.
     func testK7_keyboardInteractiveHasItsOwnPromptShapeAndTheSameKeychainKey() async throws {
         let stub = try fakeSSH(.debianKbdInt)
-        let askpass = try stub.makeAskpass(answers: [(match: "Password:", answer: "spike-password")])
+        let askpass = try stub.makeAskpass(answers: [(match: "Password:", answer: "testbed-password")])
         let master = self.master(
             .debianKbdInt, controlPath: controlPath(stub),
             environment: [AskpassEnvironment.askpassVariable: askpass.path,

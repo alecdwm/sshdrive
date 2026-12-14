@@ -57,7 +57,7 @@ final class TestbedChannelTransportTests: XCTestCase {
     /// List, write, read back, rename and delete over the master's SFTP channel: the
     /// whole `SFTPTransport` surface the File Provider paths use.
     func testTheWholeTransportOverAMuxClient() async throws {
-        let transport = try await connect(alias: "spike-deb")
+        let transport = try await connect(alias: "testbed-deb")
 
         let root = await transport.root
         XCTAssertTrue(root.hasPrefix("/"), "realpath canonicalises the root (docs/design/security.md)")
@@ -97,7 +97,7 @@ final class TestbedChannelTransportTests: XCTestCase {
     /// The master outlives its channels: a wedged SFTP channel is killed and reopened on
     /// its own without touching the connection (docs/design/ssh.md).
     func testASecondChannelOpensOnTheSameMasterAfterTheFirstIsKilled() async throws {
-        let first = try await connect(alias: "spike-deb")
+        let first = try await connect(alias: "testbed-deb")
         _ = try await first.readdir(.root)
         channel?.close()
         channel = nil

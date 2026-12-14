@@ -27,21 +27,21 @@ final class TestbedProxyChainTests: XCTestCase {
     /// the measurement.
     func testControlMasterNoAloneLeavesTheConfigsControlPath() throws {
         try Testbed.skipUnlessEnabled()
-        let base = SSHTarget(host: "spike-bastion-a")
+        let base = SSHTarget(host: "testbed-bastion-a")
         let plain = try SSHConfigResolver.resolve(target: base, environment: Testbed.environment)
         XCTAssertEqual(plain["controlmaster"], "auto")
         XCTAssertNotNil(plain["controlpath"])
         XCTAssertNotEqual(plain["controlpath"], "none")
 
         let masterNo = try SSHConfigResolver.resolve(
-            target: SSHTarget(host: "spike-bastion-a", sshOptions: ["-o", "ControlMaster=no"]),
+            target: SSHTarget(host: "testbed-bastion-a", sshOptions: ["-o", "ControlMaster=no"]),
             environment: Testbed.environment
         )
         XCTAssertEqual(masterNo["controlpath"], plain["controlpath"],
                        "ControlMaster=no leaves the config's ControlPath in place")
 
         let pathNone = try SSHConfigResolver.resolve(
-            target: SSHTarget(host: "spike-bastion-a",
+            target: SSHTarget(host: "testbed-bastion-a",
                               sshOptions: ["-o", "ControlMaster=no", "-o", "ControlPath=none"]),
             environment: Testbed.environment
         )
@@ -50,20 +50,20 @@ final class TestbedProxyChainTests: XCTestCase {
         XCTAssertNil(pathNone["controlpath"], "only ControlPath=none clears it")
     }
 
-    /// `ssh -G spike-inner` prints the chain, and nothing in the config may be handed back
+    /// `ssh -G testbed-inner` prints the chain, and nothing in the config may be handed back
     /// to ssh as `-o ProxyJump=`.
     func testTheChainIsResolvedAndRebuiltNotForwarded() throws {
         try Testbed.skipUnlessEnabled()
         let resolution = try SSHConfigResolver.resolve(
-            target: SSHTarget(host: "spike-inner"), environment: Testbed.environment
+            target: SSHTarget(host: "testbed-inner"), environment: Testbed.environment
         )
-        XCTAssertEqual(resolution.proxyJump, "spike-bastion-a,spike-bastion-b")
+        XCTAssertEqual(resolution.proxyJump, "testbed-bastion-a,testbed-bastion-b")
         let hops = try resolution.jumpChain()
-        XCTAssertEqual(hops.map(\.host), ["spike-bastion-a", "spike-bastion-b"])
+        XCTAssertEqual(hops.map(\.host), ["testbed-bastion-a", "testbed-bastion-b"])
 
         let command = try XCTUnwrap(ProxyChainBuilder.proxyCommand(for: hops, identityAgentNone: true))
         let invocation = SSHCommandBuilder.master(
-            target: SSHTarget(host: "spike-inner"),
+            target: SSHTarget(host: "testbed-inner"),
             controlPath: "/tmp/sshdrive-test", proxyCommand: command
         )
         XCTAssertEqual(invocation.option("ProxyJump"), "none")
@@ -79,7 +79,7 @@ final class TestbedProxyChainTests: XCTestCase {
         self.askpass = askpass
         try? FileManager.default.removeItem(atPath: bastionConfigSocket)
 
-        let master = try Testbed.master(host: "spike-inner", environment: askpass.variables)
+        let master = try Testbed.master(host: "testbed-inner", environment: askpass.variables)
         self.master = master
         let configuration = await master.configuration
         let proxyCommand = try XCTUnwrap(configuration.proxyCommand)
@@ -121,7 +121,7 @@ final class TestbedProxyChainTests: XCTestCase {
             argv: [SSHProcess.sshBinaryPath, "-N", "-M",
                    "-o", "ControlPath=\(bastionConfigSocket)",
                    "-o", "ControlPersist=no", "-o", "ConnectTimeout=15",
-                   "spike-bastion-a"],
+                   "testbed-bastion-a"],
             environment: Testbed.environment.merging(askpass.variables) { _, new in new },
             wantsStderr: true, stdinFromDevNull: true
         )
@@ -134,7 +134,7 @@ final class TestbedProxyChainTests: XCTestCase {
         try XCTSkipUnless(appeared, "could not stand up the user's bastion ControlMaster")
         askpass.resetLog()
 
-        let master = try Testbed.master(host: "spike-inner", environment: askpass.variables)
+        let master = try Testbed.master(host: "testbed-inner", environment: askpass.variables)
         self.master = master
         try await master.connect()
         let running = await master.isRunning
@@ -164,7 +164,7 @@ final class TestbedProxyChainTests: XCTestCase {
         let master = SSHMaster(configuration: .init(
             locationID: UUID().uuidString,
             target: SSHTarget(host: "inner", user: "alec",
-                              identityFile: "~/.ssh/sshdrive-spike"),
+                              identityFile: "~/.ssh/sshdrive-testbed"),
             environment: environment,
             proxyCommand: proxyCommand
         ))

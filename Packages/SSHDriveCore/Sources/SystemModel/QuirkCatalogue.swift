@@ -417,8 +417,8 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .text("#S"),
                     source:
-                        "measured 2026-09-04 (org.sshdrive.spike2#S arrived; org.sshdrive.spike "
-                        + "did not)")
+                        "measured 2026-09-04 (a name ending in #S arrived; one without the "
+                        + "suffix did not)")
             ]),
         Quirk(
             id: .xattrsSurviveAnEviction,

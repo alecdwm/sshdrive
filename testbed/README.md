@@ -111,7 +111,7 @@ The VM's `known_hosts` needs one entry per service - `[192.168.64.1]:2201`-`2208
    fresh option set - and if an askpass is armed it will be asked that question thousands of times.
    Record the key by reaching the hop as a destination once:
    `ssh -o StrictHostKeyChecking=accept-new -J hop@192.168.64.1:2210 hop@bastion-b true`.
-   With the `~/.ssh/config` below installed, the `spike-*` block covers the hops instead.
+   With the `~/.ssh/config` below installed, the `testbed-*` block covers the hops instead.
 4. **Killing an `ssh` or `sftp` that used `-J` leaves the `-W` children running**, holding the pipe
    open behind it - the same orphan the agent must clean up after
    (`docs/design/ssh.md`). `pkill -f 'ssh .*-W'`.
@@ -122,17 +122,17 @@ The VM's `known_hosts` needs one entry per service - `[192.168.64.1]:2201`-`2208
 For the password accounts without a tty, arm an askpass rather than typing:
 
 ```sh
-cat >/tmp/spike-askpass.sh <<'EOF'
+cat >/tmp/testbed-askpass.sh <<'EOF'
 #!/bin/sh
 case "$1" in
-  *bastion-b*)  echo spike-password-b ;;
-  *hop@*)       echo spike-password-a ;;
-  *passphrase*) echo spike-passphrase ;;
-  *)            echo spike-password ;;
+  *bastion-b*)  echo testbed-password-b ;;
+  *hop@*)       echo testbed-password-a ;;
+  *passphrase*) echo testbed-passphrase ;;
+  *)            echo testbed-password ;;
 esac
 EOF
-chmod +x /tmp/spike-askpass.sh
-export SSH_ASKPASS=/tmp/spike-askpass.sh SSH_ASKPASS_REQUIRE=force
+chmod +x /tmp/testbed-askpass.sh
+export SSH_ASKPASS=/tmp/testbed-askpass.sh SSH_ASKPASS_REQUIRE=force
 ```
 
 ### busybox `find` has no `-cmin`
@@ -182,15 +182,15 @@ is where it is proven.
 ## Accounts
 
 Every key account authorises **both** testbed keys
-(`~/.ssh/sshdrive-spike` and `~/.ssh/sshdrive-spike-enc`, passphrase
-`spike-passphrase`). Key-only accounts have `*` in the shadow field, so password
+(`~/.ssh/sshdrive-testbed` and `~/.ssh/sshdrive-testbed-enc`, passphrase
+`testbed-passphrase`). Key-only accounts have `*` in the shadow field, so password
 auth genuinely cannot succeed for them.
 
 | Service | Account | Auth | Secret | Shell | Purpose |
 |---|---|---|---|---|---|
 | `deb` | `alec` | key | — | bash | main target; `data/` tree for sweep timing and throughput |
-| `deb` | `pw` | password | `spike-password` | bash | password prompt → keychain item `password:pw@<host>:2201` |
-| `deb` | `keypass` | key **or** password | `spike-password` | bash | server accepts both: the two-pass collect connection, the "key did not authenticate and the server accepts passwords" branch (`docs/design/secrets.md`) |
+| `deb` | `pw` | password | `testbed-password` | bash | password prompt → keychain item `password:pw@<host>:2201` |
+| `deb` | `keypass` | key **or** password | `testbed-password` | bash | server accepts both: the two-pass collect connection, the "key did not authenticate and the server accepts passwords" branch (`docs/design/secrets.md`) |
 | `deb` | `nopw` | **none** (empty password, `PermitEmptyPasswords`) | — | bash | the closest Docker gets to Tailscale SSH's `none` method: sshd's `none` userauth succeeds outright |
 | `deb-shells` | `bashnoisy` | key | — | bash | `.bashrc` prints on every non-interactive exec, so the sentinel must discard it (`docs/design/security.md`) |
 | `deb-shells` | `bashbg` | key | — | bash | `.bashrc` prints **and** leaves `( sleep 300 & )` holding stdout → EOF never arrives, only the closing sentinel ends the read |
@@ -198,19 +198,19 @@ auth genuinely cannot succeed for them.
 | `deb-shells` | `fishuser` | key | — | fish | `config.fish` prints (fish runs it for `fish -c`) |
 | `deb-shells` | `tcshuser` | key | — | tcsh | `.cshrc` prints |
 | `deb-shells` | `dashuser` | key | — | dash | no `read -t`: the sleep-and-mtime watchdog branch of the heartbeat wrapper |
-| `deb-shells` | `forcesftp` | key **or** password | `spike-password` | bash + `ForceCommand internal-sftp` | the exec channel answers with SFTP framing; the probe must report "no shell access (ForceCommand)", not "shell output unusable" (`docs/design/security.md`) |
+| `deb-shells` | `forcesftp` | key **or** password | `testbed-password` | bash + `ForceCommand internal-sftp` | the exec channel answers with SFTP framing; the probe must report "no shell access (ForceCommand)", not "shell output unusable" (`docs/design/security.md`) |
 | `deb-extsftp` | `extnoisy` | key | — | bash (noisy `.bashrc`) | rc output lands in front of the SFTP `VERSION` reply → `sftp(1)` fails with "Received message too long"; our client must fall back to `sftp-server` on an exec channel |
 | `deb-extsftp` | `extquiet` | key | — | bash (quiet) | external `sftp-server` with a clean stream: the control case |
-| `deb-kbdint` | `kbd` | keyboard-interactive password | `spike-password` | bash | the `(kbd@host) Password:` prompt shape in the prompt classification table of `docs/design/secrets.md` |
-| `deb-maxsess` | `alec` | key or password | `spike-password` | bash | `MaxSessions 2`: channel-limit probe, bulk SFTP channel dropped, sweep-stops-the-helper |
+| `deb-kbdint` | `kbd` | keyboard-interactive password | `testbed-password` | bash | the `(kbd@host) Password:` prompt shape in the prompt classification table of `docs/design/secrets.md` |
+| `deb-maxsess` | `alec` | key or password | `testbed-password` | bash | `MaxSessions 2`: channel-limit probe, bulk SFTP channel dropped, sweep-stops-the-helper |
 | `alp` | `alec` | key | — | busybox ash | busybox `find` (**no `-cmin`**, no `-printf`; `-mmin` and `-newer` only), small tree |
-| `alp` | `pw` | password | `spike-password` | busybox ash | password auth against musl/busybox |
+| `alp` | `pw` | password | `testbed-password` | busybox ash | password auth against musl/busybox |
 | `alp-ext` | `alec` | key | — | busybox ash | external `sftp-server` on Alpine |
 | `alp-nocmin` | `alec` | key | — | busybox ash | `find` rejects `-cmin`/`-printf` → probe must select `-mmin` and `status` must carry the note. The shim is redundant today; stock busybox behaves the same |
-| `bastion-a` | `hop` | password | `spike-password-a` | bash | hop 1 of the ProxyJump chain |
-| `bastion-b` | `hop` | password | `spike-password-b` | bash | hop 2 — a **different** password, so per-host keychain keying (`password:<user>@<hostname>:<port>`) is visibly doing its job |
-| `inner` | `alec` | key or password | `spike-password` | bash | the destination; small `data/` tree for an end-to-end sweep over the chain |
-| `ts-ssh` | `alec` | **none** (tailnet ACL) | — | bash | Tailscale SSH: no `authorized_keys`, no PAM, no password check. The ACL decides admission and this account only has to *exist*. Its password is set (`spike-password`) so the account is not locked and `su - alec` works from a root shell; nothing on the wire ever uses it |
+| `bastion-a` | `hop` | password | `testbed-password-a` | bash | hop 1 of the ProxyJump chain |
+| `bastion-b` | `hop` | password | `testbed-password-b` | bash | hop 2 — a **different** password, so per-host keychain keying (`password:<user>@<hostname>:<port>`) is visibly doing its job |
+| `inner` | `alec` | key or password | `testbed-password` | bash | the destination; small `data/` tree for an end-to-end sweep over the chain |
+| `ts-ssh` | `alec` | **none** (tailnet ACL) | — | bash | Tailscale SSH: no `authorized_keys`, no PAM, no password check. The ACL decides admission and this account only has to *exist*. Its password is set (`testbed-password`) so the account is not locked and `su - alec` works from a root shell; nothing on the wire ever uses it |
 
 ## The data tree
 
@@ -426,7 +426,7 @@ stops the *container* from taking tailnet DNS. MagicDNS still resolves
 ## `~/.ssh/config` for the Mac VM
 
 `192.168.64.1` is the Mac's vmnet address; change it only if you changed
-`TESTBED_BIND`. Install this on the build VM along with `~/.ssh/spike key's copy`, and
+`TESTBED_BIND`. Install this on the build VM along with `~/.ssh/testbed key's copy`, and
 give `known_hosts` every port plus `bastion-b` and `inner`, after which every alias
 below connects without a prompt. It is shaped to be awkward on purpose: an unencrypted
 key by default, `ControlMaster auto` **set for the bastion** so that "our hop must not
@@ -434,13 +434,13 @@ attach to the user's socket" (`docs/design/ssh.md`) can be falsified, and a sepa
 alias for the session-shape overrides.
 
 ```sshconfig
-Host spike-deb
+Host testbed-deb
     HostName 192.168.64.1
     Port 2201
 
 # Same server, with the host-block shapes docs/design/ssh.md says must be overridden.
-# `ssh spike-deb-shapes` works; the agent must still get a foreground -N master.
-Host spike-deb-shapes
+# `ssh testbed-deb-shapes` works; the agent must still get a foreground -N master.
+Host testbed-deb-shapes
     HostName 192.168.64.1
     Port 2201
     RemoteCommand echo this must never run under sshdrive
@@ -449,42 +449,42 @@ Host spike-deb-shapes
     ControlMaster auto
     ControlPath ~/.ssh/cm-%r@%h-%p
 
-Host spike-shells
+Host testbed-shells
     HostName 192.168.64.1
     Port 2202
     User bashnoisy
 
-Host spike-extsftp
+Host testbed-extsftp
     HostName 192.168.64.1
     Port 2203
     User extnoisy
 
-Host spike-kbdint
+Host testbed-kbdint
     HostName 192.168.64.1
     Port 2204
     User kbd
     PreferredAuthentications keyboard-interactive
 
-Host spike-maxsess
+Host testbed-maxsess
     HostName 192.168.64.1
     Port 2205
 
-Host spike-alp
+Host testbed-alp
     HostName 192.168.64.1
     Port 2206
 
-Host spike-alp-ext
+Host testbed-alp-ext
     HostName 192.168.64.1
     Port 2207
 
-Host spike-alp-nocmin
+Host testbed-alp-nocmin
     HostName 192.168.64.1
     Port 2208
 
 # --- the two-hop chain -------------------------------------------------------
 # Hop 1 deliberately carries ControlMaster/ControlPath: the agent's rebuilt hop
 # must run with ControlMaster=no AND ControlPath=none and touch neither socket.
-Host spike-bastion-a
+Host testbed-bastion-a
     HostName 192.168.64.1
     Port 2210
     User hop
@@ -494,34 +494,34 @@ Host spike-bastion-a
     ControlPath ~/.ssh/cm-%r@%h-%p
 
 # Hop 2 is only resolvable and reachable from hop 1 (docker DNS name).
-Host spike-bastion-b
+Host testbed-bastion-b
     HostName bastion-b
     Port 22
     User hop
     PubkeyAuthentication no
     PreferredAuthentications password
 
-Host spike-inner
+Host testbed-inner
     HostName inner
     Port 22
     User alec
-    ProxyJump spike-bastion-a,spike-bastion-b
+    ProxyJump testbed-bastion-a,testbed-bastion-b
 
 # The identity-path-with-a-space-and-a-quote case. The key file is
-# ~/.ssh/spike key's copy, a copy of sshdrive-spike; ssh_config takes it in double
-# quotes, and the agent must pass it to `ssh -i` without a shell in the way.
-Host spike-deb-spacekey
+# ~/.ssh/testbed key's copy, a copy of ~/.ssh/sshdrive-testbed; ssh_config takes it in
+# double quotes, and the agent must pass it to `ssh -i` without a shell in the way.
+Host testbed-deb-spacekey
     HostName 192.168.64.1
     Port 2201
     User alec
-    IdentityFile "~/.ssh/spike key's copy"
+    IdentityFile "~/.ssh/testbed key's copy"
     IdentitiesOnly yes
 
 # --- Tailscale SSH -----------------------------------------------------------
 # Over the tailnet, not 192.168.64.1: no port, no key, no password.  The tailnet
 # ACL is the whole auth decision and ssh(1) gets in with the `none` method.  Use
 # the 100.x.y.z address from `tailscale ip -4` if MagicDNS is off.
-Host spike-ts
+Host testbed-ts
     HostName sshdrive-testbed
     User alec
     PubkeyAuthentication no
@@ -529,9 +529,9 @@ Host spike-ts
 # Defaults for every alias above.  ssh takes the FIRST value it obtains for a
 # keyword, so this catch-all block must come LAST or it would override the
 # per-host User lines above it.
-Host spike-*
+Host testbed-*
     User alec
-    IdentityFile ~/.ssh/sshdrive-spike
+    IdentityFile ~/.ssh/sshdrive-testbed
     IdentitiesOnly yes
     StrictHostKeyChecking ask
     UserKnownHostsFile ~/.ssh/known_hosts
@@ -539,37 +539,37 @@ Host spike-*
 
 Notes:
 
-- `ssh -G spike-inner` prints `proxyjump spike-bastion-a,spike-bastion-b`; that
+- `ssh -G testbed-inner` prints `proxyjump testbed-bastion-a,testbed-bastion-b`; that
   is the input to the agent's own `ProxyCommand` chain builder
   (`docs/design/ssh.md`). Nothing in this file may be handed to `ssh` as
   `-o ProxyJump=...`.
-- The "identity path with a space and a quote" case is the `spike-deb-spacekey`
-  block above; its key file, `~/.ssh/spike key's copy`, is a copy of
-  `sshdrive-spike`. Note that the `spike-*` catch-all
-  still appends `sshdrive-spike` as a second identity, so `ssh -G` shows two -
-  which is itself the realistic case.
+- The "identity path with a space and a quote" case is the `testbed-deb-spacekey`
+  block above; its key file, `~/.ssh/testbed key's copy`, is a copy of
+  `~/.ssh/sshdrive-testbed`. Note that the `testbed-*` catch-all still appends
+  `~/.ssh/sshdrive-testbed` as a second identity, so `ssh -G` shows two - which is
+  itself the realistic case.
 - For the encrypted-key/askpass path use
-  `IdentityFile ~/.ssh/sshdrive-spike-enc` with `IdentitiesOnly yes`
-  (passphrase `spike-passphrase`).
+  `IdentityFile ~/.ssh/sshdrive-testbed-enc` with `IdentitiesOnly yes`
+  (passphrase `testbed-passphrase`).
 - Host keys are `[192.168.64.1]:22xx` entries in `known_hosts`; every
   service has its own ed25519 and RSA key.
 
 ## Smoke tests
 
 One `ssh` and one `sftp` per service, without needing the config file above.
-Set `IP=192.168.64.1` and `K="-i ~/.ssh/sshdrive-spike -o IdentitiesOnly=yes"`.
+Set `IP=192.168.64.1` and `K="-i ~/.ssh/sshdrive-testbed -o IdentitiesOnly=yes"`.
 Password accounts prompt; the passwords are in the account table, or arm the
 askpass from [First contact](#first-contact) - which is also where the reasons live
 for the two of these that will otherwise hang on you (`bashbg` in test 2, and the
 chain in test 9 before `bastion-b`'s key is known).
 
 ```sh
-IP=192.168.64.1; K="-i $HOME/.ssh/sshdrive-spike -o IdentitiesOnly=yes"
+IP=192.168.64.1; K="-i $HOME/.ssh/sshdrive-testbed -o IdentitiesOnly=yes"
 
 # 1. deb - GNU find, data tree, and the sweep's exact two invocations
 ssh $K -p 2201 alec@$IP 'uname -sm; find data/tree -maxdepth 1 \( -type d -o -type f \) -cmin -60 -printf "%p\0%y\0%s\0%T@\0%i\0%m\0%U\0%G\0" | wc -c'
 echo "ls data" | sftp -b - $K -P 2201 alec@$IP
-ssh -p 2201 pw@$IP true                                  # password: spike-password
+ssh -p 2201 pw@$IP true                                  # password: testbed-password
 ssh -o PubkeyAuthentication=no -o NumberOfPasswordPrompts=0 -p 2201 nopw@$IP id  # succeeds via the `none` method
 
 # 2. deb-shells - every login shell, sentinel test (rc noise before our output)
@@ -607,7 +607,7 @@ echo "ls" | sftp -b - $K -P 2207 alec@$IP
 ssh $K -p 2208 alec@$IP 'find data -cmin -60 -print0; echo "rc=$?"; find data -mmin -60 -print0 | tr "\0" "\n" | wc -l'
 echo "ls data" | sftp -b - $K -P 2208 alec@$IP
 
-# 9-11. the chain (passwords: spike-password-a, then spike-password-b)
+# 9-11. the chain (passwords: testbed-password-a, then testbed-password-b)
 ssh -p 2210 hop@$IP 'echo hop1-ok'
 echo "ls" | sftp -P 2210 hop@$IP
 ssh -J hop@$IP:2210,hop@bastion-b $K alec@inner 'echo inner-ok; ls data'

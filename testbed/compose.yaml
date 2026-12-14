@@ -58,8 +58,8 @@
 name: sshdrive-testbed
 
 x-authorized-keys: &authorized_keys |
-  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOp0ALSM7cq9p2whRbUZpqkKFA1QQHfAYmOo0IRrQRTA sshdrive-spike@vm
-  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICHREP7v4ofBy892BQuGVCbYMezlgHQiSF35Px0zNr98 sshdrive-spike-enc@vm
+  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOp0ALSM7cq9p2whRbUZpqkKFA1QQHfAYmOo0IRrQRTA sshdrive-testbed@vm
+  ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAICHREP7v4ofBy892BQuGVCbYMezlgHQiSF35Px0zNr98 sshdrive-testbed-enc@vm
 
 x-debian: &debian
   image: debian:12-slim
@@ -107,7 +107,7 @@ services:
     environment:
       SVC: deb
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       # The one server that hangs up on a dead client by itself.  Everywhere
       # else ClientAliveInterval is unset (the OpenSSH default), which is the
       # The case: "does a bare background process survive an abrupt kill".
@@ -138,7 +138,7 @@ services:
     environment:
       SVC: deb-shells
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       PKGS: zsh fish tcsh
       USERS: |
         bashnoisy:2101:bash:key:noisy
@@ -160,7 +160,7 @@ services:
     environment:
       SVC: deb-extsftp
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       SFTP_SUBSYSTEM: /usr/lib/openssh/sftp-server
       USERS: |
         extnoisy:2201:bash:key:noisy
@@ -176,7 +176,7 @@ services:
     environment:
       SVC: deb-kbdint
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       SSHD_EXTRA: |
         UsePAM yes
         PasswordAuthentication no
@@ -194,7 +194,7 @@ services:
     environment:
       SVC: deb-maxsess
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       SSHD_EXTRA: |
         MaxSessions 2
       USERS: |
@@ -214,7 +214,7 @@ services:
     environment:
       SVC: alp
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       USERS: |
         alec:2501:ash:key:data
         pw:2502:ash:pass:-
@@ -232,7 +232,7 @@ services:
     environment:
       SVC: alp-ext
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       SFTP_SUBSYSTEM: /usr/lib/ssh/sftp-server
       USERS: |
         alec:2601:ash:key:-
@@ -248,7 +248,7 @@ services:
     environment:
       SVC: alp-nocmin
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       FIND_SHIM: "1"
       USERS: |
         alec:2701:ash:key:data
@@ -266,7 +266,7 @@ services:
     networks: [edge, backnet]
     environment:
       SVC: bastion-a
-      PASSWORD: spike-password-a
+      PASSWORD: testbed-password-a
       USERS: |
         hop:2801:bash:pass:-
 
@@ -279,7 +279,7 @@ services:
     networks: [backnet]
     environment:
       SVC: bastion-b
-      PASSWORD: spike-password-b
+      PASSWORD: testbed-password-b
       USERS: |
         hop:2901:bash:pass:-
 
@@ -293,7 +293,7 @@ services:
     environment:
       SVC: inner
       AUTHORIZED_KEYS: *authorized_keys
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       USERS: |
         alec:3001:bash:both:data
       SEED_TREE_DIRS: "20"
@@ -348,7 +348,7 @@ services:
       PKGS: bash zsh coreutils findutils
       # Unused by Tailscale SSH (no authorized_keys, no PAM, no shadow check);
       # it is set only so the account is not locked and `su - alec` works.
-      PASSWORD: spike-password
+      PASSWORD: testbed-password
       USERS: |
         alec:1000:bash:pass:data
       SEED_TREE_DIRS: "100"

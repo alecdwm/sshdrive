@@ -10,7 +10,7 @@ import XCTest
 /// two resolutions are the input, which is the whole point of keeping the diff pure.
 final class ConfigDisplayTests: XCTestCase {
 
-    /// The shape of the testbed's `spike-deb` block: an alias whose config supplies the
+    /// The shape of the testbed's `testbed-deb` block: an alias whose config supplies the
     /// hostname, the port and the identity, resolved against defaults that supply none of
     /// them.
     private func attribution(
@@ -27,11 +27,11 @@ final class ConfigDisplayTests: XCTestCase {
                 user alec
                 hostname 192.168.64.1
                 port 2201
-                identityfile ~/.ssh/sshdrive-spike
+                identityfile ~/.ssh/sshdrive-testbed
                 """,
             withoutConfig: """
                 user alec
-                hostname spike-deb
+                hostname testbed-deb
                 port 22
                 identityfile ~/.ssh/id_rsa
                 """)
@@ -55,11 +55,11 @@ final class ConfigDisplayTests: XCTestCase {
                 user pw
                 hostname 192.168.64.1
                 port 2201
-                identityfile /Users/alec/.ssh/sshdrive-spike
+                identityfile /Users/alec/.ssh/sshdrive-testbed
                 """,
             withoutConfig: """
                 user alec
-                hostname spike-deb
+                hostname testbed-deb
                 port 22
                 identityfile /Users/alec/.ssh/id_rsa
                 """)
@@ -109,7 +109,7 @@ final class ConfigDisplayTests: XCTestCase {
     func testTheOverriddenKeywordsAreReportedSeparately() {
         // `show` prints the connection-sharing and session-shape settings the config
         // would have applied and the agent overrode (docs/design/ssh.md).
-        // `spike-deb-shapes` is exactly this case in the testbed.
+        // `testbed-deb-shapes` is exactly this case in the testbed.
         let diff = attribution(
             resolved: """
                 user alec
@@ -122,7 +122,7 @@ final class ConfigDisplayTests: XCTestCase {
                 """,
             withoutConfig: """
                 user alec
-                hostname spike-deb-shapes
+                hostname testbed-deb-shapes
                 port 22
                 remotecommand none
                 requesttty no
@@ -139,10 +139,10 @@ final class ConfigDisplayTests: XCTestCase {
 
     func testAJumpChainIsReadAndNeverHandedBackToSsh() {
         let diff = attribution(
-            resolved: "user alec\nhostname inner\nport 22\nproxyjump spike-bastion-a,spike-bastion-b",
-            withoutConfig: "user alec\nhostname spike-inner\nport 22")
+            resolved: "user alec\nhostname inner\nport 22\nproxyjump testbed-bastion-a,testbed-bastion-b",
+            withoutConfig: "user alec\nhostname testbed-inner\nport 22")
         let display = SSHConfigDisplay.make(attribution: diff, overrideKeywords: [])
-        XCTAssertEqual(display.jumpChain.map(\.host), ["spike-bastion-a", "spike-bastion-b"])
+        XCTAssertEqual(display.jumpChain.map(\.host), ["testbed-bastion-a", "testbed-bastion-b"])
         XCTAssertTrue(display.text.contains("never handed to ssh"))
     }
 

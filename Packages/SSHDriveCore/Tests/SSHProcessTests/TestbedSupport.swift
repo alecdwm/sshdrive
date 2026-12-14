@@ -35,10 +35,10 @@ enum Testbed {
             #!/bin/sh
             printf '%s\\n' "$*" >> '\(logPath)'
             case "$1" in
-              *bastion-b*)  echo spike-password-b ;;
-              *hop@*)       echo spike-password-a ;;
-              *passphrase*) echo spike-passphrase ;;
-              *)            echo spike-password ;;
+              *bastion-b*)  echo testbed-password-b ;;
+              *hop@*)       echo testbed-password-a ;;
+              *passphrase*) echo testbed-passphrase ;;
+              *)            echo testbed-password ;;
             esac
             """
             try script.write(toFile: scriptPath, atomically: true, encoding: .utf8)

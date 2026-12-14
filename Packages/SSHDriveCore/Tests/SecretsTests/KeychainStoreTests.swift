@@ -19,11 +19,11 @@ final class SecretsStoreContractTests: XCTestCase {
         let key = SecretKey.password(SSHDestination(user: "pw", hostname: "nas", port: 2201))
 
         XCTAssertNil(try store.secret(for: key))
-        try store.setSecret("spike-password", for: key)
-        XCTAssertEqual(try store.secret(for: key), "spike-password")
+        try store.setSecret("testbed-password", for: key)
+        XCTAssertEqual(try store.secret(for: key), "testbed-password")
         // Storing again replaces rather than duplicating.
-        try store.setSecret("spike-password-2", for: key)
-        XCTAssertEqual(try store.secret(for: key), "spike-password-2")
+        try store.setSecret("testbed-password-2", for: key)
+        XCTAssertEqual(try store.secret(for: key), "testbed-password-2")
         XCTAssertEqual(try store.keys(), [key])
 
         try store.removeSecret(for: key)

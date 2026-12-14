@@ -23,8 +23,8 @@ final class AddArgumentsTests: XCTestCase {
     func testAliasKeepsItsShape() throws {
         // A `~/.ssh/config` alias is passed through untouched, which is what makes the
         // host block apply (docs/design/locations.md).
-        let parsed = try LocationDestination.parse("spike-inner")
-        XCTAssertEqual(parsed.host, "spike-inner")
+        let parsed = try LocationDestination.parse("testbed-inner")
+        XCTAssertEqual(parsed.host, "testbed-inner")
         XCTAssertNil(parsed.user)
         XCTAssertNil(parsed.port)
     }
