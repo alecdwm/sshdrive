@@ -51,24 +51,12 @@ a TTL is per file. SFTP v3 carries nine status codes and no errno.
 and decide nothing. **No branch worth testing may live under `Apps/`** - a new rule belongs in
 `ProviderCore` or `AgentRuntime` with a scenario beside it.
 
-`Packages/SSHDriveCore/Sources`:
-
-| Module | What is in it |
-|---|---|
-| `Config` | `config.json`, the location model, `GroupContainerLocating`, `SSHDriveVersion` |
-| `Secrets` | keychain store (behind `#if canImport(Security)`), askpass token protocol |
-| `SSHProcess` | the `ssh` command lines, master/mux management, exec channels, `ByteStream` |
-| `SFTP` | the SFTP v3 wire client, `RelativePath`, `HelperDirectory`/`HelperFile` |
-| `Index` | the SQLite index over `CSQLite`, writer and read-only reader |
-| `XPCProtocols` | the platform-free half of the protocols, `AskpassEnvironment` |
-| `XPCInterfaces` | macOS-only: the `@objc` NSXPC half the Apps link |
-| `AgentCore` | the pure decision types: breaker, root set, sweep plan and parser, ladder, guard, poll schedule, eviction plan, pin policy, helper manifest/deployment/protocol, capability report, reconnect sequence, wake watch |
-| `ProviderCore` | everything the extension decides - enumerators, the working-set change path and its fallback, the reader store and its readiness window, item construction, the trash contract, decorations, the two Finder actions - behind `ProviderFailure`, `EnumerationObserving`, `ChangeObserving`, `AgentChannel`, `ReaderStoring`, `ProviderClock`, `ProviderDomainSignalling`, and mirrors of Apple's identifiers, capabilities, flags, fields and error codes |
-| `AgentRuntime` | everything the agent decides - `LocationRuntime` and its extensions, `DomainManager`, `ChangeDetector`, `CacheEvictor`, `IndexReconcile`, `ReconnectingTransport`/`ConnectionGate`, `SSHBackedTransport`, the channel budget and its cache, the helper's deployment and stream, the collect connection, the CLI command handlers - behind `ReplicaControlling`, `LoginItemControlling`, `LaunchdControlling`, `PowerObserving`, `NetworkPathObserving`, `PresenceReporting`, `ScreenLockObserving`, `PeerIdentifying`, `IndexReaderPeering`, `BundleInspecting`, `KeychainDiagnosing`, `TransportLauncher`, `TerminalRelaying`, `AgentEndpoint`, `AgentClock`, all carried in one `AgentEnvironment` |
-| `AgentRuntimeTestSupport` | an in-memory implementation of every one of those seams, plus `AgentHarness` and a driven clock |
-| `SystemModel` | the simulated fileproviderd: quirk-driven, virtual clock, a replica the scenarios drive |
-| `ServerModel` | the simulated server: a `ServerProfile` per testbed service and per server measured in the field, `FakeSFTPServer` speaking SFTP v3 on the wire over a `ByteStream`, `FakeExecChannel` running a **real** local shell under the profile's rc noise and process-group policy, and `FakeSSH`, the stub that stands in for `/usr/bin/ssh`; every rule keyed on a row of `docs/quirks/servers.md` |
-| `Logging` | the logging facade; `os.Logger` on Darwin |
+The package's modules are the targets of `Packages/SSHDriveCore/Package.swift`, which has a comment
+on each saying what it holds. What the extension decides is in `ProviderCore`; what the agent
+decides is in `AgentRuntime`, over the decision types of `AgentCore`, most of them pure and handed
+the time they decide on. Both sit behind protocols that have an in-memory implementation, and
+`SystemModel` and `ServerModel` are the simulated fileproviderd and the simulated server the
+scenarios run against.
 
 ## Repo layout
 
@@ -139,6 +127,9 @@ on the Mac).
 - **Write like the rest of the repo.** Plain, present tense, no preamble, no hype. Docs and comments
   describe what the thing does now, for someone reading it a year from now without the diff; they do
   not narrate changes, fixes or past defects. A date belongs to a measurement, never to a decision.
+  A page does not repeat what a declaration states - a flag list, a schema, a table of protocols or
+  identifiers - because the copy falls behind the code: it keeps the decision, the reason and the
+  measured fact, and names the file that declares the rest.
 - **Do not run mutating git commands** (commit, push, checkout, branch, merge, rebase, reset, add, …)
   unless explicitly asked. Read-only git is fine.
 
