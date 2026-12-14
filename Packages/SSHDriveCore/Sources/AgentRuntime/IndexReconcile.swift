@@ -571,7 +571,7 @@ enum IndexReconcile {
     }
 
     /// Sets `meta.reconciling`, which is how this file tells the caller a walk is owed and
-    /// how the extension is told to stall (sections 5.2, 5.3).
+    /// how the extension is told to stall (docs/design/extension.md, docs/design/item-index.md).
     private static func owe(
         theWalkOn writer: IndexWriter?, locationID: String, report: inout Report
     ) {

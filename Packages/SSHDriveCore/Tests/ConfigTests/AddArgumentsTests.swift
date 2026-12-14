@@ -65,7 +65,7 @@ final class AddArgumentsTests: XCTestCase {
         Location(nickname: "nas", host: "nas.example.org")
     }
 
-    func testEveryKeyInSection8IsNamed() throws {
+    func testEveryKeyOfSetIsNamed() throws {
         for spelling in [
             "nickname", "cache-ttl", "remote-path", "host", "port", "user", "identity",
             "watch-mode", "helper", "permissions", "create-check",

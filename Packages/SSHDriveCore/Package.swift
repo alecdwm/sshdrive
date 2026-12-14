@@ -31,7 +31,7 @@ let package = Package(
         // Paths, the SFTPTransport protocol, and the fake backend that is the test double.
         // The wire client sits on `SSHProcess`'s `ByteStream`: an SFTP channel is a mux
         // client's stdio, exactly like an exec channel, so there is one definition of
-        // that pipe and not two (sections 6.1, 6.2).
+        // that pipe and not two (docs/design/ssh.md, docs/design/sftp.md).
         .target(name: "SFTP", dependencies: ["Logging", "SSHProcess"]),
 
         // The location model and the JSON store in the app-group container.
@@ -63,7 +63,7 @@ let package = Package(
         // it lives in Apps/Agent.
         .target(name: "XPCInterfaces", dependencies: ["XPCProtocols", "Logging"]),
 
-        // The keychain wrapper and the askpass token protocol (section 4.2).
+        // The keychain wrapper and the askpass token protocol (docs/design/secrets.md).
         .target(name: "Secrets", dependencies: ["Logging", "Config", "XPCProtocols"]),
 
         // ssh supervision: the -N ControlMaster, mux clients, the agent-built ProxyJump

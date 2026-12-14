@@ -8,7 +8,7 @@ import XPCProtocols
 
 /// Suite P on the agent's side: the login item after a bundle replacement, the window
 /// `unregister()` returns inside, and the nickname that renames a domain in place
-/// (`docs/design/testing.md` section 5).
+/// (`docs/design/testing.md`).
 ///
 /// These are the `VM`-anchored ones. What runs here is the **state machine** our code
 /// reasons about; that LaunchServices and `SMAppService` really behave this way is

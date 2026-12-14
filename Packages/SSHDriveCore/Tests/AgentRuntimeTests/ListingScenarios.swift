@@ -9,7 +9,7 @@ import ServerModel
 import Testing
 import XPCProtocols
 
-/// Suite E's listing half (`docs/design/testing.md` section 5): what one directory
+/// Suite E's listing half (`docs/design/testing.md`): what one directory
 /// listing writes, and what its transaction holds while it writes it.
 extension AgentScenarios {
 

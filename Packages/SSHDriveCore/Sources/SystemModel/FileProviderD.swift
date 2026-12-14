@@ -600,7 +600,7 @@ public final class ModelDomain: ProviderDomainSignalling {
     }
 
     /// `item(for:)`, which the system issues in bulk and which must be answered from local
-    /// state (sections 2, 5.2).
+    /// state (docs/design/platform.md, docs/design/extension.md).
     public func item(for identifier: ProviderItemIdentifier) -> Result<ItemView, ProviderFailure> {
         let service = liveProvider()
         calls.append(.itemFor(identifier.rawValue))

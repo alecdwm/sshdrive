@@ -11,7 +11,7 @@ import XPCProtocols
 
 /// Suite H's agent-side half: the root set's rotation and caps, what counts as a touch,
 /// the cycle that eats its own interval, and the mass-deletion guard's thresholds
-/// (`docs/design/testing.md` section 5).
+/// (`docs/design/testing.md`).
 ///
 /// H1-H3, H6 and the sweep's own dialect live in `Tests/ServerModelTests/SweepScenarios.swift`,
 /// against a real shell and a real `find`. Nothing here needs a server: these are the

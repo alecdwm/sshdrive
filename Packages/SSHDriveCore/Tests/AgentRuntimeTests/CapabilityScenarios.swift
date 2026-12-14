@@ -357,7 +357,7 @@ extension AgentScenarios {
             // The two timers a mounted location carries would otherwise call the transport
             // mid-scenario, and a call that meets a dropped gate connects - which is right,
             // and would put the location back online underneath the word being read
-            // (sections 6.4, 6.6).
+            // (docs/design/change-detection.md, docs/design/root-set.md).
             await harness.manager.detector(locationID: location.id)?.stop()
             await harness.manager.evictor(locationID: location.id)?.stop()
             await harness.quiesceConnects()

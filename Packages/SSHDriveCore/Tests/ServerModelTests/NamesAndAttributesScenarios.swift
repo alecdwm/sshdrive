@@ -195,7 +195,8 @@ final class NamesAndAttributesScenarios: XCTestCase {
 
     /// The two bitmasks a row carries, derived from one `lstat` of the item and one of its
     /// directory. `RowBuilder` copies both onto the row and changes neither, so this is the
-    /// rule itself rather than a copy of it (sections 5.2, 5.4).
+    /// rule itself rather than a copy of it (docs/design/extension.md,
+    /// docs/design/names-and-attributes.md).
     private struct Derived {
         var mode: UInt32
         var parentMode: UInt32

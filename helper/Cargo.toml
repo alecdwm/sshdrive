@@ -27,8 +27,9 @@ libc = { version = "0.2", default-features = false }
 opt-level = "z"
 lto = true
 codegen-units = 1
-# Section 9: nothing we place on a server may do anything but exit when it is unhappy.
-# `abort` also drops the unwinder, which is most of what is left of the binary at opt-level z.
+# docs/design/security.md: nothing we place on a server may do anything but exit when it is
+# unhappy. `abort` also drops the unwinder, which is most of what is left of the binary at
+# opt-level z.
 panic = "abort"
 strip = true
 overflow-checks = true

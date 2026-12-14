@@ -5,9 +5,8 @@ import Config
 import Foundation
 import Testing
 
-/// Suite K's channel-budget half on the agent's side (`docs/design/testing.md`
-/// section 5): what a refused channel is evidence of, and what is done with the cache when
-/// a connection dies.
+/// Suite K's channel-budget half on the agent's side (`docs/design/testing.md`): what a
+/// refused channel is evidence of, and what is done with the cache when a connection dies.
 extension AgentScenarios {
 
     @Suite struct ProbeScenarios {

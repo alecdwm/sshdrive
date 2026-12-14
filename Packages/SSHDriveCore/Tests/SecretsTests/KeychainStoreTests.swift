@@ -45,7 +45,7 @@ final class SecretsStoreContractTests: XCTestCase {
     /// macOS only: off Darwin there is no `Security` and so no keychain store at all
     /// (`Sources/Secrets/SecretsStore.swift`).
     #if canImport(Security)
-        func testTheAccessGroupAndServiceAreTheOnesSection31Fixes() {
+        func testTheAccessGroupIsTheAppGroupAndTheServiceTheBundleIdentifier() {
             XCTAssertEqual(KeychainSecretsStore().accessGroup, "RWGDZAYBM8.org.shirls.sshdrive")
             XCTAssertEqual(KeychainSecretsStore.service, "org.shirls.sshdrive")
         }
@@ -73,7 +73,7 @@ final class SecretsStoreContractTests: XCTestCase {
 
 final class AskpassEnvironmentTests: XCTestCase {
 
-    func testTheThreeVariablesSection42Names() {
+    func testTheThreeAskpassVariables() {
         let variables = AskpassEnvironment.variables(
             askpassPath: "/Applications/SSH Drive.app/Contents/MacOS/sshdrive-askpass",
             token: "abc")

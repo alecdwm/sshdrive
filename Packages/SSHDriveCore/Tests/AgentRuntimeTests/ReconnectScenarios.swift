@@ -9,7 +9,7 @@ import Testing
 import XPCProtocols
 
 /// Suite F on the agent's side: the breaker, the reconnect sequence, the ladder's
-/// climb-back and the will-sleep drop (`docs/design/testing.md` section 5).
+/// climb-back and the will-sleep drop (`docs/design/testing.md`).
 extension AgentScenarios {
 
     @Suite struct ReconnectScenarios {
@@ -162,7 +162,7 @@ extension AgentScenarios {
             // The two timers a mounted location carries would otherwise make a transport
             // call of their own mid-scenario, and a call that meets a dropped gate
             // connects - which is right, and is not what this scenario is about
-            // (sections 6.4, 6.6).
+            // (docs/design/change-detection.md, docs/design/root-set.md).
             for location in [first, second] {
                 await harness.manager.detector(locationID: location.id)?.stop()
                 await harness.manager.evictor(locationID: location.id)?.stop()

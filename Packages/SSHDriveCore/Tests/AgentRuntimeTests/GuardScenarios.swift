@@ -10,7 +10,7 @@ import ServerModel
 import Testing
 import XPCProtocols
 
-/// Suite D's guard half on the agent's side (`docs/design/testing.md` section 5).
+/// Suite D's guard half on the agent's side (`docs/design/testing.md`).
 extension AgentScenarios {
 
     @Suite struct GuardScenarios {

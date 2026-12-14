@@ -165,7 +165,7 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
     /// Snapshot, spawn, open, verify. In that order, because each step needs the one
     /// before it: the master cannot authenticate without the snapshot's `SSH_AUTH_SOCK`
     /// and `PATH`, the channel cannot open without the master's socket, and the root
-    /// cannot be canonicalised without the channel (sections 6.1, 9.1).
+    /// cannot be canonicalised without the channel (docs/design/ssh.md, docs/design/security.md).
     ///
     /// This is the first two; `establish` is everything after the master is up.
     public static func connect(

@@ -5,8 +5,8 @@ import Foundation
 /// "A row is a finished item" (docs/design/extension.md): everything derived rather than
 /// observed is computed by the agent when it writes the row, so both the extension's
 /// direct index reader and the XPC fallback path produce an NSFileProviderItem by a
-/// field-by-field copy with no ancestor walk and no second copy of the rules in
-/// sections 5.4, 5.7 and 7.
+/// field-by-field copy with no ancestor walk and no second copy of the rules of
+/// docs/design/names-and-attributes.md, docs/design/symlinks.md and docs/design/pinning.md.
 public final class SSHDriveItemSnapshot: NSObject, NSSecureCoding {
     public static var supportsSecureCoding: Bool { true }
 

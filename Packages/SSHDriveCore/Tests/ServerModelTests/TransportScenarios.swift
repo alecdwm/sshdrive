@@ -8,7 +8,7 @@ import XPCProtocols
 @testable import ServerModel
 
 /// Suite K: the `ssh` command lines, the master, the mux clients and the auth prompts,
-/// run against `FakeSSH` (`docs/design/testing.md` sections 4.2 and 5).
+/// run against `FakeSSH` (`docs/design/testing.md`).
 ///
 /// `SSHMaster` spawns the stub by the same `posix_spawn` and the same argv it spawns
 /// `/usr/bin/ssh` with, so `SSHInvocation`'s assembly, `ControlSocket`, `Spawn` and

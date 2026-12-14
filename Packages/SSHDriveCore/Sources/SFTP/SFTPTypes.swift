@@ -145,7 +145,7 @@ public enum SFTPError: Error, Equatable, Sendable {
     case deadlineExceeded
     /// The caller's Task was cancelled: the extension's `Progress` was cancelled, or the
     /// transfer's XPC connection went away, and the agent abandoned the SFTP requests in
-    /// flight (sections 5.2, 6.2).
+    /// flight (docs/design/extension.md, docs/design/sftp.md).
     case cancelled
     case eof
 }

@@ -6,7 +6,7 @@ import SSHProcess
 @testable import ServerModel
 
 /// The scenarios that run our remote scripts through **real shells**
-/// (`docs/design/testing.md` sections 4.2 and 5, suite J).
+/// (`docs/design/testing.md`, suite J).
 ///
 /// This is the deliberate design choice of the whole harness: three of this project's
 /// worst bugs lived in shell behaviour and nothing above the shell could have caught any

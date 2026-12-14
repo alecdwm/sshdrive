@@ -6,7 +6,8 @@ import Logging
 #endif
 
 /// The keychain wrapper. Only the agent has the `keychain-access-groups` entitlement, so
-/// only the agent ever holds an instance of this (sections 2, 3.1).
+/// only the agent ever holds an instance of this (docs/design/platform.md,
+/// docs/design/components.md).
 ///
 /// Keys are `SecretKey.account` strings; the string form is the API because the same
 /// items are named by the CLI, by `list`/`show` and by the debug hooks.

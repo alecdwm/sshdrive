@@ -10,7 +10,7 @@ import Testing
 import XPCProtocols
 
 /// Suite G on the agent's side: the TTL loop against a driven clock, and the pinning
-/// inheritance rules of docs/design/pinning.md (`docs/design/testing.md` section 5).
+/// inheritance rules of docs/design/pinning.md (`docs/design/testing.md`).
 extension AgentScenarios {
 
     @Suite struct EvictionAndPinScenarios {
@@ -662,7 +662,7 @@ extension AgentScenarios {
         /// work, and `sshdrive doctor` carries no line for it (docs/design/eviction.md).
         ///
         /// **Confidence.** TCC cannot be modelled: it is a VM-only measurement
-        /// (`docs/design/testing.md` section 7), so nothing here proves what macOS
+        /// (`docs/design/testing.md`), so nothing here proves what macOS
         /// does - the row does, and a new macOS release is a new column in that table, not
         /// a new test. What this scenario defends is the half we control: that our code
         /// does not *add* a guard, a permission probe, a prompt path or a fallback around

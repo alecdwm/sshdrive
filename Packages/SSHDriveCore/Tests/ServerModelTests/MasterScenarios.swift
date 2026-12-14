@@ -11,8 +11,8 @@ import XCTest
 @testable import ServerModel
 
 /// Suite K, the master half: the mux clients' options, the `-N` master's own shape, the
-/// orphan sweep and what `agent stop` leaves behind (`docs/design/testing.md`
-/// sections 4.2 and 5; docs/design/ssh.md).
+/// orphan sweep and what `agent stop` leaves behind (`docs/design/testing.md`,
+/// docs/design/ssh.md).
 ///
 /// Like `TransportScenarios`, everything here that can be run for real is run for real:
 /// `SSHMaster` spawns `FakeSSH` by the same `posix_spawn` and the same argv it spawns

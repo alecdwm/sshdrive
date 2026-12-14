@@ -8,7 +8,7 @@ import SSHProcess
 @testable import ServerModel
 
 /// Suite J's tier 2 half: the helper binary on the server, and what an exec channel's
-/// death looks like from here (`docs/design/testing.md` sections 4.2 and 5).
+/// death looks like from here (`docs/design/testing.md`).
 ///
 /// Three of these run the **real** `sshdrive-helper` - the Rust crate in `helper/`, which
 /// `cargo` builds on this box - because the claims are about what that binary does with
