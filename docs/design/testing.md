@@ -26,11 +26,9 @@ swift test
 cd ../../helper && cargo test && cargo clippy -- -D warnings
 ```
 
-No Mac, no VM, no network, no testbed, no `docker compose`. The run is 1095 XCTest tests with 40
-skipped, 348 swift-testing tests in twenty suites, and 85 crate tests for the helper. 39 of the
-skips are the testbed-backed tests in `SFTPTests` and `SSHProcessTests`, gated on
-`SSHDRIVE_TESTBED=1`. The testbed answers the build VM and nothing else, so they are inert here.
-The other is the real keychain round trip, which Linux does not have.
+No Mac, no VM, no network, no testbed, no `docker compose`. The testbed-backed tests in
+`SFTPTests` and `SSHProcessTests` are gated on `SSHDRIVE_TESTBED=1` and skip: the testbed answers
+the build VM and nothing else. So does the real keychain round trip, which Linux does not have.
 
 Rows that need busybox skip by name on a box without it. `SSHDRIVE_TEST_BUSYBOX` names a busybox
 binary to use instead: Alpine's static build (the `busybox-static` apk) runs on any x86_64 Linux.
@@ -76,22 +74,19 @@ the kqueue watcher only on macOS and the BSDs.
 `Apps/` is adapters: Apple types in, package types out, package types in, Apple calls out. A
 reviewer should be able to read any file there in one sitting and find no branch worth testing.
 
-| Target | Files | Lines | What is in it |
-|---|---|---|---|
-| `Apps/Agent` | 10 | 2,178 | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
-| `Apps/FileProvider` | 5 | 1,024 | [the extension](extension.md): `NSFileProviderReplicatedExtension`, the enumerator and observer adapters, `NSFileProviderItem` over an `ItemView`, the `NSXPCConnection` half |
-| `Apps/CLI` | 8 | 2,858 | argument parsing, output formatting, the XPC client |
-| `Apps/Askpass` | 1 | 97 | one prompt relayed to the agent |
+| Target | What is in it |
+|---|---|
+| `Apps/Agent` | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
+| `Apps/FileProvider` | [the extension](extension.md): `NSFileProviderReplicatedExtension`, the enumerator and observer adapters, `NSFileProviderItem` over an `ItemView`, the `NSXPCConnection` half |
+| `Apps/CLI` | argument parsing, output formatting, the XPC client |
+| `Apps/Askpass` | one prompt relayed to the agent |
 
 A new rule the extension follows belongs in `ProviderCore` with a scenario. A new rule the agent
 follows belongs in `AgentRuntime` with a scenario. Nowhere else.
 
-`Packages/SSHDriveCore` holds `Logging`, `XPCProtocols`, `XPCInterfaces`, `Config`, `Index`,
-`SFTP`, `Secrets`, `SSHProcess`, `AgentCore`, `ProviderCore`, `AgentRuntime`,
-`AgentRuntimeTestSupport`, `SystemModel` and `ServerModel`. All of it builds and tests on Linux.
-`XPCInterfaces` (the `@objc` NSXPC protocols and the configured `NSXPCInterface` whitelists,
-linked only by the four app targets) has `#if canImport(Darwin)` file bodies and compiles to
-nothing off Darwin.
+Every module of `Packages/SSHDriveCore` builds and tests on Linux. `XPCInterfaces` (the `@objc`
+NSXPC protocols and the configured `NSXPCInterface` whitelists, linked only by the four app
+targets) has `#if canImport(Darwin)` file bodies and compiles to nothing off Darwin.
 
 ## The seams
 
@@ -129,7 +124,7 @@ on the Mac.
 `LocationRuntime` and its extensions, `DomainManager`, `ChangeDetector`, `CacheEvictor`,
 `IndexReconcile`, `ReconnectingTransport` and its gate, `SSHBackedTransport`, the channel budget,
 the helper's deployment and stream, the collect connection and both command handlers live in
-`AgentRuntime` behind fifteen protocols:
+`AgentRuntime` behind these protocols:
 
 | Protocol | Darwin implementation (`Apps/Agent`) | Linux implementation |
 |---|---|---|
@@ -465,8 +460,8 @@ probe's ten-second handshake or C3's three seconds, where five-second steps take
 
 ## The quirk catalogue
 
-`docs/quirks/` is the inventory of measured behaviour: [macos.md](../quirks/macos.md) (96 rows)
-and [servers.md](../quirks/servers.md) (90). [The catalog's README](../quirks/README.md) has the
+`docs/quirks/` is the inventory of measured behaviour: [macos.md](../quirks/macos.md)
+and [servers.md](../quirks/servers.md). [The catalog's README](../quirks/README.md) has the
 row format and the steps that turn a measurement into a model rule and a scenario.
 
 `MQ` rows are keyed to a macOS version. `SQ` rows are keyed to a testbed service or a real server,
@@ -517,10 +512,10 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-There are 264 ids in the fifteen families A to Q, and 248 of them are named in `Tests/`. The
-sixteen that are not are the outstanding work: `C3`-`C6`, `D7`, `D8`, `E1`, `E4`-`E6`, `F3`, `G7`,
-`K8`, `L2`, `M1`, `P7`. Several of the behaviours behind them are covered by a unit test that does
-not name the id. The R family's rows are the resilience suite's, named after the fault they apply.
+A scenario's statement is the comment on its test, which names the id: a `// MARK: A1 - …` line or
+a `/// **H24** - …` doc comment in `Tests/`, and for some J rows a comment in the helper crate.
+`grep -rnE 'MARK: A1 |\*\*A1\*\*' Packages/SSHDriveCore/Tests` finds one. The R family's rows
+are the resilience suite's, named after the fault they apply.
 
 | Family | Covers | Design |
 |---|---|---|
@@ -541,357 +536,33 @@ not name the id. The R family's rows are the resilience suite's, named after the
 | Q | `add`, askpass and the collect connection | [secrets and host keys](secrets.md), [the location model](locations.md) |
 | R | resilience: an adverse sequence, then convergence ([the resilience suite](#the-resilience-suite)) | [offline behaviour](offline.md), [change detection](change-detection.md) |
 
-### A - the working set, anchors and enumeration
+P is the family whose ground truth is a Mac: each of its scenarios asserts the state machine on
+Linux, and the fact behind it is a runbook item.
+
+### Not written yet
+
+No test is marked with these ids. Several of the behaviours behind them are covered by a unit test
+that does not name the id. The `C3` to `C6` in the resilience suite are its
+[convergence checks](#the-resilience-suite), not these.
 
 | Id | Name |
 |---|---|
-| A1 | Empty change set at the held anchor |
-| A2 | The `.serverUnreachable` storm |
-| A3 | Reader-not-ready on a fresh instance |
-| A4 | `currentSyncAnchor` must not invent 0 |
-| A5 | Anchor expiry reports once and sweeps once |
-| A6 | A folder is enumerated once, ever |
-| A7 | A new sibling needs a working-set signal |
-| A8 | A 60 s `enumerateItems` is not taken away |
-| A9 | The working set enumerates no items |
-| A10 | A save anchors nothing for its directory |
-| A11 | A listing refused `.cannotSynchronize` waits for the signal |
-| A13 | An expiry reports a deletion whose anchor was pruned |
-
-### B - trash
-
-| Id | Name |
-|---|---|
-| B1 | The `.Trash` materialize loop |
-| B2 | `supportsSyncingTrash = false` alone is not enough |
-| B3 | A `.Trash` create under the root is refused |
-
-### C - extension lifecycle and XPC
-
-| Id | Name |
-|---|---|
-| C1 | Disconnect-in-invalidation |
-| C2 | A reader error is `.serverUnreachable` |
 | C3 | The listener picks the interface by peer |
 | C4 | A stranger is dropped |
 | C5 | An agent error survives the trip |
 | C6 | A stalled replica call must not wedge the agent |
-| C7 | A torn-down instance reports `exited`, not `closed` |
-| C9 | A reimport settles each item by its reply |
-
-### D - writes, conflicts, atomicity
-
-| Id | Name |
-|---|---|
-| D1 | A `modifyItem` reply is believed |
-| D2 | The conflict copy evicts, retried |
-| D3 | `.filenameCollision` only when the name frees |
-| D4 | A pending edit on a deleted item |
-| D5 | The guard holds pending items and their ancestors |
-| D6 | In-flight paths are invisible to change detection |
 | D7 | The conflict check reads `generation` |
 | D8 | A pending upload survives a bundle replacement |
-| D9 | An atomic save keeps the identifier |
-| D10 | The temp+rename upload restores mode and mtime |
-| D11 | The stale temp sweep takes only our prefix |
-| D12 | Both `fetchContents` failures are reversible |
-| D13 | A pending download does not hold a deletion |
-| D14 | A deleted directory's stuck download is retried |
-| D15 | A helper deletion retries a stuck download |
-| D16 | A refused upload is retried when its cause may have gone |
-| D17 | A reimported item is the server's, and an edit is kept |
-| D18 | Contents the extension could not open fail the change |
-| D19 | A content change with no contents uploads nothing |
-| D20 | A create at a name the server holds is the server's item |
-| D21 | A create the server's item cannot answer goes beside it |
-| D22 | `remove` says what each mode does with a change not uploaded |
-| D23 | A conflict copy's row is the save's to write |
-
-### E - the index
-
-| Id | Name |
-|---|---|
 | E1 | Nested transactions |
-| E2 | A listing is one transaction, holds the writes alone, and compiles a constant number of statements |
-| E3 | Sorted keys in the attributes blob |
 | E4 | A local-only row survives |
 | E5 | The reconcile always clears its flag |
 | E6 | `held.dir` follows a rename |
-| E7 | A ten-thousand-entry first listing |
-| E9 | A pruned anchor expires and the agent sweeps once |
-| E10 | The backup is daily, after a reconcile and after pin changes, retried after a failure, and written while the runtime answers |
-| E11 | Pin changes are backed up at most once a minute |
-| E12 | A corrupt index is restored from its backup, by a recovery and a walk that hold the runtime |
-| E13 | An anchor expiry anchors every row again |
-| E14 | A re-anchor is not pruned by the row cap |
-| E15 | A replaced sequence that cannot be read still expires every anchor |
-| E16 | Change detection waits for the reconcile walk, and no second walk is started or owed beside it |
-| E17 | A walk that cannot find the mount is owed until one can |
-| E18 | A forced walk asked for as a walk ends keeps its hold |
-| E19 | A rebuilt index keeps each downloaded file one more TTL |
-
-### F - offline, the breaker, reconnection
-
-| Id | Name |
-|---|---|
-| F1 | `signalErrorResolved` is the only flush |
-| F2 | No system retry for a fetch |
 | F3 | A dead connection is retried once |
-| F4 | A queued write is re-offered for ever |
-| F5 | A call waits for the attempt in flight |
-| F6 | Sleep drops, wake reconnects |
-| F7 | The reconnect re-opens the helper stream |
-| F8 | An outage is not a tier verdict |
-| F9 | Repeated down/up cycles converge |
-| F10 | The authentication deadline re-arms once per trigger |
-| F11 | The path gate fails fast and spawns nothing |
-| F12 | Drops during a backoff leave its one retry asleep |
-| F13 | An attempt that outlives its gate shuts its master down |
-| F14 | A late failure from a replaced connection leaves its successor alone |
-| F15 | An overlapping path change leaves no location without a path |
-| F16 | The attended window ignores the wall clock |
-| F17 | A read's deadline counts the time asleep |
-| F18 | A read that ends leaves no timer behind |
-| F19 | A stop only the user can end disconnects the domain |
-| F20 | The domain reconnects when the location can connect |
-| F21 | The agent lifts a disconnect it did not make |
-| F22 | An extension instance reconnects only its own disconnect |
-| F23 | A command that meets a stop names it |
-| F24 | A host key `known_hosts` does not hold disconnects the domain until the key is accepted |
-
-### G - eviction and pinning
-
-| Id | Name |
-|---|---|
-| G1 | atime is not in the TTL's `max` |
-| G2 | `evict --all` falls back to a walk |
-| G3 | `-2008` says nothing about why |
-| G4 | Policy refuses, not the capability |
-| G5 | An explicit lazy child wins |
-| G6 | A pin on an unseen path |
 | G7 | A pin change rewrites descendants |
-| G8 | Six fetches, and the seventh |
-| G9 | `evictItem` is recursive |
-| G10 | The transfer scheduler |
-| G11 | Pins export and import |
-| G12 | The agent's own `stat` under its mount is not gated |
-| G13 | Finder owns Download Now and Remove Download |
-| G14 | Our actions are one of a pair, top level, never on the sidebar |
-| G15 | Deleting a pinned item takes its pin |
-| G16 | A stored `pinned` root is dropped when the agent starts |
-| G17 | A pinned directory's refused listing is retried |
-
-### H - change detection
-
-| Id | Name |
-|---|---|
-| H1 | busybox `find --version` exits 0 |
-| H2 | `-cmin`/`-printf` refused on busybox |
-| H3 | `-mmin` misses a ctime-only change |
-| H4 | The window is elapsed time |
-| H5 | A truncated sweep stores nothing |
-| H6 | Every root is spelled `./name` |
-| H7 | A non-UTF-8 root goes to tier 0 |
-| H8 | The rotation and the caps |
-| H9 | A CLI command is a touch |
-| H10 | A cycle that eats its interval |
-| H11 | The mass-deletion guard's thresholds |
-| H12 | A pinned item is watched through its parent |
-| H13 | A root that has gone is read through its nearest ancestor |
-| H14 | The whole sweep in the channel's opening read |
-| H15 | A `viewed` root survives an agent restart |
-| H16 | The sweep reports a root that has gone |
-| H17 | A full sweep names every reason asked for since the last |
-| H18 | The catch-up sweep goes on past a directory it cannot list, and stops when the connection goes |
-| H19 | `stop()` ends the detector's loop wherever it lands |
-| H20 | The catch-up sweep lists a pinned tree as a full tier 0 cycle does |
-| H21 | A cycle reports the listings the connection failed, the first three and a count, and keeps a directory's own failure as the directory's |
-| H22 | A directory the sweep cannot read is listed once it can |
-| H23 | The sweep names every directory it cannot read |
-| H24 | A directory's listing error stays on `status` until the directory lists, is deleted or is no longer watched, across an agent restart |
-| H25 | `status` names each directory a sweep cannot read, with when a sweep first named it, until it is listed, across an agent restart |
-| H26 | A sweep with a hit whose listing the connection failed stores no server stamp, and the next window reaches back for the change; a listing the server refused holds nothing back |
-| H27 | A full sweep asked for while a cycle lists runs as soon as that cycle ends |
-| H28 | A listing the connection fails below a directory the sweep could not read is a cycle error and takes no entry, and the entry stays |
-| H29 | The catch-up sweep stops on any listing the connection failed, an account that could not authenticate as well as a server it could not reach |
-| H30 | A batch of helper events whose listing the connection failed asks for a full sweep at once |
-| H31 | A full sweep at tier 2 whose listing the connection failed asks for another at once |
-
-### J - remote execution and the helper
-
-| Id | Name |
-|---|---|
-| J1 | The wrapper names `-$$`, never `0` |
-| J2 | A bare background child survives a kill |
-| J3 | `ClientAliveInterval` does not help |
-| J4 | The sentinel's NUL is its own `printf` |
-| J5 | One `{ … }` group ending in `exit` |
-| J6 | The reader's descriptor and the EXIT trap |
-| J7 | The relay must not make `;;` |
-| J8 | The helper is fed through a FIFO |
-| J9 | `--version` digests its own executable |
-| J10 | Writing over a running helper |
-| J11 | A stale relay FIFO |
-| J12 | Tier 2 needs a held channel |
-| J13 | The exec channel dies 255 with no stderr |
-| J14 | The login-shell snapshot, per shell |
-| J15 | The wrapper ends with its child |
-| J16 | An exclusion reaches the helper |
-| J17 | The helper reports a root that has gone |
-| J18 | A relayed line that finds no reader |
-| J19 | The wrapper's last kill ends a wrapper that leads its group |
-| J20 | The helper rescans a directory it cannot read |
-| J21 | An empty listing of a directory the account cannot search deletes nothing |
-| J22 | The helper rescans what its content sweep could not read |
-| J23 | `sshdrive-helper sweep` names what it could not read |
-| J24 | The helper asks the open, not `access(2)`, before a rescan |
-| J25 | A directory that appears where it cannot be listed is rescanned once it can |
-
-### K - transport and `ssh`
-
-| Id | Name |
-|---|---|
-| K1 | `ProxyCommand` before `ProxyJump=none` |
-| K2 | `%h`/`%p` doubled per level |
-| K3 | Mux client options |
-| K4 | The master's shape |
-| K5 | The orphan sweep takes only sockets |
-| K6 | `agent stop` takes the masters |
-| K7 | The host-key question has no hint |
 | K8 | A passphrase prompt truncates |
-| K9 | stderr says nothing about a key agent |
-| K10 | The collect connection runs to 300 s |
-| K11 | CRLF stderr |
-| K12 | The server is identified |
-| K13 | A dying connection records no budget |
-| K14 | An abrupt loss makes the cached budget suspect |
-| K15 | A child holds only its own stdin, stdout and stderr |
-
-### L - paths, names and attributes
-
-| Id | Name |
-|---|---|
-| L1 | `opendir` follows a symlink |
 | L2 | `RelativePath` refuses escapes |
-| L3 | `displayName` is the bare nickname |
-| L4 | Tags travel as `tagData` |
-| L5 | The system filters xattrs |
-| L6 | `.DS_Store` never arrives |
-| L7 | A case collision is hidden |
-| L8 | Locked by derivation |
-| L9 | A root swapped for a link stops the location |
-| L10 | The first connection records the root, and `set` takes a moved one |
-
-### M - symlinks
-
-| Id | Name |
-|---|---|
 | M1 | The lexical containment check |
-| M2 | A `readlink` per link |
-| M3 | A refused `ln -s` is a sync error |
-| M4 | A real link, and a dangling one |
-| M5 | A `readlink` the connection fails fails the listing, and every row stays |
-
-### N - the capability report and probes
-
-| Id | Name |
-|---|---|
-| N1 | Never blame a server for our state |
-| N2 | A cached probe keeps its extensions |
-| N3 | The `MaxSessions` probe |
-| N4 | A shell-less account |
-| N5 | The report names the server, and `fsync`/`limits` are server facts |
-| N6 | `status` never touches the wire |
-| N7 | Free space is taken at probe time and kept |
-| N8 | The state word comes from the gate |
-| N9 | `status` reads the index through its own reader |
-| N10 | A stuck location costs its own row, not the report |
-| N11 | A rebuild in progress, and an index that is not there yet |
-| N12 | `status` says what releases a held deletion |
-| N13 | `status` names a directory a batch of helper events could not list, until it lists |
-| N14 | Every line about a location names it |
-| N15 | The writers of one `capabilities.json` keep each other's keys |
-| N16 | A short display name does not match every line of `logs` |
-| N17 | `status` reports a batch of helper events that changed nothing and met an error, an `error` line or an `overflow`, as the last cycle |
-
-### P - packaging and lifecycle
-
-The family whose ground truth is a Mac. Each asserts the state machine on Linux; the fact behind
-it is a runbook item.
-
-| Id | Name |
-|---|---|
-| P1 | The login item after a replacement |
-| P2 | `unregister` waits for launchd |
-| P3 | A quarantined bundle registers no plugin |
-| P4 | SIGTERM exits 0, and `agent stop` takes every master |
-| P5 | `add(domain)` 4099 after landing |
-| P6 | Stranded domains are removed |
 | P7 | The profile names the signing certificate |
-| P8 | A nickname renames in place |
-| P9 | `add` waits for the first deployment |
-| P10 | A launch repairs a constrained registration |
-| P11 | A launch sweeps a stale LaunchServices record |
-| P12 | `doctor` reads the LaunchServices records only for an unregistered extension |
-
-### Q - `add`, askpass and the collect connection
-
-Each drives the shipping `add` end to end, and nothing between the CLI's arguments and the server
-is a stub of ours:
-
-- `FakeSSH` at `SSHProcess.sshBinaryPath` answers `ssh -G`, raises the real prompt strings and
-  binds a real control socket.
-- An askpass-shaped program, with a file mailbox in place of the XPC connection, hands each prompt
-  to the real broker.
-- The mount that follows runs the real SFTP transport over `FakeSFTPServer` on a real SFTP v3
-  wire.
-
-| Id | Name |
-|---|---|
-| Q1 | Key auth prompts for nothing |
-| Q2 | A password is relayed, stored on the resolved host, and asked for once |
-| Q3 | A `ProxyJump` chain is keyed per hop |
-| Q4 | Keyboard-interactive shares the plain password key |
-| Q5 | The host-key question, answered no then yes |
-| Q6 | A wrong password stores nothing |
-| Q7 | A bad remote path rolls back |
-| Q8 | The askpass token lifecycle and prompt classification |
-| Q9 | The two-step collect connection |
-| Q10 | `auth` stores what a prompt found missing, and reconnects in place |
-| Q11 | `auth` replaces a refused password for every location that uses it |
-| Q12 | `auth` updates `agentDependent`, and leaves the domain alone |
-| Q13 | `auth` for one location reconnects every location that found the same item missing |
-| Q14 | `auth` asks for a refused password without sending the stored one again |
-| Q15 | `auth` accepts a new host key once a changed one is removed, and `status` prints both commands |
-| Q16 | `remove` keeps an item a location with no runtime can use, and records it there |
-| Q17 | `remove` reads `ssh -G` of each remaining location and its hops, and keeps what they use |
-| Q18 | `set host` settles the items the old account used: deletes what no location can use, keeps the rest |
-| Q19 | A failed `add` settles the items its collect connection used: deletes what no location can use, keeps the rest |
-| Q20 | `remove` records what it keeps on an identity-file pattern, or on a resolution it cannot read, in that location's `secretsInQuestion` |
-| Q21 | `remove` keeps the helper while another location resolves to the same account, says why in its reply, and removes it with the last one |
-| Q22 | A `set` that cannot save `config.json` leaves the location running as it was and settles what its collect connection stored |
-| Q23 | `set option` with an option the login cannot depend on asks for nothing and brings a mounted location's runtime back at once |
-| Q24 | `set option` with an option that changes what `ssh -G` resolves runs the collect connection first: a refusal changes nothing, a success settles the old account's password |
-| Q25 | A `ProxyJump` hop written `ssh://user@host:port` reaches the hop's command line, its prompt and its keychain item as the user, port and host it names |
-| Q26 | `remove` of a location that is not connected says the helper stays on its server |
-| Q27 | An item a `set` keeps in question goes into `secretsInQuestion`, which `show`, `list --json` and `status --json` carry apart from `secrets` |
-| Q28 | An item in question moves to `secrets` once the location's own collect connection or `auth` uses it |
-| Q29 | A `set` that changes only the key keeps the domain, its cached files and its pending uploads |
-| Q30 | A `set` that moves the server is refused while uploads are pending, and with `--force` re-creates the domain and says what it dropped |
-| Q31 | An `auth` that cannot save `config.json` leaves the location as it was and settles what it stored |
-| Q32 | An `unmount` that cannot save `config.json` leaves the location mounted, with its domain and its runtime; `debug fake remove` saves first too |
-| Q33 | A `remove` that cannot save `config.json` leaves the location, its domain, its helper and its keychain items as they were |
-| Q34 | `set helper off` keeps the helper while another location resolves to the same account, says why with `-v`, and removes it with the last one |
-| Q35 | `set helper off` on a location with no connection saves the removal in `config.json`, and the next connection makes it, once |
-| Q36 | A location with `helper off` or a `watchMode` below tier 2 on the same account keeps neither `set helper off` nor `remove` from taking the helper off the server |
-| Q37 | `unmount` is refused while uploads are pending, and with `--force` removes the domain and says how many changes it lost |
-| Q38 | A `pins.json` that cannot be written is logged once and shown by `status`, and the next eviction pass or marker change writes it again |
-| Q39 | A `set` that moves the server drops the old server's rows and keeps every pin marker, waiting for its path: a listing that finds the path takes the row back with its identifier, and `unpin` or a create at the path takes a waiting one |
-| Q40 | A `set` that moves the server leaves `capabilities.json` only the version its collect connection read, so a full channel budget cached for the old server is not believed on a new one with `MaxSessions 2` |
-| Q42 | A `set` that moves the server clears the helper removal a `helper off` owes the old one in the same save: `-v` says on which account and in which directory the helper stays, and the new server's first connection removes nothing |
-| Q43 | The server probe of a location that does not run the helper writes nothing on the server, and the probe of one that does leaves no directory it did not find: the deployment makes `~/.cache/sshdrive` |
-| Q44 | After a `set` that moves the server, `pins` and `status --json` report each marker whose path the new server has not been seen to have as waiting (`awaitingPath`) and count none of the old server's sizes for it; `debug policy` changes such a marker as `pin` and `unpin` do, and a path below a waiting folder is refused with a sentence that says the folder's marker waits |
-| Q45 | After a `set` that moves the server, a create or rename from the Mac onto a path whose marker waits leaves the marker waiting when the server refuses it, and takes it once the server has made it; a folder renamed from the Mac takes the marker waiting where a file inside it lands, and the file keeps its identifier |
 
 ## What stays a manual check
 

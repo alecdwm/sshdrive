@@ -167,8 +167,8 @@ code even over ssh) and rewrites the manifest over all of them
 
 ## Tests
 
-`cargo test` in this directory: 85 tests on Linux and 75 on macOS, no network and no
-server. They cover the protocol's framing and escaping, the coalescer's merge table,
+`cargo test` in this directory runs on Linux and on macOS, with no network and no
+server. The tests cover the protocol's framing and escaping, the coalescer's merge table,
 the sweep against a real temporary tree (depth, the ctime window, exclusions, the
 ignore list, a symlinked directory, a fifo, the directories it cannot read and the
 `unreadable` lines the subcommand writes for them), the check both watchers make before

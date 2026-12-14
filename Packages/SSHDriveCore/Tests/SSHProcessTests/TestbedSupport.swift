@@ -3,7 +3,7 @@ import XCTest
 @testable import SSHProcess
 import XPCProtocols
 
-/// Shared scaffolding for the integration tests, which run only against the spike testbed
+/// Shared scaffolding for the integration tests, which run only against the testbed
 /// (`testbed/README.md`) and only from the build VM, where `192.168.64.1` is the Mac's
 /// vmnet gateway. Everything here is inert without `SSHDRIVE_TESTBED=1`.
 enum Testbed {

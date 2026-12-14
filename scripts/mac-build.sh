@@ -136,7 +136,7 @@ if [ "$WHAT" = "all" ] || [ "$WHAT" = "app" ] || [ "$WHAT" = "sign" ]; then
 	#
 	# An ad-hoc signature has no Apple anchor and no team OU, so it does NOT satisfy the
 	# agent's peer code requirement (Sources/XPCProtocols/CodeRequirement.swift). A
-	# one-line replacement in ~/.sshdrive-spike-peer-requirement on the Mac relaxes it,
+	# one-line replacement in ~/.sshdrive-peer-requirement-override on the Mac relaxes it,
 	# in Debug builds only. `signed` mode needs no such override.
 	#
 	# keychain-access-groups is stripped from the agent's entitlements here. AMFI kills an

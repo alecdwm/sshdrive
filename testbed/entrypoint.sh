@@ -138,8 +138,8 @@ for my $w (@weird) {
 	else
 		# No perl (the stock Alpine image has none). This branch must produce the
 		# same tree as the perl one above: same zero-padded names, same file size,
-		# and the same ten weird names -- anything else and a spike measured on
-		# Alpine is not comparable with the same measurement on Debian.
+		# and the same ten weird names -- anything else and a measurement on
+		# Alpine is not comparable with the same one on Debian.
 		buf=$(awk -v n="$bytes" 'BEGIN { s = ""; while (length(s) < n) s = s "s"; printf "%s", substr(s, 1, n) }')
 		i=0
 		while [ "$i" -lt "$dirs" ]; do

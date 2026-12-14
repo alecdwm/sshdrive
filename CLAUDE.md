@@ -4,7 +4,7 @@ A no-GUI macOS app that mounts remote SSH locations into Finder through Apple's 
 framework (like Mountain Duck / iCloud Drive). Files are dataless placeholders until opened; cached
 content is TTL-evicted unless pinned; mounts survive reboot, sleep and network loss; auth is whatever
 the user's own `ssh` already does. Everything is driven by the `sshdrive` CLI. The design lives in
-`docs/design/` (22 pages); this file is the map to it, not a replacement.
+`docs/design/`; this file is the map to it, not a replacement.
 
 ## Hard facts (do not get these wrong)
 
@@ -47,9 +47,9 @@ a TTL is per file. SFTP v3 carries nine status codes and no errno.
 - **helper**: static Rust binary shipped in `Contents/Resources/helper/`, uploaded to the server
   (tier 2 of `docs/design/change-detection.md`).
 
-`Apps/FileProvider` is five adapter files (1,024 lines) and `Apps/Agent` ten (2,178 lines): they
-translate to and from Apple's types and decide nothing. **No branch worth testing may live under
-`Apps/`** - a new rule belongs in `ProviderCore` or `AgentRuntime` with a scenario beside it.
+`Apps/FileProvider` and `Apps/Agent` are adapter files: they translate to and from Apple's types
+and decide nothing. **No branch worth testing may live under `Apps/`** - a new rule belongs in
+`ProviderCore` or `AgentRuntime` with a scenario beside it.
 
 `Packages/SSHDriveCore/Sources`:
 

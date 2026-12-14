@@ -43,8 +43,8 @@ public enum EvictionPlan {
         /// The row's mtime: "a file the user saved but never re-read was used".
         public var mtime: Double
         /// The replica's atime, read with `AT_SYMLINK_NOFOLLOW` **before** the eviction,
-        /// since an eviction moves it. Nil when the `stat` failed. Evidence for the log
-        /// and for a future spike; not part of the decision (see above).
+        /// since an eviction moves it. Nil when the `stat` failed. Evidence for the log;
+        /// not part of the decision (see above).
         public var atime: Double?
 
         public init(

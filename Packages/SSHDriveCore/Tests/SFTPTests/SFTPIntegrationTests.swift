@@ -3,7 +3,7 @@ import XCTest
 
 @testable import SFTP
 
-/// The real client against the real thing: `/usr/bin/ssh -s <alias> sftp` to the spike
+/// The real client against the real thing: `/usr/bin/ssh -s <alias> sftp` to the
 /// testbed's `deb` (2201, Debian, OpenSSH 9.2) and `alp` (2206, Alpine, busybox/musl,
 /// OpenSSH 9.7). See `testbed/README.md` for the aliases and the accounts.
 ///
