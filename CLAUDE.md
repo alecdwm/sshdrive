@@ -182,7 +182,7 @@ Everything under `docs/design/` is one page per subject. Read the page, not the 
 | `docs/design/root-set.md` | The `materialized`/`pinned`/`viewed` reasons, the 256 cap and the tier-0 rotation, no per-folder refresh, and where the eviction and pin timers live |
 | `docs/design/eviction.md` | The 5-minute loop, what the TTL measures, TCC, the opaque eviction errors, `evict --all` and its fallback |
 | `docs/design/pinning.md` | Markers versus the kept effect, the three invariants and the five-situation table for nested items, `contentPolicy`, the Finder context menu, the decoration badge |
-| `docs/design/cli.md` | Every command and flag verbatim, the verbosity rule, `logs` and its two-halved predicate, and the capability report `status` prints |
+| `docs/design/cli.md` | What each command decides beyond its `help` text, the verbosity rule, `logs` and its two-halved predicate, how `status` is built and the capability report it prints |
 | `docs/design/security.md` | The security properties, the `RelativePath` chokepoint and canonical root, and how remote commands run (`sh -s`, the sentinel, quoting) |
 | `docs/design/packaging.md` | Bundle layout, CI, the cask postflight/uninstall/zap, `KeepAlive` semantics, upgrade handover, the release flow, signing and notarization credentials |
 | `docs/design/testing.md` | The testing principle, the seam list, `SystemModel`/`ServerModel`, and what stays a manual check |

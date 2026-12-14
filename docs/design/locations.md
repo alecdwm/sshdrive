@@ -42,6 +42,9 @@ connection.
   "helperRemovalOwed": false,        // set by `set helper off` until a connection has taken the helper
                                      // off the server or found it still in use; a move to
                                      // another server or account clears it (cli.md)
+  "createCheck": "auto",             // auto | lstat: auto runs the lstat preflight only where the
+                                     // probe found that a plain rename overwrites, lstat before
+                                     // every create and rename (writes.md)
   "mounted": true                    // whether a File Provider domain currently exists for it
 }
 ```

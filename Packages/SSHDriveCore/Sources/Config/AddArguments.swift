@@ -90,7 +90,8 @@ public struct LocationDestination: Equatable, Sendable {
     }
 }
 
-/// The keys `sshdrive set <name> <key> <value>` takes (docs/design/cli.md).
+/// The keys `sshdrive set <name> <key> <value>` takes. What changing each one does to a
+/// location is in docs/design/cli.md.
 public enum LocationSettingKey: String, CaseIterable, Sendable {
     case nickname
     case cacheTTL = "cache-ttl"

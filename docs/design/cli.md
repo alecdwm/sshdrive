@@ -41,49 +41,14 @@ sshdrive <command> [args] [-v|--verbose]
 
 ## Commands
 
-| Command | What it does |
-|---|---|
-| `add` | Create a location: resolve, connect once, probe, add the domain |
-| `list [--json]` | Table: name, host, secrets, mounted, TTL, state |
-| `show <name> [--json]` | Full detail of one location |
-| `remove <name>` / `remove --all` | Remove the domain, config and the keychain items only it names |
-| `mount <name>` / `unmount <name>` | Add or remove the File Provider domain without forgetting the location |
-| `set <name> <key> <value>` | Change one setting |
-| `auth <name>` | Ask for the password or passphrase a location needs, store it and reconnect |
-| `status [<name>]` | Per-location state and the capability report |
-| `evict <name> [path]` | Drop cached content |
-| `accept-deletions <name> [path]` | Apply deletions the mass-deletion guard is holding |
-| `pin` / `unpin` / `pins` | Keep paths downloaded; list the pin tree |
-| `logs [<name>]` | The unified log for us and for fileproviderd about us |
-| `doctor [--json]` | Check the install |
-| `agent start`, `stop`, `restart` | Control the agent process |
-| `debug ...` | Test and diagnosis hooks |
+Each command's arguments and flags are what `sshdrive help <command>` prints, declared in
+`Apps/CLI/`. What follows is what each command decides.
 
 ### `add`
 
-```
-sshdrive add [user@]host-or-alias[:port] [--nickname NAME] [--remote-path PATH]
-             [--user USER] [--port N] [--identity PATH] [-o SSHOPTION]...
-             [--jump HOP[,HOP]...] [--permissions mode|none] [--no-password]
-             [--cache-ttl 1h] [--trust-first]
-sshdrive add <nickname> [user@]host-or-alias[:port] [same flags]
-```
-
-The second form is the same command: a second positional argument makes the first the nickname,
-because `sshdrive add nas alec@nas` is what people write.
-
-| Flag | Effect |
-|---|---|
-| `--nickname NAME` | Name for the location and the Finder sidebar; defaults to the host |
-| `--remote-path PATH` (also `--path`) | Directory to mount; defaults to the account's home |
-| `--user`, `--port` | Used when the destination does not give them |
-| `--identity PATH` | Key file to authenticate with; implies `IdentitiesOnly=yes` |
-| `-o SSHOPTION` (also `--ssh-option`) | Extra `KEYWORD=VALUE` ssh option; repeatable |
-| `--jump HOP[,HOP]...` | `ProxyJump` chain, `[user@]host[:port]` or `ssh://[user@]host[:port]`, comma separated |
-| `--permissions mode` or `none` | Whether server mode bits become Finder capabilities |
-| `--cache-ttl` | `15m`, `1h`, `12h`, `1d`, `1w`, `1mo` or `never` |
-| `--trust-first` | Accept an unknown host key without asking (`StrictHostKeyChecking=accept-new`) |
-| `--no-password` | Answer every password prompt with the skip ([secrets](secrets.md)): the location is key-only or is not created |
+`sshdrive add <nickname> <destination>` is `sshdrive add <destination> --nickname <nickname>`: a
+second positional argument makes the first the nickname, because `sshdrive add nas alec@nas` is
+what people write.
 
 In order, `add`:
 
@@ -109,27 +74,19 @@ that location. `-v` prints the items deleted, and each item kept with the reason
 
 ### `list`, `show`
 
-`list [--json]` prints one row per location: name, host, secrets, mounted, TTL, state. The secrets
-column is the location's `secrets`. The items it has in question, which it might use and may never
-have used ([`remove`](#remove)), are left out of the table, where another host's password would
-read as this location's; `--json` carries them as `secretsInQuestion`, as `show --json` and
-`status --json` do, so a script that audits the keychain sees every item a location keeps.
+`list`'s secrets column is the location's `secrets`. The items it has in question, which it might
+use and may never have used ([`remove`](#remove)), are left out of the table, where another host's
+password would read as this location's; `list --json` carries them as `secretsInQuestion`, as
+`show --json` and `status --json` do, so a script that audits the keychain sees every item a
+location keeps.
 
-`show <name> [--json]` prints the `ssh` binary and version, the `ssh -G` resolution, the
-environment snapshot ([ssh](ssh.md)), whether the location runs with `IdentityAgent=none` or
-through the key agent ([ssh](ssh.md)), the `ProxyJump` chain the agent built, the mount path and
-the last error. Its `Auth` line prints the location's `secrets`, and a `Might use` line under it
-the items it has in question, with one reason for all of them: `ssh -G` could not show whether
-the location uses them. The cause for each item is in the `-v` output of the command that kept it
+`show`'s `Auth` line prints the location's `secrets`, and a `Might use` line under it the items it
+has in question, with one reason for all of them: `ssh -G` could not show whether the location
+uses them. The cause for each item is in the `-v` output of the command that kept it
 and in the log; a reason stored with the item would describe a configuration the user may since
 have changed. `--json` carries the two lists as `secrets` and `secretsInQuestion`.
 
 ### `remove`
-
-```
-sshdrive remove <name> [--keep-files] [--force] [-y|--yes]
-sshdrive remove --all
-```
 
 - Removes the domain and the config entry.
 - Removes each keychain item the location names, in `secrets` or `secretsInQuestion`, that no
@@ -175,7 +132,6 @@ sshdrive remove --all
   is named after the mount directory and the date and time of the removal, such as
   `SSHDrive-photos (9-12-2026 12:00 pm)`, and its path is printed with or without `-v`. A file
   that was never downloaded is not in it, and neither is a folder that was never listed (MQ-096).
-- `--all` removes every location. Run it before `brew uninstall` ([packaging](packaging.md)).
 - `-v` prints the locations removed, the keychain items deleted, each item kept with the reason, the
   helper files removed, and each location whose helper stays with the reason: another location that
   runs the helper and logs in to the same account, an `ssh -G` that failed, or no connection.
@@ -184,10 +140,11 @@ Replacing a stored password or passphrase is [`auth`](#auth).
 
 ### `set`
 
-```
-sshdrive set <name> <key> <value> [--force]
-sshdrive set <name> option add|remove <SSHOPTION>
-```
+Apart from `option`, the keys are the cases of `LocationSettingKey` in
+`Packages/SSHDriveCore/Sources/Config/AddArguments.swift`. Its `apply` checks each value, and one
+a key does not take is refused with a message that says what the key expects. `cache-ttl`,
+`permissions`, `watch-mode` and `create-check` take the values of the `config.json` fields they
+set ([locations](locations.md)), and `helper` takes `on` or `off`.
 
 Every change restarts the location's connection, which also clears a stopped breaker
 ([offline](offline.md)). A mounted location is back before the command returns, with its change
@@ -215,16 +172,33 @@ whether it names the account, the key or the route (`User`, `HostName`, `Port`, 
 An `ssh -G` that fails, with the list as it is or as it will be, counts as a change. An edit that
 leaves the list as it was changes nothing, and the CLI says so.
 
-| Key | Values | Effect |
-|---|---|---|
-| `nickname` | text | Renames the domain in place: one `add(domain)` on the identifier the system already holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps every cached file and leaves a pending upload pending (gotcha 28). Never refused, drops nothing |
-| `cache-ttl` | as for `add` | The eviction TTL ([eviction](eviction.md)) |
-| `remote-path` | path | Re-creates the domain, since a new root invalidates every path in the index, and the new index records the root at the first connection. Refused while uploads are pending (unless `--force`); otherwise warns that the cache is dropped. The index and `pins.json` go with it, pins included. While the location is stopped because its root resolves somewhere other than the path recorded for it (`rootChanged`), the path it already has counts as a change, which is how the root is taken as it now resolves ([security](security.md#the-root-is-canonical-and-verified)) |
-| `host`, `port`, `user`, `identity` | as for `add` | These change what stored secrets are keyed on or which key is offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the change is saved; once it has gone through, the keychain items the old settings used are settled, as below. The domain is re-created only when the server or the account moves, as below, and the pins are kept |
-| `watch-mode` | `auto`, `poll`, `sweep`, `helper` | Change-detection tier ([change detection](change-detection.md)) |
-| `helper` | `on`, `off` | Allow the remote helper (default `on`). `off` stops it and takes the binary and its directory off the server as [`remove`](#remove) does, only when no other location of this Mac that runs the helper logs in to the same `user@hostname:port` as `ssh -G` resolves it: over the location's connection, or, when it has none, over its next one. `config.json` records the removal until it is made (`helperRemovalOwed`), so an agent restart does not lose it, and it is made once. The helper stays when another location that runs it logs in there, or when `ssh -G` fails for the location or for another one that runs it. `-v` prints the files removed, why the helper stays, or that the removal waits for the next connection |
-| `permissions` | `mode`, `none` | Map server mode bits to Finder capabilities ([names and attributes](names-and-attributes.md)) |
-| `create-check` | `auto`, `lstat` | `lstat` forces the preflight before every create and rename regardless of the probe ([writes](writes.md)) |
+`nickname` renames the domain in place: one `add(domain)` on the identifier the system already
+holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps
+every cached file and leaves a pending upload pending (gotcha 28). It is never refused and drops
+nothing.
+
+`remote-path` re-creates the domain, since a new root invalidates every path in the index, and
+the new index records the root at the first connection. It is refused while uploads are pending
+(unless `--force`), and otherwise warns that the cache is dropped. The index and `pins.json` go
+with it, pins included. While the location is stopped because its root resolves somewhere other
+than the path recorded for it (`rootChanged`), the path it already has counts as a change, which
+is how the root is taken as it now resolves
+([security](security.md#the-root-is-canonical-and-verified)).
+
+`host`, `port`, `user` and `identity` change what stored secrets are keyed on or which key is
+offered, so the collect connection runs again, as in `add` ([secrets](secrets.md)), before the
+change is saved; once it has gone through, the keychain items the old settings used are settled,
+as below. The domain is re-created only when the server or the account moves, as below, and the
+pins are kept.
+
+`helper off` stops the helper and takes the binary and its directory off the server as
+[`remove`](#remove) does, only when no other location of this Mac that runs the helper logs in to
+the same `user@hostname:port` as `ssh -G` resolves it: over the location's connection, or, when it
+has none, over its next one. `config.json` records the removal until it is made
+(`helperRemovalOwed`), so an agent restart does not lose it, and it is made once. The helper stays
+when another location that runs it logs in there, or when `ssh -G` fails for the location or for
+another one that runs it. `-v` prints the files removed, why the helper stays, or that the removal
+waits for the next connection.
 
 A `set` that runs the collect connection compares what `ssh -G` resolves before and after the
 change. When the user, hostname, port, `ProxyJump` or `ProxyCommand` differ, the location may now
@@ -273,10 +247,6 @@ prints them the same way.
 
 ### `auth`
 
-```
-sshdrive auth <name> [-v]
-```
-
 Runs the collect connection `add` makes, for a location that exists
 ([secrets](secrets.md#sshdrive-auth)): the host-key question and any password or passphrase prompt
 are relayed to the terminal, and what the connection used is stored once it authenticates. A
@@ -309,15 +279,9 @@ raises no question, so `auth` fails naming the `ssh-keygen -R` line to run first
 
 ### `mount`, `unmount`
 
-```
-sshdrive mount <name>
-sshdrive unmount <name> [--force]
-```
-
-`mount <name>` / `unmount <name>` add or remove the File Provider domain without forgetting the
-location. Each saves `mounted` in `config.json` first, so a save that fails leaves the location as
-it was: `unmount` leaves the domain, its cache and the connection, and `mount` starts nothing. A
-domain that outlives a saved `unmount` is removed by the next one.
+`mount` and `unmount` each save `mounted` in `config.json` first, so a save that fails leaves the
+location as it was: `unmount` leaves the domain, its cache and the connection, and `mount` starts
+nothing. A domain that outlives a saved `unmount` is removed by the next one.
 
 `unmount` removes the domain in the system's remove-all mode, which takes every cached file and
 every change not uploaded yet with it. So it refuses while uploads are pending, unless `--force`,
@@ -327,56 +291,26 @@ A forced `unmount` prints how many changes were lost, with no `-v`.
 
 ### `status`
 
-```
-sshdrive status [<name>] [--json] [--probe]
-```
-
 Per-location state, the last connection error, held deletions, hidden names and the
 [capability report](#capability-report). After a refusal that followed a prompt with nothing
 stored, the last error names the item and the `sshdrive auth` that stores it
-([secrets](secrets.md#prompts-with-no-stored-answer)). `--probe` re-runs the server probe instead
-of using the cached result. Upload and sync errors are not listed. `--json` carries each
-location's keychain items as `secrets` and `secretsInQuestion`, as [`list --json`](#list-show)
-does. How it is built is under [How `status` is built](#how-status-is-built).
-
-### `evict`, `accept-deletions`
-
-```
-sshdrive evict <name> [path] [--all] [--unpin-all] [--json]
-sshdrive accept-deletions <name> [path]
-```
-
-`evict` with no path runs the TTL pass; with a path it drops that path now; `--all` drops
-everything the location has cached ([eviction](eviction.md)). `accept-deletions` applies the
-deletions the mass-deletion guard is holding ([change detection](change-detection.md)): with no
-path, all of them; with one, that path and its subtree.
+([secrets](secrets.md#prompts-with-no-stored-answer)). Upload and sync errors are not listed.
+`--json` carries each location's keychain items as `secrets` and `secretsInQuestion`, as
+[`list --json`](#list-show) does. How it is built is under
+[How `status` is built](#how-status-is-built).
 
 ### `pin`, `unpin`, `pins`
 
-```
-sshdrive pin <name> <remote-path> [--json]
-sshdrive unpin <name> <remote-path> [--json]
-sshdrive pins <name> [--export | --import FILE] [--json]
-```
-
-- `pin` keeps a folder or file fully offline ([pinning](pinning.md)), the same effect as the
-  Finder context-menu action. `/` or `.` pins the whole location.
-- `unpin` clears an explicit pin, or excludes the path if it inherits a pin from a folder above.
-- `pins` prints the tree of pins and exclusions with cached size and file counts. A marker kept
-  through a move to another server, for a path the new server has not been seen to have, reads
-  "(waiting for its path on the server)" and counts nothing, and `--json` carries it as
-  `awaitingPath` ([pinning](pinning.md#where-markers-live)). `--export` prints the markers as
-  JSON; `--import FILE` reads them back.
+`pin` has the same effect as the Finder context-menu action ([pinning](pinning.md)). In `pins`, a
+marker kept through a move to another server, for a path the new server has not been seen to
+have, reads "(waiting for its path on the server)" and counts nothing, and `--json` carries it as
+`awaitingPath` ([pinning](pinning.md#where-markers-live)).
 
 ### `logs`
 
-```
-sshdrive logs [<name>] [-f|--follow] [--last 1h] [--debug] [--print-command]
-```
-
 `logs` execs `/usr/bin/log show` (or `log stream` for `--follow`) with a subsystem predicate,
 because `OSLogStore`'s local store is not open to a standard user. `/usr/bin/log` is spelled
-absolutely because zsh has a `log` builtin. Ctrl-C ends a `--follow`.
+absolutely because zsh has a `log` builtin.
 
 - **The predicate has two halves:** `subsystem == "org.shirls.sshdrive"`, or a fileproviderd
   line naming us. Everything the system decides about a domain is logged by fileproviderd under
@@ -391,54 +325,27 @@ absolutely because zsh has a `log` builtin. Ctrl-C ends a `--follow`.
   a whole - its start and exit, the login item, sleep and wake, the network path, `doctor` - name
   no location and appear only without a `<name>`.
 - **`--info` is always passed**, because `log show` hides the info level and most of the
-  transport's detail is there. `--debug` adds the debug level. `--last` takes `log show`
-  syntax (`1h`, `30m`, `2d`).
-- `--print-command` prints the `log` command and its predicate instead of running it.
+  transport's detail is there.
 - `logs` asks the agent only which location a `<name>` means, and falls back to matching the
   text when the agent is not running - which is exactly when someone wants the log. The text is
   then matched anywhere in a line, as the CLI says, so a short one matches most lines.
 
 ### `doctor`
 
-`doctor [--json]` prints one line per check, in this order:
+`doctor` prints one line per check. The CLI checks two itself, that the agent is reachable and
+that the CLI is on `PATH`; the agent runs the rest. Only a `fail` makes the exit status non-zero.
 
-1. agent reachable, and CLI on `PATH`. The CLI checks these two itself; an agent that accepts
-   the connection but does not answer in time is reported as that, not as unreachable.
-2. app in `/Applications`.
-3. macOS version, 14 or newer.
-4. login item enabled.
-5. app group container writable.
-6. quarantine attribute stripped ([packaging](packaging.md)).
-7. launch services records: no record for another copy of the app ([packaging](packaging.md)).
-   `lsregister -dump` takes seconds, so it is read only when PlugInKit does not know the
-   extension; with the extension registered the line passes as "not checked".
-8. extension registered (`pluginkit`).
-9. index reader, one line per mounted location: the state the extension last wrote to
-   `reader-state.json` ([the index](item-index.md#reader-readiness)). `ready` passes, and so does
-   `exited`, an instance the system tore down. `closed` (a restore that never reopened the
-   reader), `not-ready`, `failed`, `schema-too-new`, `unknown` and a file never written warn:
-   every read then goes to the agent, which is slower but works.
-10. `ssh`: `/usr/bin/ssh -V` runs.
-11. `~/.ssh/config` parses: `ssh -G` against a name nothing matches ([locations](locations.md)).
-12. control sockets: none left without a location ([ssh](ssh.md)). Reported, never swept.
-13. keychain reachable from the agent ([secrets](secrets.md)).
-14. login shell snapshot obtained ([ssh](ssh.md)).
-15. file provider domains: the domains the system holds for us.
-
-It ends with a note that `remove --all` must precede `brew uninstall` ([packaging](packaging.md)).
-Only a `fail` makes the exit status non-zero.
-
-The agent times every check. `--json` carries `elapsedMs` on each check and on the report as a
-whole. A check's time runs from the end of the one before it, except the PlugInKit and
-LaunchServices checks, which time their own call. `-v` appends each check's time to its line and
-prints the total. The agent logs each time at info (`sshdrive logs --info`) and the total at
-notice.
+- The quarantine attribute and the LaunchServices records (no record for another copy of the
+  app) are checked ahead of "extension registered" ([packaging](packaging.md)).
+  `lsregister -dump` takes seconds, so the records are read only when PlugInKit does not know the
+  extension; with the extension registered the line passes as "not checked".
+- The index reader is one line per mounted location: the state the extension last wrote to
+  `reader-state.json` ([the index](item-index.md#reader-readiness)). `ready` passes, and so does
+  `exited`, an instance the system tore down. Every other state warns: every read then goes to
+  the agent, which is slower but works.
+- Control sockets left without a location ([ssh](ssh.md)) are reported, never swept.
 
 ### `agent`
-
-```
-sshdrive agent start|stop|restart
-```
 
 - **`stop` is a pause, not a disable.** The agent exits cleanly and launchd leaves it down until
   the next mach lookup, which any CLI command or extension call causes ([packaging](packaging.md)).

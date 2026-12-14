@@ -824,8 +824,8 @@ enum CapabilityRendering {
 
 // MARK: accept-deletions
 
-/// `sshdrive accept-deletions <name> [path]` (docs/design/cli.md): apply the deletions
-/// the mass-deletion guard is holding, now, rather than waiting for its second re-check
+/// `sshdrive accept-deletions <name> [path]`: apply the deletions the mass-deletion
+/// guard is holding, now, rather than waiting for its second re-check
 /// (docs/design/change-detection.md).
 struct AcceptDeletions: ParsableCommand {
     static let configuration = CommandConfiguration(
@@ -885,8 +885,7 @@ enum SizeRendering {
     }
 }
 
-/// `sshdrive evict <name> [path] [--all] [--unpin-all]` (docs/design/eviction.md,
-/// docs/design/cli.md).
+/// `sshdrive evict <name> [path] [--all] [--unpin-all]` (docs/design/eviction.md).
 ///
 /// With no path this runs the TTL routine on demand - the same pass the five-minute timer
 /// runs, so it evicts what the TTL says is stale and nothing else. With a path it evicts
