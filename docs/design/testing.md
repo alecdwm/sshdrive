@@ -35,27 +35,29 @@ The other is the real keychain round trip, which Linux does not have.
 Rows that need busybox skip by name on a box without it. `SSHDRIVE_TEST_BUSYBOX` names a busybox
 binary to use instead: Alpine's static build (the `busybox-static` apk) runs on any x86_64 Linux.
 
-### On the build VM
+### On a Mac
 
-The same `swift test` must be green on the VM too. It is the same scenarios against a different
+The same `swift test` must be green on a Mac too. It is the same scenarios against a different
 box, not a second suite:
 
 - Extra tests: the mirrored-constant assertions, which need Apple's frameworks (see
   [the extension's seams](#the-extensions-providercore)).
 - Extra skips: rows whose premise a Mac cannot hold, each skipping by name
   (see [the box is a seam too](#the-box-is-a-seam-too)).
-- macOS has no `timeout` and none of the shells some rows want, so start a long run detached on
-  the VM and poll it.
+- macOS has no `timeout` and none of the shells some rows want, so start a long run detached and
+  poll it.
 
 ```sh
-scripts/mac-build.sh test     # sync, xcodegen, swift build + swift test on the VM
+scripts/mac-build.sh test     # sync, xcodegen, swift build + swift test on the Mac
 scripts/mac-build.sh app      # sync, xcodegen, xcodebuild, ad-hoc sign
 ```
+
+The Mac is `MAC_HOST`, from `.env` at the repository root (`.env.example`).
 
 `Apps/` needs a Mac only to compile and sign.
 
 !!! warning "Run `signed` last"
-    `scripts/mac-build.sh` rsyncs the tree to the VM with `--delete`, and there is no `build/` on
+    `scripts/mac-build.sh` rsyncs the tree to the Mac with `--delete`, and there is no `build/` on
     the Linux side, so every run wipes the Mac's build directory.
 
 ### The testbed and CI

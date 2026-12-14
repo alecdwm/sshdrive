@@ -89,24 +89,23 @@ git-ignored) · `.github/workflows/` (`helper.yml` cross-compiles the helper,
 and sha256 into the separate tap repo `alecdwm/homebrew-tap`, of which `packaging/homebrew-tap/` is
 a git-ignored checkout) · `README.md` (the user-facing one) · `testbed/` · `dist/` (git-ignored:
 `release.sh` writes `SSH-Drive-<version>.dmg` there and `mac-build.sh`'s `--delete` rsync wipes it
-on the VM).
+on the Mac).
 
 ## Working rules
 
-- **Swift 6.3.3 on Linux.** `swift build` and
-  `swift test` in `Packages/SSHDriveCore` are the ordinary loop, and the whole package builds and
-  tests here: every module, every scenario, with the testbed-gated tests skipped. What the Mac runs
-  and Linux cannot is the handful of macOS-only assertions that check each mirrored constant and
-  error code against Apple's own - the only thing that can drift silently. The seams that make it
-  build: `Logging` behind a facade, the `@objc` NSXPC half in the macOS-only `XPCInterfaces` target
-  that only the Apps link, `GroupContainerLocating` in `Config` (only the Apps look up the app
-  group's own container, so a test names a directory of its own), a `CSQLite` system-library target
-  for `Index`, `Security` and the keychain store behind `#if canImport(Security)` in `Secrets`,
-  `sysctl` and `posix_spawn` branched (with `/proc` standing in) in `SSHProcess`, and `AgentCore`
-  using the mirrored `ProviderCapabilities`/`ProviderFileSystemFlags` rather than
-  `import FileProvider`. When you add a `#if`, put the existing code in the Darwin branch
-  byte-for-byte, and never `sed` a rename across the file that defines it. `cargo test` for
-  `helper/` runs here too.
+- **The package builds and tests on Linux.** `swift build` and `swift test` in
+  `Packages/SSHDriveCore` are the ordinary loop: every module, every scenario, with the
+  testbed-gated tests skipped. What the Mac runs and Linux cannot is the handful of macOS-only
+  assertions that check each mirrored constant and error code against Apple's own - the only thing
+  that can drift silently. The seams that make it build: `Logging` behind a facade, the `@objc`
+  NSXPC half in the macOS-only `XPCInterfaces` target that only the Apps link,
+  `GroupContainerLocating` in `Config` (only the Apps look up the app group's own container, so a
+  test names a directory of its own), a `CSQLite` system-library target for `Index`, `Security` and
+  the keychain store behind `#if canImport(Security)` in `Secrets`, `sysctl` and `posix_spawn`
+  branched (with `/proc` standing in) in `SSHProcess`, and `AgentCore` using the mirrored
+  `ProviderCapabilities`/`ProviderFileSystemFlags` rather than `import FileProvider`. When you add a
+  `#if`, put the existing code in the Darwin branch byte-for-byte, and never `sed` a rename across
+  the file that defines it. `cargo test` for `helper/` runs on Linux too.
 - **App bundles need a Mac.** `scripts/mac-build.sh` syncs the tree to `$MAC_HOST:~/sshdrive`,
   runs xcodegen, `swift test` and an ad-hoc signed `xcodebuild` (`app` or `test` argument to run one
   half). `MAC_HOST` and the other settings of the machine come from `.env` at the repo root, which
@@ -148,26 +147,17 @@ on the VM).
 Twelve real SSH servers: Debian and Alpine targets, every login-shell shape, an external
 `sftp-server`, keyboard-interactive, `MaxSessions 2`, a busybox `find` without `-cmin`, a two-hop
 `ProxyJump` chain, and a real Tailscale SSH node (`ts-ssh`: `tailscaled` serves SSH itself, so `none`
-auth and a Go `pkg/sftp` subsystem). `docker compose up -d` in `testbed/`, **on the Mac that hosts
-the build VM**. `testbed/.env` must exist first
-(`cp .env.example .env`, then a Tailscale auth key): `TS_AUTHKEY` uses compose's `${VAR:?}` required
-form, so without it every `docker compose` command in that directory fails, not just `ts-ssh`.
+auth and a Go `pkg/sftp` subsystem). `docker compose up -d` in `testbed/`, on the Mac that hosts the
+build VM. `testbed/.env` must exist first (`cp .env.example .env`, then a Tailscale auth key):
+`TS_AUTHKEY` uses compose's `${VAR:?}` required form, so without it every `docker compose` command
+in that directory fails, not just `ts-ssh`.
 
-| Reaching it from the VM | |
-|---|---|
-| Address | `192.168.64.1` - the Mac's vmnet gateway address, ports `2201`-`2208` and `2210` |
-| Reachable by | the build VM and the Mac itself. Not the LAN, not the tailnet |
-| Keys | `~/.ssh/sshdrive-spike` on the VM, and `~/.ssh/sshdrive-spike-enc` (passphrase `spike-passphrase`) |
-| Passwords | `spike-password`, plus `spike-password-a` / `spike-password-b` for the two bastions |
-| Behind the chain | `bastion-b` and `inner` have no published port and are reachable only through `hop@192.168.64.1:2210` |
-| `ts-ssh` | the exception: no port at all. It is on the **tailnet** as `sshdrive-testbed` (`alec@`, no key, no password - the tailnet ACL is the auth), which the VM reaches directly |
-
-**Read `testbed/README.md` before using it.** The account table, the `~/.ssh/config` stanzas, the
-per-service smoke tests and the traps are there: readiness is the SSH banner and not an open port, a
-`-J` chain needs the jump host's key in `known_hosts` already, killing an `ssh` that used `-J` leaves
-its `-W` children alive, a published port can be dead while the container is healthy, containers see
-every connection as coming from the docker bridge gateway, and a re-seed needs `.testbed-seeded`
-deleted.
+**Read `testbed/README.md` before using it.** The addresses, the account table, the keys and
+passwords, the `~/.ssh/config` stanzas, the per-service smoke tests and the traps are there:
+readiness is the SSH banner and not an open port, a `-J` chain needs the jump host's key in
+`known_hosts` already, killing an `ssh` that used `-J` leaves its `-W` children alive, a published
+port can be dead while the container is healthy, containers see every connection as coming from the
+docker bridge gateway, and a re-seed needs `.testbed-seeded` deleted.
 
 ## Docs map
 
