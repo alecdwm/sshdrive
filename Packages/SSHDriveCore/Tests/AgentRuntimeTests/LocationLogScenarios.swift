@@ -34,6 +34,9 @@ final class LocationLogScenarios: XCTestCase {
             throw XCTSkip("Log.* is os.Logger on Darwin, and its lines never reach a LogCapture")
         #else
             let harness = try ResilienceHarness()
+            // An XCTest is outside the Swift Testing trait that removes each harness's
+            // group container when an agent scenario ends (AgentScenarios.swift).
+            defer { AgentHarness.removeContainers() }
             do {
                 try await Self.workload(harness)
             } catch {
