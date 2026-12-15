@@ -34,13 +34,14 @@ Permanent means a typed fact about the server, and nothing else:
   writable by others and refusing 0700
 - a hash that came back and disagreed after a redeploy
 
-Everything else is transient: a channel that failed or was refused, output that was unusable
-this time, a timeout, a stream that died, went silent or never said `ready`, an SFTP error, and
-any error nobody anticipated. In particular the death of the helper's stream: it dies with
-**every** connection ([measured](../quirks/servers.md#helper-stream-dies-with-its-connection)),
-so reading it as a verdict about the server would leave a location at the sweep tier after any
-network blink. A failure met on a connection that is no longer the location's says nothing at
-all and is not recorded, and neither is a stream the Mac's sleep explains ([When the Mac
+Everything else is transient: a channel that failed or was refused, output that was unusable this
+time, a timeout, a stream that died, went silent or never said `ready`, an SFTP error, and any error
+nobody anticipated (`ChangeDetector.permanence(of:)` answers transient for every error it does not
+recognise). In particular the death of the helper's stream: it dies with **every** connection
+([measured](../quirks/servers.md#helper-stream-dies-with-its-connection)), so reading it as a
+verdict about the server would leave a location at the sweep tier after any network blink, until the
+agent restarted. A failure met on a connection that is no longer the location's says nothing at all
+and is not recorded, and neither is a stream the Mac's sleep explains ([When the Mac
 sleeps](#when-the-mac-sleeps)).
 
 A permanent verdict is a verdict about one connection. The next connection decides again, and a
@@ -85,9 +86,17 @@ backoff (`SweepTimeoutBackoff`).
 The loop is woken when a hold is recorded and wakes for its expiry, permanent or transient;
 otherwise a 2 s hold taken while the detector sleeps out its minute measures as a 21 s climb
 back. The loop reads its schedule and starts its sleep in one turn on the detector, where holds
-are recorded too, so a hold is either in the schedule the loop reads or ends the sleep that
-follows. A hold recorded between a look and a sleep started on a later turn would be in neither,
-and the loop would sleep out its minute.
+and cycle requests are recorded too, and each of those calls `nudge()`, which ends the sleep, so
+a hold is either in the schedule the loop reads or ends the sleep that follows. `nudge()` ends
+only a sleep that exists: a hold recorded between a look and a sleep started on a later turn
+would be in neither, and the loop would sleep out its minute where a dead helper's hold is 4 s.
+
+The sleep is a task of its own, so that `nudge()` can end it without ending the loop, and a task
+of its own inherits no cancellation. `stop()` can run between the loop's check for cancellation
+and the turn that starts the sleep, so a cancelled loop starts no sleep, and the wait hands the
+loop's cancellation on to the sleep (`withTaskCancellationHandler`). Otherwise `stop()` waits out
+the interval, up to a minute with `DomainManager` waiting on it, and for ever on the tests' driven
+clock.
 
 Holds are measured on the clock that counts sleep, never the wall clock, which NTP and the user
 step: on it a step forward would end every hold at once, and a step back would be added to every
@@ -97,17 +106,29 @@ before the failures that preceded it are forgotten is time awake, on uptime: a h
 through may be gone on the server. `status` gives the history's times as times of day, counted back
 from the wall clock as it reads when `status` runs.
 
+The same split holds for every interval the agent decides on. What the server and the user live
+through is on the clock that counts sleep (`continuousTime()`, on `TimeSource` and so on
+`AgentClock`): the schedule, the ladder's holds, the 30-minute re-asks, the attended window and
+the 60 s authentication deadline ([secrets](secrets.md)), the sweep's window and timeout, the
+eviction timer, the SFTP request deadlines and the deadline of every read on a channel. Time awake
+is on uptime: how long a tier has run, a cycle's duration, the helper's deadlines, the breaker's
+backoff, and how long a local child such as `ssh -G` may run (`Spawn.capture`). The wall clock is
+only for what is stored or shown as a time of day: `last_fetch` and the TTL
+([eviction](eviction.md)), and the times `status` prints. Three moments outlive the agent: when
+the sweep's server stamp was stored, when a held deletion was first seen missing, and when an
+anchor was written. The index keeps each on both clocks with the boot it was read in ([stored
+times](item-index.md#stored-times)).
+
 `sshdrive status` shows the tier, why a location is below the top, whether the downgrade is
 permanent or transient, for a transient one when the higher tier is tried next, and for a
 permanent one when the 30 minutes are up (`permanentRecheckInSeconds`). A permanent downgrade
 that has been lifted is listed as `lifted`, like a transient one already climbed out of.
 
 The history keeps 20 entries. A downgrade that repeats the one before it - the same tiers, the
-same reason, the same verdict - is counted on that entry rather than added: `count` says how many
-times it happened, `at` when it last did and `firstAt` when it first did. A helper that fails the
-same way on every climb back for an hour is one entry, not twenty that push out everything older.
-A permanent entry that a connection had lifted is in force again when it repeats, and a repeat
-doubles the transient backoff exactly as a new entry would.
+same reason, the same verdict - is counted on that entry rather than added, with when it first and
+last happened. A helper that fails the same way on every climb back for an hour is one entry, not
+twenty that push out everything older. A permanent entry that a connection had lifted is in force
+again when it repeats, and a repeat doubles the transient backoff exactly as a new entry would.
 
 ### What every tier produces
 
@@ -120,11 +141,12 @@ changes what the directory grants ([item index](item-index.md#the-directorys-own
 `chmod` the sweep finds on a directory reaches that directory's row without a listing of its
 parent.
 
-A directory that cannot be listed (permission denied, a failure status, a connection that has
-gone) costs that directory and nothing else: the cycle lists the rest. A listing the connection
-failed is one of the cycle's errors, which `status` prints under the last cycle line
-([cli](cli.md#layout)); it says nothing about the directory, and the sweep whose hit it was for
-stores no server time ([the window](#the-window-comes-from-the-servers-clock)). Any other
+A directory that cannot be listed (permission denied, a failure status, a connection that has gone)
+costs that directory and nothing else: the cycle lists the rest. A listing the connection failed
+(`.serverUnreachable` or `.notAuthenticated`, after the one retry a read gets through the breaker;
+`LocationRuntime.isConnectionFailure`) is one of the cycle's errors, which `status` prints under the
+last cycle line ([cli](cli.md#layout)); it says nothing about the directory, and the sweep whose hit
+it was for stores no server time ([the window](#the-window-comes-from-the-servers-clock)). Any other
 failure is the directory's own. The index keeps it in `listing_errors`, with the time the
 directory's listing first failed and what the last failed listing met, and `status` names the
 directory until:
@@ -133,11 +155,13 @@ directory until:
   enumerating it;
 - its row goes, with the deletion that took it
   ([item index](item-index.md#deleted-rows-are-deleted)); or
-- the root set no longer watches it: it is not a root, it does not sit directly in a shallow root,
-  whose one-level watch sees a change to it, and no recursive pin watch covers it. That is checked
-  whenever the set is rebuilt from the system's list of cached items, at the start of each cycle
-  and whenever that list changes, so a directory unpinned with its files still cached keeps its
-  error until they are evicted. A path whose row is no longer a directory goes then too.
+- the root set no longer watches it (`RootSet.watches`): it is not a root, it does not sit
+  directly in a shallow root, whose one-level watch sees a change to it and whose hit on a
+  directory lists it, and no recursive pin watch covers it. That is checked only when the set is
+  rebuilt from the system's list of cached items, at the start of each cycle and whenever that
+  list changes, never on a pin change: a directory the pin covered has no `roots` row of its own
+  yet, so a directory unpinned with its files still cached keeps its error until they are
+  evicted. A path whose row is no longer a directory goes then too.
 
 The same goes for a listing the guard's re-check could not make. The errors survive an agent
 restart. A restart changes nothing about the directory, and at tiers 1 and 2 a directory is listed
@@ -172,7 +196,10 @@ which fails, and then the nearest directory the server still has, as tier 0 does
 ### Schedule for tiers 0 and 1
 
 - Every **60 s** while the domain has been touched in the last 10 minutes: a File Provider request
-  that was not a system request, or a CLI command naming the location.
+  that was not a system request, or a CLI command naming the location. The command has to count:
+  a folder is enumerated once ever ([root set](root-set.md#no-per-folder-refresh)), so a user
+  watching a mount from a terminal makes no File Provider request at all, and the location would
+  stay at the 10-minute cadence while they worked.
 - Every **10 min** otherwise.
 - Immediately on network-up, and when the agent starts: that first cycle is a full sweep.
 - Not at all while the index is reconciled against the replica: a cycle that comes due lists
@@ -192,11 +219,13 @@ and the one spare exec channel was never free for anything else.
 The 10 minutes since the last touch, the interval since the last cycle and the 30 minutes since the
 last full sweep are measured on the clock that counts sleep, so a step of the wall clock neither
 stalls the schedule nor ends a touch early, and a cycle that fell due while the Mac slept runs
-within a minute of the wake. That clock starts at boot, so an agent that has run no cycle yet
-measures no interval at all: started at login after a reboot, it would otherwise wait until the
-boot was ten minutes old for the sweep that catches up on everything the server changed while the
-Mac was off. A cycle's own duration, which paces the next interval, is measured on uptime, so a
-cycle the Mac slept through does not read as a slow server.
+within a minute of the wake. That clock and uptime both start at boot, so zero is the boot itself,
+not a moment long past: something that has not happened yet is nil, never zero, and a reading from
+one boot is never subtracted from one taken in another (`StoredTime` compares `bootIdentifier()`).
+An agent that has run no cycle yet measures no interval at all: started at login after a reboot, it
+would otherwise wait until the boot was ten minutes old for the sweep that catches up on everything
+the server changed while the Mac was off. A cycle's own duration, which paces the next interval, is
+measured on uptime, so a cycle the Mac slept through does not read as a slow server.
 
 ### Reconnect
 
@@ -209,29 +238,40 @@ caught, then resumes:
 - At tier 0 it is a `readdir` of every root, with the [rotation](root-set.md) suspended for that
   one cycle.
 
-The same full sweep serves a fresh working-set anchor ([item index](item-index.md)). Several
-requests before one cycle are answered by one full sweep, which names them all in `status`. One
-that arrives while a cycle is listing is answered by the next cycle, because that listing may have
-run before whatever the request is about, and the next cycle runs as soon as that one ends rather
-than at the schedule's next turn, which can be ten minutes away. A location whose connection the
-agent has dropped and not yet brought back keeps to the schedule: a cycle would only connect ahead
-of the reconnect's own timing.
+The same full sweep serves a fresh working-set anchor ([item index](item-index.md)). The requests
+are a list, each reason once, and a cycle takes them before it lists, not when it ends: several
+requests before one cycle are answered by one full sweep, which names them all on `status`'s
+last-cycle line. The helper's stream is started before the cycle takes them, so the full sweep a
+starting stream asks for is that cycle's. One that arrives while a cycle is listing is answered by
+the next cycle, because that listing may have run before whatever the request is about; cleared
+when the cycle ended, it would be lost, and the change would wait for the 30-minute insurance
+pass, which at tier 2 is the only other thing that lists it. The next cycle runs as soon as that
+one ends rather than at the schedule's next turn, which can be ten minutes away. A location whose
+connection the agent has dropped and not yet brought back keeps to the schedule: a cycle would
+only connect ahead of the reconnect's own timing.
 
 A fresh anchor does not wait for the next cycle. The agent asks the detector for the full sweep
 and, in the same moment, lists over SFTP what a full tier 0 cycle lists - every root, and every
-directory the index knows under a pinned one outside its exclusions - parents before their
-children: the **catch-up sweep**. A directory it cannot list (permission denied, a failure
-status) is logged and passed over, and the rest are still listed. A listing the connection fails
-ends it - the server unreachable, or the account unable to authenticate, told apart from a
-directory's own failure as a cycle tells them apart - since every listing after it would fail the
-same way; the full sweep, which a reconnect asks for again, lists what it did not reach. The
-changes it made before it ended are signalled to the system like any others.
+directory the index knows under a pinned one outside its exclusions, parents before their children
+(`pinnedSubtreeDirectories`): the **catch-up sweep**. Both read `tier0Paths(fullSweep:)`. The root
+set alone is not enough: a pinned directory is one recursive root, and a catch-up of the roots
+would read the pin root and stop, leaving a change deeper in the pinned tree to the full sweep the
+catch-up exists to get ahead of. A directory it cannot list (permission denied, a failure status)
+is logged and passed over, and the rest are still listed. A listing the connection fails ends it -
+the server unreachable, or the account unable to authenticate, told apart from a directory's own
+failure as a cycle tells them apart - since every listing after it would fail the same way; the
+full sweep, which a reconnect asks for again, lists what it did not reach. The changes it made
+before it ended are signalled to the system like any others.
 
 Resuming the helper's stream is part of the reconnect, not of the next cycle. The stream runs on
 an exec channel of the connection that just went, so it is re-opened by the path that re-opens
 the SFTP channels, right after them, since both sit on the master that path rebuilt. The order is
-`ReconnectSequence`'s. Left to the next cycle it would cost up to 60 s on a touched location and
-up to 10 minutes on an idle one.
+`ReconnectSequence`'s, and `DomainManager` drives it, one sequence at a time per location ([offline
+behaviour](offline.md#after-a-connection-comes-up)). Left to the next cycle the stream would cost
+up to 60 s on a touched location, up to 10 minutes on an idle one, and would never come back on a
+location a runtime failure had dropped a tier. The stream is started on the detector and not
+awaited by the sequence: `DomainManager` is where every File Provider request serialises, and a
+deployment plus the helper's `ready` is seconds of remote work with a 120 s deadline behind it.
 
 ## Tier 0: SFTP poll
 
@@ -308,18 +348,21 @@ server that tier 1 otherwise does not. It is not used.
   that stored it; across a reboot, which starts that clock again, the minutes are counted on the
   wall clock.
 - A truncated sweep stores nothing, so the next window still covers what it missed.
-- Neither does a sweep with a hit whose listing the connection failed. The change the hit found is
-  in no row, and a window opened at that sweep's time would never print it again. A listing that
-  failed for the directory's own sake holds nothing back, since the index keeps the directory's
-  error until it lists ([what every tier produces](#what-every-tier-produces)), and neither does a
-  directory the sweep cannot read ([below](#a-directory-the-sweep-cannot-read)).
+- Neither does a sweep with a hit whose listing the connection failed, after the one retry a read
+  gets through the breaker ([what every tier produces](#what-every-tier-produces)). The change the
+  hit found is in no row, and a window opened a minute before that sweep would never print it
+  again. A listing that failed for the directory's own sake holds nothing back, since the index
+  keeps the directory's error until it lists, and holding the window for a directory that never
+  lists would widen every later window without bound; neither does a directory the sweep cannot
+  read ([below](#a-directory-the-sweep-cannot-read)).
 - At tier 2 only a full sweep stores the value, so what a batch of helper events could not list for
-  want of a connection is inside the next full sweep's window. The batch asks for that sweep, and
-  so does a full sweep whose own listing the connection failed. It runs at once while the gate
-  holds the connection: a request that missed its deadline takes its SFTP channel and leaves the
-  master up, so nothing reconnects until an SFTP call finds the channel dead, and at tier 2 nothing
-  else makes one before the 30-minute insurance pass. The full sweep's own calls do. A gate that
-  holds no connection dropped it itself, and the reconnect asks for its own full sweep.
+  want of a connection is inside the next full sweep's window. The batch asks for that sweep, and so
+  does a full sweep whose own listing the connection failed. It runs at once while the gate holds
+  the connection: a request that missed its deadline takes its SFTP channel and leaves the master up
+  until a second miss in a row ([ssh](ssh.md#dead-connections)), so nothing reconnects until an SFTP
+  call finds the channel dead, and at tier 2 nothing else makes one before the 30-minute insurance
+  pass. The full sweep's own calls do. A gate that holds no connection dropped it itself, and the
+  reconnect asks for its own full sweep.
 
 A window starting at a time read off the Mac's clock would miss every change on a server running
 a few minutes behind until the 30-minute insurance sweep. Duplicates from the overlap are harmless
@@ -406,14 +449,11 @@ longer names it.
   took the closing marker would leave the sweep's reader waiting out its whole deadline for a
   marker that had already come.
 
-Every sweep logs one `sweep:` line: the location, the hits, any roots reported gone and any
-directories it could not read, the duration, the batches and the bytes, then the plan's shape -
-shallow and recursive roots, the window in minutes or `unbounded`, full or incremental. A
-truncated sweep's line also says how the read ended (EOF without the closing marker, a read
-error, or the deadline), how many seconds in the last byte arrived, and the last 500 characters
-of the channel's stderr, which between them tell a script that died on the server from a channel
-that stalled. The agent logs a notice when it first keeps a directory the sweep could not read,
-and another, with how long that lasted, when it lists the directory again.
+Every sweep logs one `sweep:` line (`RemoteSweep.logLine`). A truncated sweep's line also says how
+the read ended, when the last byte arrived and the tail of the channel's stderr, which between
+them tell a script that died on the server from a channel that stalled. The agent logs a notice
+when it first keeps a directory the sweep could not read, and another, with how long that lasted,
+when it lists the directory again.
 
 ### `-printf` and cost
 
@@ -624,14 +664,15 @@ Over the existing connection:
 
 1. **Probe** `uname -sm` and a writable, executable directory: `$XDG_CACHE_HOME/sshdrive`, else
    `~/.cache/sshdrive`, else `/tmp/sshdrive-<uid>`.
-    - Only the probe of a location that runs the helper (`helper` on and `watchMode` `auto` or
-      `helper`) tests the directory, by running a program it writes there, and it removes again
-      whatever it had to make for the test, parents included. Any other location's probe names the
-      directory and writes nothing on the server.
-    - The deployment makes the directory, and any parent missing above it, with `mkdir -m 700`,
-      so the directory exists only on a server the helper has been deployed to. The mode is then
-      asserted with a `setstat`, because `mkdir`'s attributes pass through the server's umask and
-      0700 can land as 0755.
+    - Only the probe of a location that runs the helper (`HelperCleanup.runsHelper`, passed as
+      the probe script's `check` argument) tests the directory, by running a program it writes
+      there, and it removes again whatever it had to make for the test, parents included. Any
+      other location's probe names the directory and writes nothing on the server.
+    - The deployment makes the directory, and any parent missing above it, with `mkdir -m 700`
+      (`helperMkdir`), so the directory exists only on a server the helper has been deployed
+      to, and a removal reads the directory a probe named (`knownHelperDirectory`), not only one
+      it tested. The mode is then asserted with a `setstat`, because `mkdir`'s attributes pass
+      through the server's umask and 0700 can land as 0755.
     - Used only if owned by the account. Ours and too open: set back to 0700. Not ours, or will not
       take the mode: refused, not adopted, since `/tmp/sshdrive-<uid>` is a predictable name on a
       shared host.
@@ -695,11 +736,11 @@ Over the existing connection:
 {"op":"create|modify|delete|rename|overflow","path":…,"from":…,"size":…,"mtime_ns":…,"inode":…}
 ```
 
-plus a heartbeat every 15 s, and four more lines:
+plus a heartbeat every 15 s and the lines below. `helper/src/proto.rs` declares every line and
+its fields, those of the `sweep` subcommand included.
 
-- **`ready`**, first, carrying the version, the `uname` halves and which facility is watching. The
-  ladder settles on the first tier that *starts*, and this is the byte that says the binary is
-  running rather than that `sh` printed something.
+- **`ready`**, first. The ladder settles on the first tier that *starts*, and this is the byte
+  that says the binary is running rather than that `sh` printed something.
 - **`error`**, so a helper that cannot establish a watch says why instead of dying quietly.
 - **`root_gone`**, `{"op":"root_gone","path":…}`, when a root's own watch sees it deleted or
   renamed (`IN_DELETE_SELF`, `IN_MOVE_SELF`; kqueue's `NOTE_DELETE`, `NOTE_RENAME`) and nothing
@@ -716,7 +757,12 @@ plus a heartbeat every 15 s, and four more lines:
       an error part-way through - is reported this way, and its last complete reading is kept
       for the next comparison; so is the first complete reading of a directory it could not
       read when its watch began. Read as empty, such a directory would be every entry in it
-      deleted, at once and past the guard.
+      deleted, at once and past the guard. Without read permission `readdir` fails `EACCES`;
+      without search permission it works and every `lstat` in it fails `EACCES`. So a failed
+      `readdir`, or an `lstat` failing with anything but `ENOENT`, makes the reading
+      incomplete. A path that is gone, or names another directory by the time the reading
+      ends (its device and inode, checked after the reading), is left to the delete and
+      rename events.
     - The inotify build names every entry whatever the directory's mode, but the agent learns
       about a new name by listing the directory, and that listing fails while the account
       cannot read or search it. A directory a change arrived in meanwhile is reported this way
@@ -728,20 +774,28 @@ plus a heartbeat every 15 s, and four more lines:
       [kqueue](#freebsd-kqueue-plus-a-sweep)) is tried again, and once it is in place the
       directory and every directory under it that a recursive watch then reaches are reported this
       way: nothing saw what changed in them before. The inotify build reports each once the
-      account can also search it: `inotify_add_watch` asks only for read permission, and a listing
-      needs both.
+      account can also search it, and owes it the report until then: `inotify_add_watch` asks
+      only for read permission on the directory, so a directory the account can read and not
+      search (mode 600) is watched, and `sftp-server` lists it as empty with no error. A
+      `rescan` reported then would find it empty, or fail where the index has rows under it,
+      and would not be reported again, leaving what it holds to a full sweep.
     - The kqueue build's 60 s sweep cannot see below a directory it cannot read or search, and
       its window moves on, so once the account can read such a directory again, it and every
       watched directory under it are reported this way
       ([kqueue](#freebsd-kqueue-plus-a-sweep)).
     - Neither build can wait for a mode to come back: a refused directory has no watch of its own,
       and a directory above a watched one regaining search permission raises nothing on the watch
-      below it. So every 15 s the helper tries the refused watches again, the kqueue build reads
-      again each directory whose last reading was not complete and each one its sweep could not
-      read, and the inotify build asks again about each directory it owes this report. Both builds
-      decide whether the account can read a directory by opening it and looking a name up in it,
-      as the listing will, and not with `access(2)`, which can grant what the open refuses
-      ([measured](../quirks/servers.md#access-can-grant-what-open-refuses)).
+      below it. So every 15 s (`RETRY_INTERVAL`) the helper tries the refused watches again, the
+      kqueue build reads again each directory whose last reading was not complete and each one its
+      sweep could not read, and the inotify build asks again about each directory it owes this
+      report. A retry that still fails writes nothing.
+    - Both builds decide whether the account can list a directory with `walk::can_list`, which
+      opens it and looks a name up in it, its first entry or `.` when it has none, as the
+      listing will: an empty directory without search permission opens and reads as empty, and
+      only the lookup shows it cannot be searched. Never with `access(2)`, which can grant what
+      the open refuses ([measured](../quirks/servers.md#access-can-grant-what-open-refuses)): a
+      directory owed a `rescan` on its word would be owed nothing, and the agent's failed
+      listing of it never asked for again.
 
 A path that is valid UTF-8 travels as `path`; one that is not travels as `path_b64`, base64 of the
 raw server bytes, because a JSON string is UTF-8 by definition
@@ -758,12 +812,15 @@ set is a line on its stdin, in which a path that is not UTF-8 travels as `{"b64"
 - **Every path in both directions is spelled the index's way:** relative to the location root, with
   the location root itself the empty string - `docs/a.txt`, never the `./docs/a.txt` a sweep root
   is spelled for `find`. The helper compares paths byte for byte, and an exclusion in the sweep's
-  spelling matches nothing.
+  spelling matches nothing, so tier 2 would watch and report the whole excluded subtree.
+  `ChangeDetector` takes all three of the helper's lists from one `RootSet`;
+  `excludedSweepPaths()` is tier 1's alone.
 - **An exclusion prunes the walk of the recursive root it sits in, and nothing else**, as the
-  sweep's prunes go to its recursive `find` alone. A root at or under an exclusion - a directory
-  opened there, the directory a re-pinned file sits in, a re-pinned directory - is watched as a
-  root. The excluded directory's own creation, deletion or rename is still reported, by the watch
-  on the directory it sits in; tier 1 sees the same change as that directory's ctime moving.
+  sweep's prunes go to its recursive `find` alone (the helper's `RootSet::prunes(root, path)`). A
+  root at or under an exclusion - a directory opened there, the directory a re-pinned file sits in,
+  a re-pinned directory - is watched as a root. The excluded directory's own creation, deletion or
+  rename is still reported, by the watch on the directory it sits in; tier 1 sees the same change as
+  that directory's ctime moving.
 
 ### How the helper's stdin reaches it
 
@@ -777,6 +834,9 @@ its stdin (`RemoteScript.stdinRelay`).
   ([measured](../quirks/servers.md#server-may-have-no-mkfifo)).
 - The FIFO is swept on every deployment. The wrapper's `EXIT` trap removes its own, but the trap
   does not run when the wrapper is `SIGKILL`ed, which is every abrupt client kill.
+- The relay fragment already ends in a `;`. Spliced in as `… || break; <relay>; done` it makes
+  `;;`, which dash answers with `Syntax error`, and the channel dies before the helper starts
+  ([measured](../quirks/servers.md#dash-rejects-double-semicolon)).
 
 ### What it adds over the polling tiers
 
@@ -823,7 +883,8 @@ reading them. A directory past that is refused like one without read permission:
 so the agent sweeps, and a retry every 15 s that watches it as descriptors come free, as they do
 when a watched directory is deleted. The inotify build holds one descriptor whatever it watches;
 its limit is `fs.inotify.max_user_watches`, per user and shared with every other program of that
-user, and a watch refused with `ENOSPC` is tried again the same way.
+user, and a watch refused with `ENOSPC` is complained about once, naming the limit, and tried
+again the same way.
 
 ### Telling the user, and failures
 
@@ -834,14 +895,20 @@ user, and a watch refused with `ENOSPC` is tried again the same way.
   report, so it cannot disagree with a `status` a moment later. A deployment still in flight is
   reported as `deploying`, not as a server that cannot run the helper ([cli](cli.md)).
 - `status` shows the exact remote path and version.
-- `helper off` stops it and removes the binary and its directory by `remove`'s rule: not while
-  another location of this Mac that runs the helper logs in to the same `user@hostname:port`, or an
-  `ssh -G` fails ([cli](cli.md#set)). A location with `helper off`, or with a `watchMode` that stops
-  below tier 2, does not count. The removal is made over the connection that is up, and for a
-  location with none on its next connection, which `config.json` records so that an agent restart
-  does not lose it. It is made once, whatever it decides, and only on the server it is owed: a
-  `set` that moves the location to another server or account clears it, and without a connection
-  the old server keeps the helper ([cli](cli.md#set)). `helper on` re-enables the helper.
+- `helper off` stops it and removes the binary and its directory by `remove`'s rule
+  (`HelperCleanup`): not while another location of this Mac that runs the helper logs in to the
+  same `user@hostname:port`, or an `ssh -G` fails ([cli](cli.md#set)). Only a location that runs
+  the helper counts, the sftp backend with `helper` on and `watchMode` `auto` or `helper`
+  (`HelperCleanup.runsHelper`): counting the others would leave the binary on the server for good
+  once two locations sharing an account had both turned it off, each removal kept for the other.
+  The removal is made over the connection that is up, and for a location with none at the end of
+  its next reconnect sequence, which `config.json` records (`helperRemovalOwed`, saved with
+  `helper: false`) so that an agent restart does not lose it. The attempt reads `config.json`, not
+  the runtime's copy of the location, which is the one it started with. It is made once, whatever
+  it decides, and a connection that drops first leaves it to the next; only on the server it is
+  owed: a `set` that moves the location to another server or account clears it, and without a
+  connection the old server keeps the helper ([cli](cli.md#set)). `helper on` re-enables the
+  helper and clears the debt.
 - A deployment failure is never fatal: the location continues at the next tier and `status` says
   why. A transient one is retried on the ladder's backoff; a permanent one on the next connection
   or after 30 minutes, whichever is first.
@@ -858,8 +925,11 @@ again, and on a connection whose exec channels keep failing that is the whole bi
 every minute for as long as the connection lasts. A server probe refused a session marks the
 cached channel budget suspect too, so the next connect measures it again.
 
-"The helper could not be uploaded" is two verdicts
-(`HelperDeployment.uploadFailureIsPermanent`):
+"The helper could not be uploaded" is two verdicts (`HelperDeployment.verdict`, split by
+`HelperDeployment.uploadFailureIsPermanent(after:)`). Only the first is about the file: the second
+is what an exec channel that will not run `sha256sum` or `--version` produces, and read as
+permanent it would park the location at the sweep tier for the connection against a server that
+is fine a minute later.
 
 | What happened | Verdict |
 |---|---|
@@ -951,14 +1021,15 @@ agent answers it with that file and writes the edit beside it as a conflict copy
 another name, and since there are no tombstones the item comes back under a new identifier,
 losing any pin or tag.
 
-`enumeratorForPendingItems()` lists more than uploads: an item whose download has not finished
-is in it too, and answers `isUploaded` false just as an edit does
+`enumeratorForPendingItems()` lists more than uploads: an item whose download has not finished is in
+it too, and answers `isUploaded` false just as an edit does
 ([measured](../quirks/macos.md#pending-items-list-downloads-too)). What tells them apart is
 `isUploading` and `isDownloading`, and an item that is downloading and not uploading holds no
-deletion. A download has no edit to strand, and a hold for it would never end: a pinned
-directory deleted on the server leaves its eager download pending, the extension's listing of
-the path fails for as long as the row is there, and the row is there because the deletion is
-held. An item that leaves either flag unanswered holds.
+deletion (`PendingItem.awaitsUpload`, which the guard and the reconcile walk both read). A download
+has no edit to strand, and a hold for it would never end: a pinned directory deleted on the server
+leaves its eager download pending, the extension's listing of the path fails for as long as the row
+is there, and the row is there because the deletion is held. An item that leaves either flag
+unanswered holds.
 
 Every re-check holds a pending item's deletion again. After the second its row keeps the time
 that re-check was booked for, which is now past, so every cycle re-lists the directory, and the
@@ -982,15 +1053,19 @@ instead is retried on its own, after 6, 9 and then about 20 s, and needs nothing
 An operation that fails `.cannotSynchronize` is held, `next:'never'` in `fileproviderctl dump`,
 until macOS is updated, the app is installed again, the same build included, or the provider calls
 `signalErrorResolved(.cannotSynchronize)`, which retries every such operation in the domain once, at
-once ([measured](../quirks/macos.md#cannot-synchronize-is-held-until-signalled)). Nothing else
+once, however often it has failed before
+([measured](../quirks/macos.md#cannot-synchronize-is-held-until-signalled)). Nothing else
 retries it: not `signalErrorResolved(.serverUnreachable)`, not a working-set signal, not a new
-extension process. The extension answers `.cannotSynchronize` for everything the agent cannot do, so
-this is a save into a directory the account cannot write to, a pinned directory's eager listing of a
-subdirectory it cannot read, a full disk.
+extension process, not a temporary disconnect and reconnect. The extension answers
+`.cannotSynchronize` for everything the agent cannot do, a permission refusal and an SFTP `FAILURE`
+among them, so this is a save into a directory the account cannot write to, a pinned directory's
+eager listing of a subdirectory it cannot read, a full disk. `reimportItems(below:)` is no retry:
+it takes the subtree out of the pending set and offers each item back as a create
+([writes](writes.md#reimported-items)), and nothing calls it.
 
 The agent cannot see why an operation failed or whether the cause has gone. It sees the pending
 set and what changed on the server, so while the set lists an item that may be waiting on such a
-failure, it sends the signal:
+failure, it sends the signal (`CannotSynchronizeRetry`):
 
 - after a reconnect, which includes the first connection of an agent that has just started;
 - at the end of a cycle that applied a remote change to the item or to the directory it sits in,

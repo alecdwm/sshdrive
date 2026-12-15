@@ -230,15 +230,6 @@ the rules against a moving index was judged worse.
 
 ### Statement cache
 
-Both sides cache compiled statements by SQL text. The index runs a small fixed set of them: a
-listing is three statements per entry, an `item(for:)` is one. Compiling afresh is most of what
-either costs - without the cache a 2,000-entry listing compiles 8,006 statements and a single
-`item(for:)` five.
-
-- A statement is taken out of the cache when handed out and put back, reset and cleared, when its
-  caller is done. A second caller asking for the same SQL meanwhile compiles its own, so nothing is
-  ever rebound under a live reader.
-- A caller that runs one statement for every entry of a listing holds it for the whole pass rather
-  than returning to the cache per row ([the index](item-index.md#a-listing-is-one-transaction)).
-- `sqlite3_prepare_v2` re-prepares a kept statement after a schema change, so neither the migration
-  nor the restore invalidates the cache.
+The extension's reader and the agent's writer both open the index through `SQLiteConnection`
+(`Index/SQLite.swift`), which caches compiled statements by SQL text. Its comments give what the
+cache saves and how a statement is handed out and taken back.

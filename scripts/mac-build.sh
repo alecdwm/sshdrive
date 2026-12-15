@@ -68,7 +68,11 @@ echo "==> syncing $REPO_ROOT to $MAC_HOST:$MAC_DIR"
 # binaries themselves - is NOT excluded: that is what gets embedded in the bundle.
 # .build is SwiftPM's build directory, Linux objects on this side; excluded, the Mac's own
 # survives the --delete and the next `swift build` there is incremental. .env holds this
-# machine's settings and a keychain password, and the Mac needs neither.
+# machine's settings and a keychain password, and the Mac needs neither. build/ is not
+# excluded and this side has none, so --delete wipes the Mac's build directory on every run,
+# with whatever bundle the last run built and signed there. Run `signed` last: any later run
+# deletes the signed bundle, and a ditto out of a build/ with no bundle in it fails with
+# "Cannot get the real path for source".
 rsync -a --delete --exclude .git --exclude helper/target --exclude .build --exclude .env \
 	"$REPO_ROOT/" "$MAC_HOST:$MAC_DIR/"
 

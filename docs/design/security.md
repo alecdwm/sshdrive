@@ -90,11 +90,15 @@ records it in the index (`meta.remote_root`): the connection `add` brings up, th
 which has no record until then. Every later connection resolves the root again and compares the
 two before anything uses the connection (`RootCheck`).
 
-A root that resolves somewhere else - replaced by a link to a directory elsewhere, or a home
-directory the server's administrator moved - stops the location rather than serving whatever the
-path leads to now. The connection is shut down unused, the breaker stops as it does for a refused
-password (`rootChanged`), and the domain is disconnected ([offline](offline.md)) with the
-sentence `sshdrive status` gives:
+SFTP `realpath` resolves every link along the path (OpenSSH_10.5p1's `sftp-server` on macOS 27.2,
+measured 2026-12-09), so a root replaced by a link to another directory roots the connection
+there, and the next full sweep would make that directory the location: its files would appear in
+the mount and the root's would be deleted from the Mac, downloads included. A root that resolves
+somewhere else - replaced by a link to a directory elsewhere, or a home directory the server's
+administrator moved - therefore stops the location rather than serving whatever the path leads to
+now. The connection is shut down unused, the breaker stops as it does for a refused password
+(`rootChanged`), and the domain is disconnected ([offline](offline.md)) with the sentence
+`sshdrive status` gives:
 
 ```
 the location's root resolves to /etc now, not to /srv/data as it did; restore it and run `sshdrive auth nas`, or run `sshdrive set nas remote-path /srv/data` to use /etc
@@ -174,10 +178,16 @@ rc files print on non-interactive startup in every shell shape
 ([measured](../quirks/servers.md#rc-files-print-non-interactively)), and whatever they write lands
 on stdout ahead of the first byte we care about. So every script begins by printing a random
 128-bit sentinel the agent chose for that channel, followed by a NUL, and the agent discards
-everything up to and including it. That read takes the sentinel and nothing after it: whatever
+everything up to and including it. Every exec channel opens through `ExecChannelOpening`, shared
+by `SSHMaster` and `FakeSSHD`, and that read takes the sentinel and nothing after it: whatever
 followed it in the same read goes back to the channel for the script's own reader, byte for byte.
 The sweep prints the same sentinel again as its closing marker, and only the sweep's reader may
-consume that copy ([change detection](change-detection.md)).
+consume that copy ([change detection](change-detection.md)). A sweep that finishes before the
+agent reads the channel - a quick server, an agent busy reconnecting after a wake - arrives whole
+in that first read, and an opening that also took the closing marker, with the NUL in front of
+it, would leave the sweep waiting out its 900 s deadline on a channel the heartbeats keep open.
+`SentinelParser` looks for a second marker only with `expectsAClosingSentinel`, which the
+login-shell snapshot alone passes.
 
 !!! warning "The NUL is printed by a `printf` of its own"
     `printf "\0<sentinel>"` reads the `\0` and the octal digits after it as one character, so a
@@ -250,6 +260,6 @@ Each is checked for the root prefix and built into a `RelativePath` before use.
 
 The helper's deployment is the one exception. The binary lives in `$XDG_CACHE_HOME/sshdrive`,
 `~/.cache/sshdrive` or `/tmp/sshdrive-<uid>`, outside every location root by design, so the
-SFTP layer admits a second kind of path: an absolute directory the *probe* chose, plus one
-filename component under it, with no `..` and no nesting. Nothing on the File Provider path can
-construct one.
+SFTP layer admits a second kind of path (`HelperDirectory`, `HelperFile`): an absolute directory
+the *probe* chose, plus one filename component under it, with no `..` and no nesting. Nothing on
+the File Provider path can construct one.

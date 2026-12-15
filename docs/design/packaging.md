@@ -36,10 +36,12 @@ quarantine strip: inside it `spctl --assess` printed `internal error in Code Sig
 `lsregister -dump` printed `failed to scan /Applications/SSH Drive.app: -10822 from spotlight`,
 each `lsregister -f` died `Trace/BPT trap: 5`, and `open -g` failed `-10810 kLSUnknownErr` with
 `Couldn't communicate with a helper application` under it (Homebrew 7, macOS 27.0, 2026-09-23,
-upgrading 0.1.9 to 0.1.10). The legacy block runs outside the sandbox. Homebrew rejects it in
-official taps and keeps it for third-party taps for now, so the cask's caveats say what to run
-when an install ran none of this: `open -a "SSH Drive"`, whose launch sweeps the records, forces
-the registration and repairs the login item itself, then `sshdrive doctor`.
+upgrading 0.1.9 to 0.1.10). The same commands work by hand, so this is the sandbox and not a
+LaunchServices that needs time after the bundle moved, and retrying inside the step does nothing.
+The legacy block runs outside the sandbox. Homebrew rejects it in official taps and keeps it for
+third-party taps for now, so the cask's caveats say what to run when an install ran none of this:
+`open -a "SSH Drive"`, whose launch sweeps the records, forces the registration and repairs the
+login item itself, then `sshdrive doctor`.
 
 The steps run in this order:
 
@@ -59,6 +61,16 @@ The steps run in this order:
 assess-and-strip pair because a quarantined bundle registers no plugin however many times it is
 opened, and after the sweep because a registration answered from another copy's record registers
 nothing new. A developer replacing the bundle by hand has to run steps 3 to 5 too.
+
+`launchctl kill` plus `open -g` does not reinstall the agent. A killed agent is a death by signal,
+which `KeepAlive` restarts at once, so launchd brings the old binary back before `ditto` has
+finished copying the new bundle, and `open -g` then finds the agent running and does nothing. Copy
+the bundle in and then run `sshdrive agent restart`: the agent exits cleanly and stays down, and the
+lookup that follows starts whatever bundle is at the path. `sshdrive agent restart -v` prints the
+`agentVersion` and `interfaceVersion` of the agent that answered. `pgrep` is no check that the old
+processes went: it lists a killed mux client as a zombie until the agent reaps it
+([measured](../quirks/servers.md#zombies-are-counted-by-pgrep)), and a restarted location can hold
+two masters ([measured](../quirks/servers.md#second-master-runs-without-a-socket)).
 
 Step 1 spells the verbosity flag `-v`: macOS 27's `spctl` rejects `--verbose=4` and prints its
 usage instead of a verdict.
@@ -138,6 +150,8 @@ signal: ["TERM", "org.shirls.sshdrive.agent"]
   app launch that registered "only if needed" would do nothing and the mach service would stay
   dead until the next login. A TERM leaves the launchd registration alone.
 - The agent handles TERM itself, runs the same shutdown as `sshdrive agent stop`, and exits 0.
+  Death by a signal is an unsuccessful exit, which [`KeepAlive`](#keepalive) restarts at once, and
+  mid-upgrade that restart is the old bundle.
 
 ### `KeepAlive`
 
@@ -156,8 +170,9 @@ starts the new one.
 ## Upgrades
 
 Locations, domains, the local replica and pending uploads all survive an upgrade untouched. A
-pending upload can be re-offered after the replacement, so the same write may arrive twice; the
-conflict check makes that safe.
+pending upload can be re-offered after the replacement, so the same write may arrive twice
+(measured on macOS 26.4, 2026-09-05). The conflict check ([writes](writes.md)) makes that safe:
+the second arrival produces a conflict copy, never a loss.
 
 ### Unregister, then register
 
@@ -301,10 +316,12 @@ release is that file bumped and a `v<version>` tag pushed.
       `.github/workflows/helper.yml` runs on ordinary pushes), since `cross` needs Docker and
       GitHub's macOS runners do not provide it.
     - Only `freebsd/x86_64` needs `cross`. The three musl targets link with rustc's own `rust-lld`
-      and its bundled self-contained objects (`helper/.cargo/config.toml`), so they build on a
-      plain runner with `rustup target add` and no cross C toolchain.
-    - `freebsd/aarch64` is not built: it is a tier 3 Rust target with no prebuilt `rust-std`, so it
-      cannot be built or even `cargo check`ed without `-Z build-std` on nightly
+      and its bundled self-contained objects (`-C linker=rust-lld -C link-self-contained=yes` in
+      `helper/.cargo/config.toml`), so they build on a plain runner with `rustup target add` and
+      no cross C toolchain.
+    - `freebsd/aarch64` is not built: it is a tier 3 Rust target with no prebuilt `rust-std`, which
+      `rustup target add` refuses, so it cannot be built or even `cargo check`ed without
+      `-Z build-std` on nightly
       ([measured](../quirks/servers.md#no-rust-std-for-aarch64-freebsd)).
     - The macOS job builds `darwin/arm64` natively with `cargo` and ad-hoc signs it with
       `codesign`, because arm64 macOS refuses to run unsigned code even over `ssh`. It collects the
@@ -326,12 +343,15 @@ Three facts about the Apple material, each capable of costing an afternoon (meas
 
 A profile carries the `DeveloperCertificates` it was issued for, and AMFI matches on them as
 well as on the entitlements. A Developer ID profile created against a different Developer ID
-Application certificate than the signing one makes every restricted entitlement unsatisfied,
-and the agent is SIGKILLed at exec; `open -g` returns `Launchd job spawn failed`
+Application certificate than the signing one makes every restricted entitlement unsatisfied
+(`taskgated-helper: Unsatisfied entitlements: keychain-access-groups`, `amfid: -413 "No matching
+profile found"`), and the agent is SIGKILLed at exec with a `Launch Constraint Violation`;
+`open -g` returns `Launchd job spawn failed`
 ([measured](../quirks/macos.md#profile-must-name-the-signing-certificate)). Such a build
 signs, verifies, notarizes and staples, because notarization never looks at provisioning
-profiles. Adding `com.apple.application-identifier` to match the profile does not help and
-cannot be done anyway.
+profiles. Adding `com.apple.application-identifier` to match the profile makes it worse, and the
+agent cannot carry that entitlement anyway
+([measured](../quirks/macos.md#application-identifier-entitlement-blocks-launch)).
 
 So `scripts/release.sh` compares the profile's certificate hashes against the signing identity
 before signing, and drops `keychain-access-groups` with a loud warning rather than embed a

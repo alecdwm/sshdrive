@@ -34,10 +34,15 @@ command that changes something prints nothing when it works.
   connected what `status` says of it, as in "nas: the passphrase for ~/.ssh/id_nas is not stored;
   run `sshdrive auth nas`". `set` has saved its change by then, and `set` and `mount` have added
   the domain, as the agent does at its start for a location it cannot reach.
-
-```
-sshdrive <command> [args] [-v|--verbose]
-```
+- **`config.json` is saved before anything a command cannot undo.** `set`, `auth`, `mount`,
+  `unmount`, `remove` and `debug fake remove` save first, so a save that fails leaves the
+  location, its domain, its runtime, its helper and its keychain items as they were. The keychain
+  items a collect connection stored that no location names are then settled by
+  [`remove`](#remove)'s rule. Each command's section below says what it leaves.
+- **stdout is unbuffered** (`setvbuf` in `Apps/CLI/AgentClient.swift`). The agent writes the
+  collect connection's prompts through the CLI's file descriptor, so that `ssh`'s question reaches
+  the terminal before the read blocks on it. stdout is fully buffered when it is a pipe, and a
+  buffered `print` of the command's own report would then land out of order behind the prompts.
 
 ## Commands
 
@@ -90,12 +95,17 @@ have changed. `--json` carries the two lists as `secrets` and `secretsInQuestion
 
 - Removes the domain and the config entry.
 - Removes each keychain item the location names, in `secrets` or `secretsInQuestion`, that no
-  remaining location can use. Items are keyed on what `ssh -G` resolves, never on a location
-  ([secrets](secrets.md#keychain-keys)), and a location can use an item it does not name. So an
-  item is kept when a remaining location names it in either list, and also when `ssh -G` of a
-  remaining location, or of a hop it reaches its server through, resolves to the item's account
-  or to the key file the item is the passphrase of. A kept item of the second kind is added to
-  that location's `secrets`, so it goes with the last location that uses it.
+  remaining location can use (`KeychainCleanup`). Items are keyed on what `ssh -G` resolves, never
+  on a location ([secrets](secrets.md#keychain-keys)), and a location names only what its own
+  collect connection used and what `auth` or an earlier `remove` recorded for it, so it can use an
+  item it does not name. A location added by key or through the key agent names no password and
+  falls back to the one another location's `auth` stores; that `auth` records nothing on a
+  location with no runtime or on one that is connected; two aliases of one host, or two locations
+  behind one bastion, share an item without naming each other. So an item is kept when a
+  remaining location names it in either list, and also when `ssh -G` of a remaining location, or
+  of a hop it reaches its server through, resolves to the item's account or to the key file the
+  item is the passphrase of. A kept item of the second kind is added to that location's
+  `secrets`, so it goes with the last location that uses it.
 - Keeps every item still in question when `ssh -G` fails for a remaining location or one of its
   hops, or when a remaining location reaches its server through a hand-written `ProxyCommand`
   that runs `ssh`, and adds those items to that location's `secretsInQuestion`, since it might
@@ -107,17 +117,19 @@ have changed. `--json` carries the two lists as `secrets` and `secretsInQuestion
   keychain.
 - On the location's last connection, removes the helper binary and its directory from the server
   when no other location of this Mac that runs the helper logs in to the same `user@hostname:port`,
-  as `ssh -G` resolves it: an alias and the hostname it stands for are one server. A location with
-  `helper off`, or with `watchMode` `poll` or `sweep`, never starts the helper, so it does not
-  count; changed back, it uploads its own. When `ssh -G` fails for the location or for another one
-  that runs the helper, the helper stays, and so it does when the location is not connected, since
-  nothing reaches the server then. A helper that stays is left in the directory its deployment chose
-  ([change detection](change-detection.md#deployment)), usually `~/.cache/sshdrive`. The next
-  location of this Mac on that account uses it if it is the same build and verifies, and otherwise
-  uploads its own; a copy of another version is removed once it is seven days old. Another Mac's
-  helper running from there keeps its inode, and that Mac uploads it again on its next connection.
+  as `ssh -G` resolves it, never as it was typed (`HelperCleanup`): an alias and the hostname it
+  stands for are one server, and two locations typed alike whose `-o User=` differs are two. A
+  location with `helper off`, or with `watchMode` `poll` or `sweep`, never starts the helper, so it
+  does not count; changed back, it uploads its own. When `ssh -G` fails for the location or for
+  another one that runs the helper, the helper stays, and so it does when the location is not
+  connected, since nothing reaches the server then. A helper that stays is left in the directory its
+  deployment chose ([change detection](change-detection.md#deployment)), usually
+  `~/.cache/sshdrive`. The next location of this Mac on that account uses it if it is the same build
+  and verifies, and otherwise uploads its own; a copy of another version is removed once it is seven
+  days old. Another Mac's helper running from there keeps its inode, and that Mac uploads it again
+  on its next connection.
 - Runs `ssh -G` at most once for each command line and each hop, shared by the keychain decision
-  and the helper check.
+  and the helper check (`KeychainCleanup.CommandResolver`).
 - Refuses while uploads are pending unless `--force`: an upload the agent has in flight, or a
   change in the domain's pending set, which the system offers again on its own schedule
   ([offline](offline.md)). Removing the domain cancels both. A plain `remove` loses the changes
@@ -135,7 +147,8 @@ have changed. `--json` carries the two lists as `secrets` and `secretsInQuestion
   ([measured](../quirks/macos.md#preserve-mode-keeps-downloaded-data-on-removal)).
 - `-v` prints the locations removed, the keychain items deleted, each item kept with the reason, the
   helper files removed, and each location whose helper stays with the reason: another location that
-  runs the helper and logs in to the same account, an `ssh -G` that failed, or no connection.
+  runs the helper and logs in to the same account, an `ssh -G` that failed, or no connection. The
+  reply carries each kept helper and its reason as `helperKept`.
 
 Replacing a stored password or passphrase is [`auth`](#auth).
 
@@ -149,17 +162,23 @@ phrase. `cache-ttl`, `permissions`, `watch-mode` and `create-check` take the val
 
 Every change restarts the location's connection, which also clears a stopped breaker
 ([offline](offline.md)). A mounted location is back before the command returns, with its change
-detection and eviction running.
+detection and eviction running: a dropped runtime is otherwise rebuilt only by a File Provider
+call, which an idle mount may not make for hours, and until then nothing detects changes or
+evicts.
 
-`option add|remove` edits the extra `-o` list. `ssh -G` resolves the location with the list as it
-is and as it will be, and an edit that changes anything it resolves is checked as a `set` of the
-host, port, user or identity is: the collect connection runs before anything is saved, nothing
-changes if it does not authenticate, the domain is re-created if the server or the account moves
-(below), and the keychain items the old settings used are settled as below. A keyword counts
-whether it names the account, the key or the route (`User`, `HostName`, `Port`, `IdentityFile`,
-`ProxyJump`, `ProxyCommand`) or decides whether the server lets the location in
-(`PreferredAuthentications`, `PubkeyAuthentication`, `CertificateFile`, `HostKeyAlias`, `Ciphers`,
-`KexAlgorithms` and the like), and so does a keyword nobody has classified. Two kinds do not count:
+`option add|remove` edits the extra `-o` list, and `OptionChange` (`AgentCore/OptionChange.swift`)
+decides what the edit is. `ssh -G` resolves the location with the list as it is and as it will be,
+and an edit that changes anything it resolves is checked as a `set` of the host, port, user or
+identity is: the collect connection runs before anything is saved, nothing changes if it does not
+authenticate, the domain is re-created if the server or the account moves (below), and the
+keychain items the old settings used are settled as below. A keyword counts whether it names the
+account, the key or the route (`User`, `HostName`, `Port`, `IdentityFile`, `ProxyJump`,
+`ProxyCommand`) or decides whether the server lets the location in (`PreferredAuthentications`,
+`PubkeyAuthentication`, `CertificateFile`, `HostKeyAlias`, `Ciphers`, `KexAlgorithms` and the
+like), and so does a keyword nobody has classified. `User=` and `Port=` in
+the list move the account only where the location sets neither: the location's own `-o User=` and
+`-o Port=` come first on the command line and `ssh` keeps the first value, so the comparison of
+the two resolutions finds no change. Two kinds do not count:
 
 - The fixed override set ([ssh](ssh.md#command-lines)). The agent writes these on every command
   line that authenticates, ahead of the location's own options, so a value the location gives one
@@ -201,23 +220,24 @@ another one that runs it. `-v` prints the files removed, why the helper stays, o
 waits for the next connection.
 
 A `set` that runs the collect connection compares what `ssh -G` resolves before and after the
-change. When the user, hostname, port, `ProxyJump` or `ProxyCommand` differ, the location may now
-reach another server or account, where the paths in its domain name other files, so the domain is
-re-created as for `remote-path`: refused while uploads are pending (unless `--force`), and otherwise
-warning that the cache is dropped, and with `--force` that the pending uploads are lost. Unlike
-`remote-path` it keeps the pins: the index drops every row of the old server but the ones that carry
-a pin marker, and each marker waits for a listing to find its path on the new server ([item
-index](item-index.md#a-server-move), [pinning](pinning.md#where-markers-live)). `capabilities.json`
-keeps nothing the old server answered - the channel budget, the probe and the free space - and the
-server's version only as the move's own collect connection read it ([ssh](ssh.md#the-cache)), so
-the first connection probes the new server. A helper removal a `helper off` still owes the old
-server (`helperRemovalOwed`) is made over the location's connection to it when one is up, and is
-cleared in the same save as the move either way, so the new server is never asked to remove anything
-for the old one. Without a connection the old server keeps the helper, as `remove` leaves it for a
-location that is not connected, and `-v` says on which account and in which directory. An `ssh -G`
-that fails before or after counts as such a change. Any other change, a new key or another way to
-log in, reaches the same files: the domain, its cache and its pending uploads are kept, and only the
-connection restarts.
+change. When the user, hostname, port, `ProxyJump` or `ProxyCommand` differ
+(`OptionChange.movesServer`), the location may now reach another server or account, where the paths
+in its domain name other files, so the domain is re-created as for `remote-path`: refused while
+uploads are pending (unless `--force`), and otherwise warning that the cache is dropped, and with
+`--force` that the pending uploads are lost. Unlike `remote-path` it keeps the pins: the index drops
+every row of the old server but the ones that carry a pin marker, and each marker waits for a
+listing to find its path on the new server ([item index](item-index.md#a-server-move),
+[pinning](pinning.md#where-markers-live)). `capabilities.json` keeps nothing the old server
+answered - the channel budget, the probe and the free space - and the server's version only as the
+move's own collect connection read it ([ssh](ssh.md#the-cache)), so the first connection probes the
+new server. A helper removal a `helper off` still owes the old server (`helperRemovalOwed`) is
+made over the location's connection to it when one is up, and is cleared in the same save as the
+move either way, so the new server is never asked to remove anything for the old one. Without a
+connection the old server keeps the helper, as `remove` leaves it for a location that is not
+connected, and `-v` says on which account and in which directory. An `ssh -G` that fails before or
+after counts as such a change. Any other change, a new key or another way to log in, reaches the
+same files: the domain, its cache and its pending uploads are kept, and only the connection
+restarts.
 
 A `set` of the host, port, user or identity, or of an option that runs the collect connection,
 can leave the location's old account or key behind, and with it keychain items the location
@@ -284,9 +304,10 @@ location as it was: `unmount` leaves the domain, its cache and the connection, a
 nothing. A domain that outlives a saved `unmount` is removed by the next one.
 
 `unmount` removes the domain in the system's remove-all mode, which takes every cached file and
-every change not uploaded yet with it. So it refuses while uploads are pending, unless `--force`,
-as `remote-path` does ([`set`](#set)): an upload the agent has in flight, or a change in the
-domain's pending set, which the system offers again on its own schedule ([offline](offline.md)).
+every change not uploaded yet with it. So it counts the unsent changes as `set` does
+(`unsentChanges`) and refuses while there are any, unless `--force`, as `remote-path` does
+([`set`](#set)): an upload the agent has in flight, or a change in the domain's pending set, which
+the system offers again on its own schedule ([offline](offline.md)).
 A forced `unmount` prints how many changes were lost, with no `-v`.
 
 ### `status`
@@ -304,7 +325,8 @@ stored, the last error names the item and the `sshdrive auth` that stores it
 `pin` has the same effect as the Finder context-menu action ([pinning](pinning.md)). In `pins`, a
 marker kept through a move to another server, for a path the new server has not been seen to
 have, reads "(waiting for its path on the server)" and counts nothing, and `--json` carries it as
-`awaitingPath` ([pinning](pinning.md#where-markers-live)).
+`awaitingPath` ([pinning](pinning.md#where-markers-live)). A waiting row keeps its type and the old
+server's size, so `StatusIndexReader.pinEntry` leaves every waiting row out of its counts.
 
 ### `logs`
 
@@ -316,14 +338,18 @@ absolutely because zsh has a `log` builtin.
   line naming us. Everything the system decides about a domain is logged by fileproviderd under
   Apple's subsystem and never reaches ours.
 - **A `<name>` narrows our half and leaves fileproviderd's whole.** Every line of ours about a
-  location carries its identifier, the agent's and the extension's alike, and a named query
-  matches the identifier. The display name is not matched on its own, since `CONTAINS[c]` finds
-  it inside other words and a one-letter nickname is in nearly every line. It is matched only in
+  location starts with its identifier, written `privacy: .public`, the agent's and the extension's
+  alike, and a named query matches the identifier. A type that logs for one location is handed the
+  identifier (`RemoteWriter`, `ServerProbe.run`, `HandleSink`, `SFTPClient.Configuration.label`,
+  `SSHResolving.resolve`, `IdentityAgentCheck.probe`): a line without it is one the named query
+  drops. `LocationLogScenarios` holds captured lines to `LogQuery.shows` on Linux; on Darwin `Log.*`
+  never reaches a capture. The display name is not matched on its own, since `CONTAINS[c]` finds it
+  inside other words and a one-letter nickname is in nearly every line. It is matched only in
   `extension instance for <name> started`: a build before 0.1.19 logs that line with the display
   name and no identifier, and the log keeps what such a build wrote. fileproviderd prints domain
   identifiers obfuscated (`uuid:63...0B`), so a predicate naming one matches none of its lines.
-  Lines about the agent as a whole - its start and exit, the login item, sleep and wake, the
-  network path, `doctor` - name no location and appear only without a `<name>`.
+  Lines about the agent as a whole - its start and exit, the login item, sleep and wake, the network
+  path, `doctor` - name no location and appear only without a `<name>`.
 - **`--info` is always passed**, because `log show` hides the info level and most of the
   transport's detail is there.
 - `logs` asks the agent only which location a `<name>` means, and falls back to matching the
@@ -625,13 +651,19 @@ pieces of evidence exist:
   checks the connection - can read it. That connection alone runs at `DEBUG1`; the version is
   taken from its stderr and the `debug1:`/`debug2:`/`debug3:` lines are stripped before the exit
   classifier or `add`'s message sees them, so the higher level changes no decision. The string is
-  kept in `capabilities.json` beside the probe.
+  kept in `capabilities.json` beside the probe. `ssh` ends every stderr log line with CRLF, and in
+  Swift `"\r\n"` is one `Character`, so `split(separator: "\n")` finds no separator in `ssh -v`
+  output and the first value read off the transcript takes the rest of it along; the lines are
+  split after the line endings are normalised on unicode scalars (`SSHMaster.lines(of:)`,
+  [measured](../quirks/servers.md#stderr-lines-end-crlf)).
 - **The SFTP extension fingerprint**, free on every connection. OpenSSH's `sftp-server`
   advertises a long list including `fsync@openssh.com` and `lsetstat@openssh.com`
   ([measured](../quirks/servers.md#openssh-advertises-the-full-set)). Go's `pkg/sftp`, which is
   what a Tailscale SSH node answers with, advertises exactly `hardlink@openssh.com`,
   `posix-rename@openssh.com` and `statvfs@openssh.com`
-  ([measured](../quirks/servers.md#go-pkg-sftp-advertises-three)).
+  ([measured](../quirks/servers.md#go-pkg-sftp-advertises-three)). A set that is exactly those
+  three reads as Go `pkg/sftp`; one holding any extension only OpenSSH's `sftp-server` has shipped,
+  `fsync`, `lsetstat` or `limits` among them, reads as OpenSSH's (`AgentCore/ServerSoftware.swift`).
 
 `status` prints what the two can say on a `server software` line (`Tailscale   SFTP: Go
 pkg/sftp`), and no line at all when they can say nothing, rather than "unknown". "Not OpenSSH"
@@ -716,8 +748,7 @@ Rules that keep the format stable:
 
 ### `--json`
 
-`--json` emits the same data: an array of `{feature, level, best, glyph, upgrade, note}` objects,
-the probe timestamp, the optimal and total counts, whether the probe was cached, the server
-software, and `sftpExtensions`. `sftpExtensions` is **every** name the server advertised in
-`SSH_FXP_VERSION`, in the order sent, not only the five the levels depend on - so a line saying
+`--json` emits the same data, encoded by `CapabilityReport.asJSON`
+(`AgentCore/CapabilityReport.swift`). Its `sftpExtensions` is **every** name the server advertised
+in `SSH_FXP_VERSION`, in the order sent, not only the five the levels depend on - so a line saying
 the server did not advertise `fsync@openssh.com` can be checked from the user's own machine.

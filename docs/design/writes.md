@@ -53,10 +53,15 @@ Either way the refusal arrives as a bare `FAILURE` ([the SFTP client](sftp.md)).
     item ([measured](../quirks/macos.md#create-collision-is-settled-by-a-rename)).
 
 **Servers whose plain `rename` overwrites.** Servers that are not OpenSSH may overwrite. The probe
-tests this once, in the location root ([measured](../quirks/servers.md#rename-semantics-vary));
-where it overwrites, every create and rename gets an `lstat` preflight instead, and `status` shows
-the cost ([the CLI](cli.md)). `sshdrive set <name> create-check lstat` forces the preflight on a
-server the user does not trust on this point.
+(`probeRenameSemantics`) tests this each time a location's runtime starts, by creating two files in
+the location root, renaming one onto the other and removing both
+([measured](../quirks/servers.md#rename-semantics-vary)); where it overwrites, every create and
+rename gets an `lstat` preflight instead, and `status` shows the cost ([the CLI](cli.md)).
+`sshdrive set <name> create-check lstat` forces the preflight on a server the user does not trust
+on this point.
+
+Every start therefore writes into the location root, so the next sweep of any window reports the
+root and tier 0 lists it.
 
 ## Replacing
 
@@ -137,10 +142,14 @@ So every path with an upload in flight sits in a per-location **in-flight set**:
   check runs against the first's result rather than racing it.
 
 A [conflict copy](#conflicts) is a name of ours as well. Its path joins the set before the rename
-that places it and leaves once the copy's row is written. In between, the name is on the server
-with no row, and a listing that reached it - the one a helper event asks for within a second of
-the rename - would write a row of its own under a new identifier. The copy's row would then be a
-second row at that path, which the index refuses, and the save would fail `.cannotSynchronize`.
+that places it and leaves once the copy's row is written or has failed: `RemoteWriter` takes each
+candidate name into the set before placing it and keeps the one it used, and
+`LocationRuntime.recordConflictCopy` releases it. In between, the name is on the server with no
+row, and a listing that reached it - the one a helper event asks for within a second of the
+rename - would write a row of its own under a new identifier. The copy's row would then be a
+second row at that path, which the index refuses (`UNIQUE constraint failed: items.path`), and the
+save would fail `.cannotSynchronize`; retried before any listing had recorded the remote version,
+it would make a second conflict copy of the same edit.
 
 ## Conflicts
 
@@ -249,7 +258,7 @@ as well:
 | On disk | On the server | Answer |
 |---|---|---|
 | a dataless file | nothing | no item: the system removes the placeholder |
-| anything else | nothing | the ordinary create, under the identifier of a row still at the path |
+| anything else | nothing | the ordinary create, under the identifier of a row still at the path, since a new one would fail on the unique path |
 | a dataless file | another kind of item, or a name the Mac is not shown | no item: the system removes the placeholder |
 | anything else | another kind of item, or a name the Mac is not shown | the disk's item as a conflict copy, which is the answer |
 | a directory | a directory | the server's item |
@@ -260,8 +269,11 @@ as well:
 | a link to the server link's target | a link | the server's item |
 | a link to another target | a link | a conflict copy of the disk's link, then the server's item |
 
-No item is an answer for a reimported item only: the extension fails any other create the agent
-answers with nothing as `.serverUnreachable`, so the system offers it again rather than delete it.
+No item is an answer for a reimported item only: the extension (`ProviderService`) fails any other
+create the agent answers with nothing as `.serverUnreachable`, so the system offers it again rather
+than delete it. `SystemModel` settles a create's reply as the system does (`CreatedItem`): an item
+replaces the disk's, `shouldFetchContent` fetches it, and no item takes it off the disk; a model
+that read no item as `.noSuchItem` would leave the placeholder in the mount with an upload error.
 A contents URL the extension cannot open fails the create the same way before the agent is asked:
 sent on without its bytes, a downloaded file would read as dataless and, with nothing on the
 server, be removed from disk.

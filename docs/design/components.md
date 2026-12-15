@@ -10,21 +10,13 @@ Two words are used strictly on these pages. **The agent** is SSH Drive's own bac
 
 ## Bundle layout
 
-```
-SSH Drive.app                          (LSUIElement agent app, Developer ID signed, notarized)
-├── Contents/MacOS/SSH Drive           host process: the background agent (SSH, SFTP, index,
-│                                      change detection, eviction, XPC server)
-├── Contents/MacOS/sshdrive            the CLI (symlinked into PATH by the Homebrew cask)
-├── Contents/MacOS/sshdrive-askpass    SSH_ASKPASS program: relays ssh's prompts to the agent
-│                                      (secrets.md)
-├── Contents/PlugIns/SSHDriveFileProvider.appex
-│                                      File Provider extension: a thin XPC client of the agent
-├── Contents/Resources/helper/sshdrive-helper-<ver>-<os>-<arch>
-│                                      static remote helper binaries + sha256 manifest
-│                                      (change-detection.md, tier 2)
-└── Contents/Library/LaunchAgents/org.shirls.sshdrive.agent.plist
-                                       registered via SMAppService.agent
-```
+`project.yml` declares the bundle, and its header comment draws the tree. The agent is the
+bundle's main executable, `Contents/MacOS/SSH Drive`, so it is the process that can carry the
+provisioning profile ([entitlements](#entitlements)). The CLI and askpass sit beside it in
+`Contents/MacOS`, and the Homebrew cask links the CLI into `PATH`. The remote helper's static
+binaries ship with a sha256 manifest in `Contents/Resources/helper/`
+([change detection](change-detection.md), tier 2). The launchd plist has to be at
+`Contents/Library/LaunchAgents/<label>.plist`, because that is where `SMAppService.agent` looks.
 
 ## The shared package
 
@@ -99,27 +91,23 @@ The cost is that the mount depends on the login agent being enabled ([the extens
 
 ## Shared state
 
-The app-group container is `~/Library/Group Containers/RWGDZAYBM8.org.shirls.sshdrive/`:
+The app-group container is `~/Library/Group Containers/RWGDZAYBM8.org.shirls.sshdrive/`. The
+paths in it are declared by `Packages/SSHDriveCore/Sources/Config/GroupContainer.swift`.
 
-```
-config.json                  schema version, the install's macId (writes.md), locations (no secrets)
-domains/<location-id>/
-    index.sqlite             path <-> identifier map, versions, last-fetch times, pins, xattrs
-                             (written only by the agent; read by the agent and the extension,
-                             extension.md)
-    index.sqlite.bak         the agent's periodic backup of the index, restored into the live
-                             database when the index is corrupt (item-index.md)
-    index.sqlite.reconciling while a restore or a rebuild is under way: the reconcile walk it
-                             owes, until the index's own flag holds that (item-index.md)
-    index.sqlite.bak.restoring
-                             during a restore: the copy of the backup that goes in, with the
-                             reconcile flag set (item-index.md)
-    pins.json                write-only copy of the pin markers, read only to restore them
-                             after a rebuild (pinning.md, item-index.md)
-    reader-state.json        the extension's last word on its read-only reader; the one file
-                             the extension writes here (extension.md)
-    capabilities.json        cached server probe (cli.md)
-```
+`config.json` holds the schema version, the install's `macId` ([writes](writes.md)) and the
+locations, and never a secret. Each location has a directory `domains/<location-id>/`:
+
+- `index.sqlite` is written only by the agent and read by the agent and the extension
+  ([the extension](extension.md)). Beside it are the agent's periodic backup, `index.sqlite.bak`,
+  restored into the live database when the index is corrupt, and two files that exist only while
+  a recovery is under way: `index.sqlite.reconciling`, the reconcile walk a restore or a rebuild
+  owes until the index's own flag holds it, and `index.sqlite.bak.restoring`, the copy of the
+  backup that goes in with the reconcile flag set ([the index](item-index.md)).
+- `pins.json` is a write-only copy of the pin markers, read only to restore them after a rebuild
+  ([pinning](pinning.md), [the index](item-index.md)).
+- `reader-state.json` is the extension's last word on its read-only reader, and the one file the
+  extension writes there ([the extension](extension.md)).
+- `capabilities.json` caches the server probe ([the CLI](cli.md#the-probe)).
 
 A `domains/<location-id>/` directory whose id `config.json` no longer names is deleted when the
 agent starts: `remove --keep-files` leaves it behind, and so does a stranded domain the agent

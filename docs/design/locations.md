@@ -73,12 +73,19 @@ domain in place, mount directory included
 nothing is re-fetched, and a pending upload stays pending and still flushes. So `set nickname`
 is neither refused nor cache-dropping ([the CLI](cli.md)).
 
+The same `add(domain)` runs on every location start, and it can report `NSCocoaErrorDomain` 4099
+("connection to com.apple.FileProvider was invalidated") after the call has landed
+([measured](../quirks/macos.md#add-domain-may-report-4099-after-landing)). The domain list is the
+authority: the agent's `addDomain` re-reads `NSFileProviderManager.domains()` and fails only when
+the domain is not there under its name.
+
 A manager made with `NSFileProviderManager(for:)` keeps the domain object it was given, and a
 `disconnect(reason:options:)` through it registers the domain again under that object's
-`displayName`: one made from the identifier alone renames the mount to `SSHDrive-<UUID>` until the
-next `add(domain)` ([measured](../quirks/macos.md#manager-keeps-its-domain-objects-display-name)).
-So the agent makes every manager from the system's own domain, out of
-`NSFileProviderManager.domains()`, which carries the nickname.
+`displayName`: one made from the identifier alone renames the mount to `SSHDrive-<UUID>`, a
+`reconnect()` through it keeps that name, and only the next `add(domain)` brings the nickname back
+([measured](../quirks/macos.md#manager-keeps-its-domain-objects-display-name)). So the agent makes
+every manager from the system's own domain, out of `NSFileProviderManager.domains()`, which carries
+the nickname (`FileProviderReplica.manager` in `Apps/Agent/FileProviderReplica.swift`).
 
 ## Reusing `~/.ssh/config`
 

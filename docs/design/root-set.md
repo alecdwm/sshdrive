@@ -14,19 +14,22 @@ browsed.
 | `viewed` | every directory the extension has been asked to enumerate | the 256-entry cap evicts it |
 
 Every root is a directory: a `readdir`, a `find -maxdepth 1` and an inotify watch are all done to
-a directory. A pinned file is never a root. It is kept current by the listing of the directory it
-sits in, which is a `holdsPin` root. A pinned directory gives its parent the same reason, because
-its own recursive watch starts inside it: its deletion or rename shows only in the parent's
-listing. The location root sits in nothing, so a pin on it is the one pin with no `holdsPin`.
+a directory. A file as a root would be refused by tier 0 on every cycle, get no helper watch, and
+have its deletion missed by the sweep, so a pinned file is never a root. It is kept current by
+the listing of the directory it sits in, which is a `holdsPin` root. A pinned directory gives its
+parent the same reason, because its own recursive watch starts inside it: its deletion or rename
+shows only in the parent's listing. The location root sits in nothing, so a pin on it is the one
+pin with no `holdsPin`.
 
-`materialized` and `viewed` are rows in the `roots` table. `pinned` and `holdsPin` are not stored:
-they are read from the pin markers ([pinning](pinning.md)) whenever the set is built, so they follow
-every change to a pin - an unpin, a deletion, which takes the marker with its row, a rename the
-helper reports - with no write of their own. A marker that waits for its path after a server move
-gives neither reason until a listing finds the path ([pinning](pinning.md#where-markers-live)). A
-deleted item's row takes its `roots` rows with it. A row with any other reason counts for nothing
-and goes at the next refresh of the set, which every cycle starts with; an index written by 0.1.17
-or earlier holds a `pinned` one for every pin.
+`materialized` and `viewed` are rows in the `roots` table. `pinned` and `holdsPin` are not
+stored: they are read from the pin markers ([pinning](pinning.md)) whenever the set is built
+(`RootSet(stored:markers:directoryPins:)`), so they follow every change to a pin - an unpin, a
+deletion, which takes the marker with its row, a rename the helper reports - with no write of
+their own. A marker that waits for its path after a server move gives neither reason until a
+listing finds the path ([pinning](pinning.md#where-markers-live)). A deleted item's row takes its
+`roots` rows with it. A row with any other reason counts for nothing and goes at the next refresh
+of the set, which every cycle starts with; an index written by 0.1.17 or earlier holds a `pinned`
+one for every pin.
 
 A directory a recursive pin watch covers is never added as `viewed`, `materialized` or
 `holdsPin`: the watch already walks it. A directory at or under an exclusion inside the pin is not
@@ -59,11 +62,12 @@ each would stay a polled root for good: one `readdir` per minute per directory a
 
 The viewed set holds at most **256** directories per location and evicts the least recently
 enumerated. The order is a count the index keeps, not a clock: each enumeration takes the next
-number and stores it in the row (`roots.seen_order`), and the count is read back from the table
-when the index opens. So the order holds across an agent restart, a reboot and a
-[restore](item-index.md#restore), and no step of the wall clock reorders it, where one an hour
-back would make every directory enumerated in that hour the first to go. The wall-clock time of
-the enumeration is stored beside it (`roots.last_seen`) for `debug roots` to show.
+number and stores it in the row (`roots.seen_order`), and the count is read back from the table when
+the index opens and after every restore (`IndexWriter.nextRootOrder`). So the order holds across an
+agent restart, a reboot and a [restore](item-index.md#restore), and no step of the wall clock
+reorders it, where one an hour back would make every directory enumerated in that hour the first to
+go. The wall-clock time of the enumeration is stored beside it (`roots.last_seen`) for `debug roots`
+to show.
 
 ## Rotating `materialized` at tier 0
 
@@ -92,12 +96,12 @@ cycle ([change detection](change-detection.md#reconnect)).
 
 A deletion is only visible as an absence in the listing of the directory it was in. When the agent
 lists a directory the server no longer has - a root in a tier 0 cycle or in the catch-up sweep
-([change detection](change-detection.md#reconnect)), a directory a sweep or the helper reported -
-it lists the nearest ancestor the server does have instead, one level up at a time; the location
-root always answers. That listing goes through the mass-deletion guard like any other, and the
-deletion takes the row's `roots` rows and its pin marker with it. A root whose row is not a
-directory - a directory the server replaced with a file - is listed through its parent the same
-way.
+([change detection](change-detection.md#reconnect)), a directory a sweep or the helper reported - it
+lists the nearest ancestor the server does have instead, one level up at a time
+(`reconcileNearest`); the location root always answers. That listing goes through the mass-deletion
+guard like any other, and the deletion takes the row's `roots` rows and its pin marker with it. A
+root whose row is not a directory - a directory the server replaced with a file - is listed through
+its parent the same way.
 
 At tiers 1 and 2 a root's deletion is an event of the directory it sat in: a `find` of a root that
 has gone prints nothing, and the root's own watch says only that it went. That is why the

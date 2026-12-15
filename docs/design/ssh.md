@@ -101,6 +101,11 @@ travels over the socket, and the master's session already carries every override
 never speaks to the server, so it sees no banner and no version
 ([measured](../quirks/servers.md#mux-client-never-sees-the-server)).
 
+An SFTP channel is a mux client like any other (`ssh $MUX -s <host> sftp`), and the wire client
+([sftp](sftp.md)) reads and writes the same `ByteStream` an exec channel hands over, defined once in
+`SSHProcess`, which `SFTP` depends on. `SFTPSubprocess`, which spawns an `ssh` of its own, is used
+only by tests.
+
 A mux client that exits before its channel opened is always **master lost**, never an
 authentication failure. It costs a reconnect, never the location: the agent runs `-O check`; a
 failing check drops the master and reconnects through the breaker ([offline](offline.md)), a
@@ -146,9 +151,17 @@ user action.
 ## Exit classification
 
 stderr is kept for `sshdrive status` in every case. Each child's stderr is read on a thread of its
-own, and an exit can be seen before that thread has read the lines `ssh` wrote just before it,
-which are the ones the class rests on. So every read of stderr first takes what the pipe still
-holds: once the exit is seen, a classification has everything `ssh` wrote.
+own (`StderrCollector`), and an exit can be seen before that thread has read the lines `ssh` wrote
+just before it, which are the ones the class rests on. Read from the thread's buffer alone, a
+first-pass master's `Permission denied (publickey,password).` is an empty stderr, which is
+transient, and `add` stops with "The connection failed (transient)." instead of trying the key
+agent; a mux client's `Control socket connect(…): No such file or directory` is nothing, so the
+probe of a dead master answers inconclusive rather than that the connection died; and a refused
+session (`session request failed`) reads as master lost. So `text` first takes whatever the pipe
+still holds, without waiting and under the lock the thread reads under: once the exit is seen, a
+classification has everything `ssh` wrote. Waiting for end of file instead would not do, because
+it comes only once every holder of the write end has closed it, and the `ProxyCommand` hops and
+the askpass a master starts hold it as well as the master.
 
 | What happened | Classified as | What follows |
 |---|---|---|
@@ -173,7 +186,9 @@ record of the prompts it served that `ssh`, never by stderr: `Permission denied
 
 - One SFTP channel carries metadata (`stat`, `readdir`, `rename`, small files); a second carries
   bulk downloads and uploads, so a long transfer never blocks a listing.
-- Exec channels are opened per command.
+- Exec channels are opened per command. A sweep spends half a second on one and gives it back;
+  the helper's stream holds one for the life of the connection, so tier 2 needs a channel it can
+  hold, not merely open (`ChannelBudget.allowsPersistentExecChannel`).
 - The agent holds at most five per location: two SFTP, the helper stream, a sweep, a probe or
   delete walk. A server's default `MaxSessions` of 10 usually suffices.
 
@@ -195,13 +210,14 @@ A failed open is evidence about `MaxSessions` only if the master is alive, and o
 so in its own words ([measured](../quirks/servers.md#a-dead-master-is-not-a-refusal)). `ssh` fails
 a channel open just as readily because the master has gone (`Control socket connect: No such file
 or directory`, `mux_client_hello_exchange: … Broken pipe`, or nothing at all), and a handshake can
-stall on a master that is fine. So a failed open is one of three things:
+stall on a master that is fine. So a failed open is one of three things (`ChannelProbeVerdict`):
 
 - **refused**: `session request failed` or `administratively prohibited`, on a master that is still
   running. A fact about the server, and the only answer that is cached;
 - **the connection died**: the master is gone, or stderr names a dead socket, pipe or link. The
   probe **records nothing** and fails the connect attempt, so the breaker ([offline](offline.md))
-  tries again;
+  tries again. Recorded, one connect attempt in a bad moment would be a "MaxSessions 1", and the
+  location would lose its exec channel, its remote identity, the sweep and the helper with it;
 - **inconclusive**: anything else on a running master - a handshake that missed its 10 s deadline,
   empty stderr, wording nobody here has seen. The connection runs on the channels it did get,
   nothing is cached, and the budget is asked again on that connection 30 s later, doubling to 10
@@ -225,7 +241,10 @@ included - two channel opens is all a wrong "MaxSessions 1" costs to correct.
 `debug transport reprobe` forgets the cache outright, and so does a `set` that moves the location
 to another server or account, with everything else `capabilities.json` holds about the old server
 ([cli](cli.md#set)): kept, a full budget would be believed on a new server with `MaxSessions 2`,
-where the bulk channel opens too.
+where the bulk channel opens too, and the location would run on three channels until the third
+failed. The move leaves the file only the server version its own collect connection read from the
+new server (`CapabilityCache.forgetServer`); a collect connection that did not authenticate stores
+no version, since the location never moved to the server it tried.
 
 The one `ssh` that can read the server's identification string is the collect connection
 ([secrets](secrets.md)). It alone runs at `LogLevel=DEBUG1`, reads the string once for the
@@ -237,7 +256,7 @@ before the exit classifier or `add`'s message sees them
 
 | `MaxSessions` | What changes |
 |---|---|
-| 2 | The bulk SFTP channel is dropped and transfers share the metadata channel under the scheduler ([sftp](sftp.md#transfer-scheduling)). The helper gets the one exec channel; the 30-minute insurance sweep stops it, sweeps on the same channel and restarts it, since the sweep covers what the restart would miss ([measured](../quirks/servers.md#max-sessions-two-leaves-one-spare)). |
+| 2 | The bulk SFTP channel is dropped and transfers share the metadata channel under the scheduler ([sftp](sftp.md#transfer-scheduling)). The one spare channel is the exec channel, and the probe and the sweep take it in turns, the 30-minute insurance sweep included, so the helper, which would hold it for good, is refused and the location runs at sweep ([measured](../quirks/servers.md#max-sessions-two-leaves-one-spare)). |
 | 1 | No exec channel at all. The location is SFTP-only in every respect (`poll`, no `id`, no helper) and the probe records nothing beyond the SFTP extensions. |
 
 `status` shows the limit and the levels it forced.
@@ -296,21 +315,34 @@ stored, because a second `waitpid` answers `ECHILD`. A lone process that has alr
 is never signalled, since its pid may already name another process; a process group is, because
 its leader's exit says nothing about the members it left behind.
 
-Every one of them also starts with no signal blocked and every signal at its default action. A
+Every one of them also starts with no signal blocked and every signal at its default action, as a
+session sshd starts does (`Spawn.run` sets `POSIX_SPAWN_SETSIGMASK` and `POSIX_SPAWN_SETSIGDEF`). A
 child otherwise inherits the mask of the thread that spawns it, and a libdispatch worker blocks
-nearly every signal; it also inherits every signal the agent ignores, and the agent ignores
-SIGTERM to take it on a dispatch source. `ssh` neither unblocks a signal nor handles one it starts
-out ignoring, so a TERM would reach none of them
-([measured](../quirks/macos.md#spawned-child-inherits-blocked-and-ignored-signals)).
+nearly every signal, SIGTERM and SIGCHLD among them; it also inherits every signal the agent
+ignores, and the agent ignores SIGTERM to take it on a dispatch source. `ssh` neither unblocks a
+signal nor handles one it starts out ignoring, so the TERM `Spawn.terminate` sends first would
+reach no master and no mux client, and a shell started with SIGCHLD blocked may never reap a
+child ([measured](../quirks/macos.md#spawned-child-inherits-blocked-and-ignored-signals)). `ps` on
+macOS shows neither state, so the check is a signal that should kill.
 
 And every one of them holds its own stdin, stdout and stderr and no other descriptor of the
-agent's: the spawn names those three, and everything it does not name is closed in the child
-(`POSIX_SPAWN_CLOEXEC_DEFAULT`). Otherwise a child inherits every descriptor open at the moment it
-is spawned: our ends of other channels' pipes, and both ends of a pipe another thread is setting
-up for a child of its own. A pipe end held by a second child keeps the pipe open for as long as
-that child runs, so a channel's end of file, or the end of the input written to it, waits for a
-process that has nothing to do with it. `ssh` closes what it inherits as it starts, but a login
-shell keeps it, and so does whatever its rc files leave running.
+agent's. Otherwise a child inherits every descriptor open at the moment it is spawned: our ends of
+other channels' pipes, and both ends of a pipe another thread is setting up for a child of its own.
+A pipe end held by a second child keeps the pipe open for as long as that child runs, so a
+channel's end of file waits for a process that has nothing to do with it, `Spawn.capture` holds
+its caller for the 5 s it gives its readers, and closing a channel's stdin does not end the
+child's input. `ssh` closes what it inherits as it starts, but a login shell keeps it, and so does
+whatever its rc files leave running, and so do the server model's shells and sleepers.
+
+- On Darwin the spawn sets `POSIX_SPAWN_CLOEXEC_DEFAULT`, which closes in the child everything the
+  file actions do not name, the standard three included. A standard descriptor the child shares
+  with the agent - a master's stdout, the stderr of a child that does not pipe it - is named with
+  `posix_spawn_file_actions_addinherit_np`, and only while the agent has it open, because naming
+  a closed one fails the spawn.
+- On Linux, where only the tests run, the file actions end in
+  `posix_spawn_file_actions_addclosefrom_np(3)` (glibc 2.34 or later). `pipe2(O_CLOEXEC)` would
+  cover `Spawn`'s own pipes and nothing the process opened elsewhere, and `FD_CLOEXEC` set after
+  `pipe` leaves a window another thread can spawn in.
 
 ## Dead connections
 
@@ -343,6 +375,10 @@ delivers on a dispatch queue (`IONotificationPortSetDispatchQueue`): the agent p
 thread in `dispatchMain()`, which never runs the main run loop, so a source added to it
 registers and is never called
 ([measured](../quirks/macos.md#main-run-loop-source-is-never-serviced-under-dispatch-main)).
+Without the messages the masters are not dropped before a sleep, nothing checks them after it,
+and a helper whose TCP connection survives the sleep is killed by its own wrapper after 60 s
+without a heartbeat. Only a real sleep shows the delivery works
+([testing](testing.md#what-stays-a-manual-check)).
 
 ## The binary is `/usr/bin/ssh`
 
@@ -351,6 +387,9 @@ for what `ssh` runs (`ProxyCommand` tools, `Match exec` scripts), never for choo
 Homebrew OpenSSH earlier in `PATH` is a different program, with different config keywords and
 without Apple's `UseKeychain` patch, so it refuses the agent's own `-o UseKeychain=no`. Picking it
 would make "works in the terminal" and "works from the agent" two different questions.
+Upstream OpenSSH rejects the keyword outright (9.6 on Linux exits `Bad configuration option:
+usekeychain`), so the Linux suite runs no real `ssh` with the agent's command line; `FakeSSH`
+ignores the keyword.
 
 The cost, a config keyword Apple's build rejects, is caught at `add` ([locations](locations.md)).
 `sshdrive show` prints the binary and its version.
@@ -390,13 +429,13 @@ supplies its own hop, recursively for a multi-hop chain:
   `ssh://[user@]host[:port]`, and `ssh -G` prints the last hop of a chain in the first form and
   every hop before it as it was written
   ([measured](../quirks/servers.md#ssh-g-normalises-only-the-last-jump-hop)), so a URI reaches the
-  chain builder from any position but the last. In a URI the user runs to the first `@`, loses a
-  `;` parameter and is percent-decoded, the host is a hostname or an IPv4 address, and a path is
-  refused; in the plain form the user runs to the last `@`, the host to the first `:`, and an empty
-  port is none. In either form a port is a number or a service name, looked up in the Mac's
-  services database as `ssh` looks it up (`bastion:ssh` is port 22). A hop `ssh` accepts and the
-  agent cannot read is refused with `Cannot parse the jump host "<hop>"` rather than guessed at: a
-  user that decodes to bytes that are not UTF-8.
+  chain builder from any position but the last, and `JumpHop.parse` reads both forms. In a URI
+  the user runs to the first `@`, loses a `;` parameter and is percent-decoded, the host is a
+  hostname or an IPv4 address, and a path is refused; in the plain form the user runs to the last
+  `@`, the host to the first `:`, and an empty port is none. In either form a port is a number or
+  a service name, looked up in the Mac's services database as `ssh` looks it up (`bastion:ssh` is
+  port 22). A hop `ssh` accepts and the agent cannot read is refused with `Cannot parse the jump
+  host "<hop>"` rather than guessed at: a user that decodes to bytes that are not UTF-8.
 - **A decoded `,` splits the last hop.** `ssh -G` prints a last hop written
   `ssh://a%2Cb@bastion` as `a,b@bastion`, which is also what it prints for the two-hop chain
   `a,b@bastion`. The agent has only the printed value, cannot tell the two apart, and builds the
@@ -455,7 +494,7 @@ from the NUL-separated records between the two sentinels.
 | Closing sentinel | EOF is not a reliable end: an rc file that leaves a background child holding stdout (a version-manager update check, a `(… &)` fetch) keeps the pipe open. The agent stops at the closing sentinel and kills the shell's process group; only a snapshot with no closing sentinel by the timeout has failed |
 | Absolute paths, `;`, quoted arguments with no variables | The only syntax every shell parses the same way |
 | stdin from `/dev/null` | An rc file that reads input or `exec`s tmux would otherwise hang until the timeout |
-| A session of its own (`POSIX_SPAWN_SETSID`) | A group of its own for the kill, and no controlling terminal, as under launchd. An interactive shell in a group of its own on a terminal calls `tcsetpgrp` to take it, and the `SIGTTOU` that raises stops the shell until the timeout: an agent, or a `swift test`, started from a terminal would otherwise never get a snapshot |
+| A session of its own (`Spawn.run(newSession:)`, which is `POSIX_SPAWN_SETSID`) | A group of its own for the kill, and no controlling terminal, as under launchd. An interactive shell in a group of its own on a terminal calls `tcsetpgrp` to take it, and with every signal at its default action the `SIGTTOU` that raises stops the shell until the timeout: an agent, or a `swift test`, started from a terminal or under `script` would otherwise never get a snapshot. It never goes with `POSIX_SPAWN_SETPGROUP`, which a session leader cannot use: the spawn would fail |
 
 csh and tcsh accept `-l` only as the sole flag, so for them the snapshot runs the same commands
 under `<shell> -ic`: interactive but not login, which reads `.cshrc`/`.tcshrc` and misses a `PATH`

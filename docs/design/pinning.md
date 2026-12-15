@@ -34,7 +34,8 @@ inside a kept folder.
 
     1. **Exact path.** `pin` and `unpin` act on exactly the path named, never on an ancestor.
     2. **A change clears what is beneath it.** Any change to a path's explicit state first deletes
-       every explicit state beneath it - setting `pinned`, setting `excluded`, or removing either.
+       every explicit state beneath it - setting `pinned`, setting `excluded`, or removing either -
+       silently, whether the change came from the CLI or from Finder.
        A subtree's state is always "whatever the changed ancestor says", as if nothing below had
        ever been pinned or excluded.
     3. **Minimal markers.** A request is "make this kept" or "make this not kept", and the handler
@@ -98,9 +99,11 @@ Markers live in the index (`pin_state`), which is the only authority. `pins.json
 healthy. Every pin change, from the CLI or from Finder, is one XPC call to the agent, so there is
 one writer and no second store to keep in sync.
 
-A `pins.json` write that fails is logged at error level, and `status` shows it until a write
-succeeds: the reconcile walk after a restore takes the markers from this file ([item
-index](item-index.md#restore)), so an old copy would bring back old markers. The next marker change
+A `pins.json` write that fails is logged at error level, and the same failure again at debug level
+so that a retry every five minutes does not fill the log. `status` shows it until a write succeeds
+(`pinsSidecarFailure`, carried as `pinsCopy` in `status --json`): the reconcile walk after a restore
+takes the markers from this file ([item index](item-index.md#restore)), so a copy older than the
+index would bring back markers the user cleared and lose ones they set. The next marker change
 writes the whole list again, and so does every eviction pass while the failure lasts, whatever the
 cache TTL. The failure is held in memory only: after an agent restart, the next marker change is the
 next write.
@@ -126,10 +129,11 @@ the first listing of its folder - Finder opening it, the download of a pinned fo
 change detection. A marker whose path the new server does not have simply waits, as long as that
 lasts. While it waits the root set does not watch for it and no listing is made for it; `status`
 lists the path under "not shown", `pins` shows the marker as "waiting for its path on the server"
-and counts nothing for it, and `pins.json` keeps it. `pin`, `unpin` and `debug policy` change it
-like any other marker, without asking the server, and a cleared one goes. An item created or moved
-to the path from the Mac takes its place once the server has made the create or the move: what is
-there is a new item, with no marker. A create or move the server refuses leaves the marker waiting.
+and counts nothing for it ([the CLI](cli.md#pin-unpin-pins)), and `pins.json` keeps it. `pin`,
+`unpin` and `debug policy` change it like any other marker, without asking the server, and a cleared
+one goes. An item created or moved to the path from the Mac takes its place once the server has made
+the create or the move: what is there is a new item, with no marker. A create or move the server
+refuses leaves the marker waiting.
 
 ## How a pin takes effect
 
@@ -162,7 +166,9 @@ build one on the declarative `contentPolicy`:
     The descendants are required. `contentPolicy` is inherited by the system, but `userInfo.kept`,
     the badge and the capabilities are per item and cached until that item's own metadata version
     moves; bumping the pinned folder alone would leave every file inside it offering the wrong menu
-    entries. Descendants the index has never seen need nothing: their rows are created with the
+    entries. Because the change first cleared every explicit state beneath it, every descendant
+    takes the changed row's kept value, so the rewrite writes one value and walks no ancestors per
+    row. Descendants the index has never seen need nothing: their rows are created with the
     right state when first listed. The cost is O(subtree) rows and anchors per pin change, the same
     order as a directory rename.
 

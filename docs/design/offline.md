@@ -56,7 +56,9 @@ writable. A domain is disconnected only while retrying is pointless until the us
 - the server's host key changed, or is not in `known_hosts` (`hostKeyFailed`);
 - the location's root resolves somewhere other than the path recorded for it (`rootChanged`,
   [security](security.md#the-root-is-canonical-and-verified));
-- the agent is missing, which the extension handles itself ([extension](extension.md)).
+- the agent is missing, which the extension handles itself ([extension](extension.md)):
+  `disconnect(reason:options:)` works from inside the extension
+  ([measured](../quirks/macos.md#disconnect-works-from-the-extension)).
 
 The agent disconnects with `.temporary` and the sentence `sshdrive status` gives for the same
 stop: the breaker's, or the unstored-secret advice, for a refused password, with the location's
@@ -88,9 +90,9 @@ for that trigger to exist. `sshdrive status` carries the explanation in that cas
 
 The domain is reconnected by:
 
-- **a connection coming up.** `reconnect()` is a step of the reconnect sequence, ahead of
-  `signalErrorResolved`, and offers the saves the system held while the domain was disconnected
-  at once: the first arrived 0.1 s after it
+- **a connection coming up.** `reconnect()` is a step of the reconnect sequence
+  (`ReconnectSequence`), ahead of `signalErrorResolved`, and offers the saves the system held while
+  the domain was disconnected at once: the first arrived 0.1 s after it
   ([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect));
 - **the user acting.** `sshdrive auth` and `sshdrive debug breaker <name> --connect` clear the
   stop and reconnect the domain straight away, and an attempt that meets the same stop
@@ -137,8 +139,10 @@ Waiting for a TCP timeout freezes Finder, so every remote call is gated.
    order the monitor reported them; every location records a change before any location acts on
    it (acting on a lost path drops a master, and the `-O exit` is a suspension the next change
    can arrive in); and a change that a newer one has overtaken stops where it is rather than
-   writing its older answer over the newer one. A location started while the path is down starts
-   with no path.
+   writing its older answer over the newer one (`networkPathChanged`). An older "down" that went
+   on past a newer "up" would leave every location after the one it was waiting on with no path,
+   on a Mac whose path is satisfied, with no change and no timer to correct it. A location started
+   while the path is down starts with no path.
 
 2. **Circuit breaker.** A per-location breaker covers the rest. After a failed connection attempt
    the location is marked down for a backoff interval, during which every call fails fast without
@@ -235,19 +239,24 @@ Waiting for a TCP timeout freezes Finder, so every remote call is gated.
     - 5 minutes after the failure, doubling to a 30-minute cap, each interval jittered by
       +/-20 % like the backoff. The timer's attempts are made whether the screen is locked or not;
     - at most one early attempt per interval, on wake, the network path coming back or a screen
-      unlock, which does not move the interval. A wake or a path change while the screen is
-      locked makes none and leaves it to the unlock: an attempt then meets whatever refused the
-      last one - a key agent or a keychain that needs the user, a person who is not there yet -
-      and would spend the interval's attempt before anyone could answer. An event within 60 s of
-      the last attempt is merged into it and makes no attempt of its own, so a lid opening - a
-      wake, a path and an unlock seconds apart - is one attempt, not three. The 60 s count
-      sleep, so a wake is never merged into an attempt made before the Mac slept. The unlock is
-      never merged into an attempt made while the screen was locked, the timer's included;
-    - no early attempt once four attempts made in the last ten minutes have ended in a stop. The
-      worst case is two attempts per interval: four in any ten minutes, ten in the first hour and
-      six an hour after that. A refused key is not counted by `pam_faillock`, and four in ten
-      minutes stays under `fail2ban`'s default of five. The ten minutes count sleep, as the
-      server's own count does;
+      unlock, which does not move the interval (`retryStopNow`, which takes the trigger with its
+      lock reading). A wake or a path change while the screen is locked makes none and leaves it
+      to the unlock (`deferredToUnlock`): an attempt then meets whatever refused the last one - a
+      key agent or a keychain that needs the user, a person who is not there yet - and would
+      spend the interval's attempt before anyone could answer. An event within 60 s of the last
+      attempt is merged into it and makes no attempt of its own, so a lid opening - a wake, a
+      path and an unlock seconds apart - is one attempt, not three. The 60 s count sleep, so a
+      wake is never merged into an attempt made before the Mac slept. The unlock is never merged
+      into an attempt made while the screen was locked, the timer's included
+      (`lastAttemptWhileLocked`);
+    - no early attempt once four attempts made in the last ten minutes have ended in a stop
+      (`refusalBudget`, answered `overBudget`), a rule of its own because an unlock can follow a
+      locked attempt by seconds. The worst case is two attempts per interval: four in any ten
+      minutes, ten in the first hour and six an hour after that. A refused key is not counted by
+      `pam_faillock`, and four in ten minutes stays under `fail2ban`'s default of five. The ten
+      minutes count sleep, as the server's own count does. Both windows are read on
+      `continuousNow`; the backoff, the bound on a waiting call and this slow retry are on uptime,
+      with the timers that act on them;
     - at once, and with the interval cleared, on `sshdrive auth <name>`, any `sshdrive set` change
       to the location, `sshdrive agent restart` (the breaker lives in the agent's memory), or
       `sshdrive debug breaker <name> --connect`.
@@ -279,14 +288,20 @@ made or left to the unlock, and every location runs a full sweep. The trigger na
 sleep, `wake from a 612 s sleep, seen on the clocks`, in the log and as the full sweep's
 reason in `status`.
 
-- **The timer counts sleep.** It sleeps on `ContinuousClock`, so a deadline that passes while the
-  Mac sleeps goes off as soon as it wakes, dark wake included. A timer on uptime stops with it and
-  would still owe the rest of its interval, up to 15 s after the wake.
+- **The timer counts sleep.** It sleeps on `ContinuousClock` (`Task.sleep(for:clock: .continuous)`,
+  through `AgentClock.sleep(continuousSeconds:)`), so a deadline that passes while the Mac sleeps
+  goes off as soon as it wakes, dark wake included. `Task.sleep(nanoseconds:)` is on uptime, stops
+  with it and would still owe the rest of its interval, up to 15 s after the wake.
 - **So does every read on a channel.** A read waiting on a channel the sleep left open - a
   sweep's, a probe's, the wait for the helper's `ready` - gives up at the wake if its deadline
-  passed meanwhile, because a read's deadline is on the clock that counts sleep (`ReadDeadline`).
-  A loop bounded on that clock, such as the sweep's, is then over; one bounded on uptime, such as
-  the wait for `ready`, reads again with what it has left.
+  passed meanwhile, because a read's deadline is on the clock that counts sleep. `ByteStream.read`
+  takes a `ReadDeadline`: an instant on a `TimeSource`'s `continuousTime()` together with that
+  clock, because `SystemAgentClock` counts from boot and `SystemTimeSource` from the start of the
+  process, and an instant from one read against the other is off by the uptime. Its timer sleeps
+  on that clock and is cancelled when the read ends any other way. A loop bounded on the clock
+  that counts sleep, such as the sweep's or a probe's, is then over; one bounded on uptime, such
+  as the wait for `ready` or `HelperDeployer`'s reads, catches `readTimedOut` and reads again
+  with what it has left.
 - **45 s is the helper's bound** ([change detection](change-detection.md#when-the-mac-sleeps)):
   the shortest sleep the heartbeat wrapper may not have survived, read from the same two clocks
   that put the helper's death down to the sleep, so the two never disagree about one sleep. A
@@ -299,7 +314,9 @@ reason in `status`.
   will-sleep the path has not answered, or a sleep since the last notice, makes it run
   (`WakeWatch`). A dark wake that becomes a full wake (`DarkWake to FullWake` in `pmset -g log`)
   is the ordinary case: the look ran at the dark wake and the message adds nothing.
-  `sshdrive debug power did-wake` runs the path whatever the clocks say.
+  `sshdrive debug power did-wake` runs the path whatever the clocks say, and `debug power` prints
+  `wake.runs`, `wake.sleepsSeenOnClocks` and `wake.messagesAlreadyAnswered` beside the IOKit
+  counters.
 - **What a night costs.** Each dark wake that follows a sleep of 45 s or more costs, per location,
   one `lstat` of the connection it holds or one connect where there is none, a reconnect where the
   sleep killed the connection - owed anyway, and paid by the first request otherwise - and one

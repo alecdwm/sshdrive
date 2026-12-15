@@ -73,13 +73,8 @@ the kqueue watcher only on macOS and the BSDs.
 
 `Apps/` is adapters: Apple types in, package types out, package types in, Apple calls out. A
 reviewer should be able to read any file there in one sitting and find no branch worth testing.
-
-| Target | What is in it |
-|---|---|
-| `Apps/Agent` | the three roles, the XPC listener and services, the IOKit/`NWPathMonitor`/`CGEventSource`/`SMAppService`/`launchctl` adapters, `ReplicaControlling` over `NSFileProviderManager` |
-| `Apps/FileProvider` | [the extension](extension.md): `NSFileProviderReplicatedExtension`, the enumerator and observer adapters, `NSFileProviderItem` over an `ItemView`, the `NSXPCConnection` half |
-| `Apps/CLI` | argument parsing, output formatting, the XPC client |
-| `Apps/Askpass` | one prompt relayed to the agent |
+The four targets are declared in `project.yml`, and [the components page](components.md) says
+what each process is.
 
 A new rule the extension follows belongs in `ProviderCore` with a scenario. A new rule the agent
 follows belongs in `AgentRuntime` with a scenario. Nowhere else.
@@ -124,20 +119,30 @@ That is what lets one process run two agents.
 
 `AgentEnvironment.container` is the group container the agent keeps `config.json` and every
 location's files in: the app group's own in the agent, and a temporary directory of the harness's
-own in a scenario. The extension hands `IndexReaderStore` its container the same way. Only
-`Apps/` looks the app group's own up, so no test can reach the installed app's container.
-`controlSocketDirectory` is the only directory the orphan sweep and the stray-master sweep act on.
-`AgentHarness` gives each harness a directory inside its own container, because those sweeps kill
-`ssh` processes by the control path on their command line, and the real `$TMPDIR` holds the
+own in a scenario. The extension hands `IndexReaderStore` its container in its initialiser. Only
+`Apps/` looks the app group's own up, with `containerURL(forSecurityApplicationGroupIdentifier:)`:
+the agent's locator in `Apps/Agent/SystemSeams.swift`, the extension's in
+`Apps/FileProvider/FileProviderExtension.swift`. No module of the package makes the call, so no
+test can reach the installed app's container, and `GroupContainerTests` fails if any source or
+test file of the package makes it.
+
+`controlSocketDirectory` is the only directory the orphan sweep and the stray-master sweep act
+on. `AgentHarness` gives each harness a directory inside its own container, because those sweeps
+kill `ssh` processes by the control path on their command line, and the real `$TMPDIR` holds the
 masters of an installed agent and of every suite running alongside.
 
 `AgentHarness` gives a scenario an `AgentEnvironment` it can drive, a `DomainManager` on it, a
 real SQLite index and its own container, and a harness's agent works in that container and in no
 other, a task a finished test left parked included. The container goes when the test that made it
 ends, not when the harness is released, because a harness a closure or a parked task still holds
-is never released. A task that outlives its container looks it up, finds none and fails. Nothing
-it writes can bring the container back, because only a locator creates one: a `config.json` save
-or a new domain directory fails once the container has gone.
+is never released. Nothing holds a container process-wide, so a task that outlives its container
+looks it up, finds none and fails, rather than work in the next test's container or, on a Mac,
+the real one with the installed app's `config.json` and indexes. Nothing it writes can bring the
+container back, because only a locator creates one: the agent's through
+`CreatingGroupContainerLocator`, a test's once, when it is made. `ConfigStore` asks where
+`config.json` is on every read and write and creates no directory, and `createDomainDirectory`
+makes `domains/<id>/` one level at a time, so a read or a save of `config.json` or a new domain
+directory fails once the container has gone, rather than answer a finished test's settings.
 
 The harness's `configWritable` stops every save of `config.json`, as on a full disk, while reads
 answer what was last saved. A read-only container would not do: the release workflow runs the
@@ -151,6 +156,14 @@ On the driven clock (`VirtualAgentClock`) a sleep on `continuousTime()` that a s
 goes off at the next move of the clock, the wake. It is never in `requestedSleeps` and
 `autoAdvance` never moves the clock for it, because the agent's look at its clocks re-arms one for
 as long as it runs and every read with a deadline arms one (`ReadDeadline`).
+
+A scenario that counts the driven clock's sleepers counts every timer the agent parks there. The
+index upkeep loop parks a sleep after its first pass, at a moment the test does not choose, and a
+connection that came up parks `DomainManager`'s 30-minute recheck, which a drop cancels from a
+task the drop does not wait for. So a scenario counts the sleeper it means:
+`sleeperCount(until:)` counts the uptime sleepers due at exactly that deadline. Otherwise it
+stops the upkeep loop (`stopIndexUpkeep`) and waits for `recheckIsScheduled` to answer false
+before it counts.
 
 ## `SystemModel`
 
@@ -174,11 +187,13 @@ harness.clock.advance(60)              // the driven clock; nothing sleeps
 XCTAssertEqual(harness.finderListing(), ["note.txt"])
 ```
 
-| Part | What it simulates |
-|---|---|
-| `FileProviderD` | the replica (a tree of items with `isDownloaded`, size, versions, xattrs, `tagData`, content policy and pending state), the domain list, the working-set change stream, the sync-anchor bookkeeping, the pending-operation queue with its retry schedules, the operations it holds after `.cannotSynchronize`, `reimportItems(below:)`, the error throttler, the download scheduler with its concurrency ceiling, and the trash node. It calls `ProviderCore` exactly as fileproviderd calls the extension, including launching a fresh provider instance for every working-set signal |
-| `Finder` | the user: `open`, `read`, `openAtOnce`, `create`, `symlink`, `duplicate`, `save` (the atomic-save shape), `rename`, `chmod`, `tag`, `setExtendedAttribute`, `delete`, a `walk` answered from the replica that never reaches the extension, and `contextMenu(for:)`, which evaluates an action's activation rule the way `fileproviderctl evaluate` does |
-| `Launchd` | the agent job, `RunAtLoad`, `KeepAlive`/`SuccessfulExit`, SIGTERM, the login-item record, `unregister`'s asynchrony and the launch-constraint window, bundle replacement, quarantine and the plugin registration that depends on it |
+Its parts are `FileProviderD` (the replica, the domains and everything fileproviderd schedules),
+`Finder` (the user) and `Launchd` (launchd, `SMAppService` and LaunchServices as a state machine),
+each in `Sources/SystemModel/` with a doc comment saying what it simulates. `FileProviderD` calls
+`ProviderCore` exactly as fileproviderd calls the extension, a fresh provider instance for every
+working-set signal included, and keeps a journal of every call, which is how "a folder is
+enumerated once, ever" is asserted at all. `Finder` evaluates an action's activation rule the way
+`fileproviderctl evaluate` does.
 
 `VirtualClock` is the only clock in the model. `advance` moves time, releases whatever the
 simulated schedulers owe, and returns when everything queued has run. There is no real sleeping
@@ -188,15 +203,8 @@ in the suite.
 
 Every behaviour the model implements is keyed to a row of [the macOS quirk
 catalogue](../quirks/macos.md), by the row's anchor; a version whose table says otherwise gets
-the other behaviour.
-
-```swift
-public struct Quirk {
-    public let id: QuirkID   // "failing-change-enumeration-is-throttled": the row's anchor
-    public let statement: String
-    public let measurements: [QuirkMeasurement]   // versions, value, source
-}
-```
+the other behaviour. `Quirk`, its measurements and `QuirkTable` are in
+`Sources/SystemModel/Quirks.swift`.
 
 `QuirkTable(for:)` resolves each row to the value measured nearest that version and **refuses to
 resolve a row with no measurement covering it**. A scenario that depends on an unmeasured quirk on
@@ -238,24 +246,15 @@ run for real on Linux.
 
 ### `ServerProfile`
 
-One value describing a server: `sftp` implementation, the advertised extension list in order,
-`findFlavour`, `loginShell`, `forceCommand`, `maxSessions`, `sessionGrouping`,
-`clientAliveInterval`, `reapsOrphans`, `clockOffset`, `umask`, `caseInsensitive`,
-`renameOverwrites`, `hasSHA256Sum`, `hasMkfifo`, `unameSM`, `identificationString`, `auth`, and
-the `quirks` list naming the rows of [servers.md](../quirks/servers.md) it carries.
+One value describes a server, with a `quirks` list naming the rows of
+[servers.md](../quirks/servers.md) it carries. The constants in
+`Sources/ServerModel/ServerProfile.swift` are the twelve testbed services, the account variants
+of them that behave differently, the servers measured in the field, and `freeBSD` and
+`synologyDSM`, which nobody on the project has access to and the model carries anyway.
 
-There are twenty-one constants:
-
-- the twelve testbed services
-- five account variants of them that behave differently: `debianPassword`,
-  `debianKeyOrPassword`, `debianBackgroundHolder`, `debianForceCommand`, `debianExternalSFTPQuiet`
-- two servers measured in the field, `fieldDebian` and `fieldTailscale`
-- two we have no access to and model anyway, `freeBSD` and `synologyDSM`
-
-The extension sets are exact, because `sshdrive status` reads them. Go `pkg/sftp` advertises
-exactly `hardlink@openssh.com`, `posix-rename@openssh.com` and `statvfs@openssh.com`; OpenSSH's
-own server adds `fsync`, `lsetstat`, `limits`, `expand-path`, `copy-data`, `home-directory` and
-`users-groups-by-id`.
+The advertised extension sets are exact and in order, because `sshdrive status` reads them to
+name the server: [Go `pkg/sftp`'s three](../quirks/servers.md#go-pkg-sftp-advertises-three) and
+[OpenSSH's full set](../quirks/servers.md#openssh-advertises-the-full-set).
 
 ### The three stand-ins
 
@@ -264,17 +263,8 @@ does, so `SFTPClient`, `RemoteScript`, the sweep script, the sentinel, the heart
 the helper's NDJSON reader all run unmodified.
 
 **`FakeSFTPServer`** is a real SFTP v3 wire server over a `ByteStream` pair. It speaks the
-protocol, not a mock of it:
-
-- `SSH_FXP_VERSION` with the profile's extension list
-- status classes and no errno, so `ENOSPC`/`EEXIST`/`ENOTEMPTY`/`EXDEV` all arrive as a bare
-  `FAILURE`
-- OpenSSH's reversed `SSH2_FXP_SYMLINK` argument order
-- an `opendir` that follows a symlink, and a `readdir` carrying attributes but no link target
-- `limits@openssh.com` values, `posix-rename` present or absent, and a plain `rename` that does or
-  does not overwrite
-- `ETXTBSY` on a write over a running executable, `mkdir` attributes filtered by the umask, and
-  case folding
+protocol, not a mock of it, and applies the measured rows of [servers.md](../quirks/servers.md)
+its doc comment lists, from the status codes without errno to `opendir` following a symlink.
 
 The server answers each request inside the client's own `write`, so a reply can reach the client
 before the client has sent everything it meant to have in flight. A scenario about pipelining
@@ -302,19 +292,11 @@ off its own stdin, and the `printf "\0<sentinel>"` that ate its own sentinel.
 
 **`FakeSSH`** is a small executable the package builds, installed at `SSHProcess.sshBinaryPath` as
 the `TransportLauncher`'s "ssh", so `SSHInvocation`'s argv assembly, the spawn,
-`ExitClassification` and `ControlSocket` run for real. It:
-
-- binds a real `ControlPath` socket and answers `-O check` and `-O exit`
-- honours or ignores `ControlPersist`
-- prints the measured stderr sentences with CRLF line endings, and `remote software version …`
-  only at `DEBUG1` and above
-- invokes `SSH_ASKPASS` with the measured prompt strings, trailing spaces included
-- applies OpenSSH's readconf first-setting-wins rule, and percent-expands a `ProxyCommand` before
-  handing it to `/bin/sh`
-- exits 255 with nothing on stderr when its remote command was killed by a signal
-- makes each session the leader of a session and process group of its own, as sshd does, with
-  Perl's `setsid`, which Linux and macOS both ship; a profile whose sessions share a group runs
-  them in the stub's, where they lead none
+`ExitClassification` and `ControlSocket` run for real. It binds a real `ControlPath` socket and
+answers `-O check` and `-O exit`, and reproduces the measured behaviours of `ssh` and sshd that
+the doc comment in `Sources/ServerModel/FakeSSH.swift` lists. It makes each session the leader of
+a session and process group of its own with Perl's `setsid`, because Linux and macOS both ship
+Perl and macOS has no `setsid` command.
 
 ### The box is a seam too
 
@@ -482,6 +464,11 @@ defends against. Its statement is the doc comment on its test function, which sa
 wrong or could go wrong and what the test holds the code to. A scenario is never deleted without
 a reason, and the last cell of each quirk row names the files whose scenarios defend it.
 
+A scenario that shows a change being missed makes that change under a root of its own, such as a
+folder opened in Finder (`docs` in `aStepOfTheWallClockAcrossARestartNarrowsNoSweepWindow`).
+Every location start writes into the location root ([writes](writes.md#creating)), so a change
+made there is found by the listing that follows, and the scenario passes with the defect in place.
+
 Scenarios live beside the module they exercise:
 
 | Where | What |
@@ -553,7 +540,7 @@ of them.
 | Local Network privacy | the prompt itself |
 | Timing, throughput and scale | the model reproduces the shape - that the rotation bounds a cycle, that `-cmin` costs a `stat` per entry - never the milliseconds |
 | The system's own schedulers | that the background-download scheduler takes 8-90 s to start an eager fetch on an idle headless Mac, and that a headless Mac throttles the working-set fetch at all. The model runs them instantly; a latency claim needs a Mac somebody is using |
-| IOKit power delivery | `IORegisterForSystemPower` registers on the VM, but the VM refuses `pmset sleepnow`. A source on the main run loop was measured to receive nothing on a real Mac ([measured](../quirks/macos.md#main-run-loop-source-is-never-serviced-under-dispatch-main)); that the dispatch-queue delivery does is shown only by a real sleep moving the `willSleep`/`didWake` counters `sshdrive debug power` prints |
+| IOKit power delivery | `IORegisterForSystemPower` registers on the VM, but the VM refuses `pmset sleepnow` (`error 0xe00002e2`, exit 71: `powerd` holds "Prevent sleep while display is on"), so there the handlers are driven with `sshdrive debug power will-sleep` and `did-wake`. A source on the main run loop was measured to receive nothing on a real Mac ([measured](../quirks/macos.md#main-run-loop-source-is-never-serviced-under-dispatch-main)); that the dispatch-queue delivery does is shown only by a real sleep moving the `willSleep`/`didWake` counters `sshdrive debug power` prints |
 | The look at the clocks | that a `ContinuousClock` sleep goes off at a dark wake rather than up to 15 s later, and that the agent runs in a dark wake at all. A night on a real Mac shows it: `sshdrive debug power`'s `wake.sleepsSeenOnClocks` and `wake.runs` move once for each `DarkWake` line in `pmset -g log` that follows a sleep of 45 s or more, and for the `DarkWake to FullWake` line after one only `wake.messagesAlreadyAnswered` moves |
 | Filesystem semantics | APFS's `relatime` behaviour, case-insensitive comparison of NFC against NFD, `XATTR_FLAG_SYNCABLE` at the kernel level, and whatever advances a materialized file's atime minutes after a fetch. The model encodes the observation, not the mechanism |
 | Servers we do not have | a BSD *server*: FreeBSD's `sh`, FreeBSD kqueue and the helper's FreeBSD target (`aarch64-unknown-freebsd` cannot even be `cargo check`ed). A real Synology DSM box, its `sh` and its `max_user_watches`. armv7 hardware. The field Tailscale server: a behaviour that reproduces on the testbed's `ts-ssh` is evidence about Tailscale SSH, not about that machine |

@@ -17,7 +17,8 @@ SSHDRIVE_ASKPASS_TOKEN=<one-time token minted by the agent for this ssh process>
 
 `ssh` invokes the program with the prompt text as its argument and reads the answer from its
 stdout. It sets `SSH_ASKPASS_PROMPT` to `confirm` for yes/no questions and `none` for
-notifications, and leaves it unset for secrets.
+notifications, and leaves it unset for secrets. The names of the three variables the agent and
+askpass share are declared once, in `XPCProtocols/AskpassEnvironment.swift`.
 
 ## The token protocol
 
@@ -162,7 +163,9 @@ overrides and a short list that cannot change the login ([cli](cli.md#set)), and
    ([SSH process management](ssh.md)), with the token marked *collect*.
 3. For every prompt with no stored answer, the agent calls back to the CLI over the same XPC
    connection. The CLI shows the prompt, reads the answer (hidden for secrets, visible for the
-   host-key question) and returns it.
+   host-key question) and returns it. So the CLI exports an object of its own: the agent's
+   listener gives a peer that is our `sshdrive` the CLI's callback interface and every other peer
+   but askpass the extension's, by the same rule that gives askpass its one-method interface.
 4. The agent hands the answer to `ssh` and keeps it in memory. The CLI never holds a secret beyond
    the prompt.
 5. When the connection succeeds, every answer that was actually used is written to the keychain. A
@@ -436,7 +439,10 @@ one, and a burst of requests inside one minute costs a single presence reading.
 `launchctl setenv` does not reach a launchd agent on macOS 26
 ([measured](../quirks/macos.md#launchctl-setenv-does-not-reach-an-agent)), so anything that
 overrides the presence reading for a test does it through a file in the group container, never
-the environment.
+the environment. The headless build VM reads as unlocked, with an input-idle time that only grows
+(macOS 27.2, 2026-12-08), so there `sshdrive debug power did-wake` and the path hooks make a
+refused key's early attempt at once; a locked screen needs the override, and an unlock is
+`sshdrive debug rearm <name>`.
 
 ## Host keys
 

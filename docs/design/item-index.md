@@ -175,8 +175,8 @@ pin marker, `pins.json` is rewritten once the deletions are applied.
   detection](change-detection.md#pending-uploads-are-always-held)).
 - **Local-only rows are the exception** (`hidden = 3`,
   [names and attributes](names-and-attributes.md#ds-store)). They have no remote content, so a
-  `readdir` that does not mention one is no evidence it went, and the differ skips it. Only a
-  `deleteItem` removes one.
+  `readdir` that does not mention one is no evidence it went, and the differ skips it; otherwise
+  the first listing after the create would take the user's file. Only a `deleteItem` removes one.
 - **So are rows that wait for their path** (`hidden = 4`, [a server move](#a-server-move)). The
   server was never seen to have the path, so a `readdir` that does not mention one says nothing, and
   the differ skips it too.
@@ -184,11 +184,12 @@ pin marker, `pins.json` is rewritten once the deletions are applied.
 ## A server move
 
 A `set` that moves the location to another server or account ([cli](cli.md#set)) re-creates the
-domain, and the index forgets the old server before the location runs again. Every item row goes,
-with its `roots` rows, held deletions, `unreadable` entries, xattrs and anchors, and so do the
-sweep's server timestamp, the tier and `index.sqlite.bak`, from which a restore would bring the old
-rows back. Two kinds of row stay: the location root, and every row that carries a pin marker, pinned
-or excluded, whose marker `pins.json` keeps too. Such a row keeps its path, its identifier and its
+domain, and once the old domain has gone the index forgets the old server before the location
+runs again (`IndexWriter.forgetServer`). Every item row goes, with its `roots` rows, held
+deletions, `unreadable` entries, xattrs and anchors, and so do the sweep's server timestamp, the
+tier and `index.sqlite.bak`, from which a restore would bring the old rows back. Two kinds of row
+stay: the location root, and every row that carries a pin marker, pinned or excluded, whose marker
+`pins.json` keeps too. Such a row keeps its path, its identifier and its
 marker and nothing else of the old server's, and waits for its path (`hidden = 4`):
 
 - The first listing on the new server that names the path takes the row back. It is rewritten from
@@ -198,13 +199,14 @@ marker and nothing else of the old server's, and waits for its path (`hidden = 4
   its directory.
 - Until then nothing lists it, watches it or reports it: no listing deletes it and no deletion the
   helper reports takes it, the root set reads only the markers in force
-  ([pinning](pinning.md#where-markers-live)), and no anchor names it, so the system never hears of
-  it. `status` lists it under "not shown", and `pins` shows its marker as waiting.
+  (`pinMarkers(inForceOnly: true)`, [pinning](pinning.md#where-markers-live)), and no anchor names
+  it, so the system never hears of it. `status` lists it under "not shown", and `pins` shows its
+  marker as waiting.
 - A path the new server does not have keeps its row waiting for as long as that lasts. A marker
   change that clears the marker takes the row, and so does an item created or moved to the path from
   the Mac, once the server has made the create or the move: one the server refuses leaves the row
   waiting. A folder moved from the Mac also takes every row waiting at a path one of its items
-  lands on.
+  lands on (`takeWaitingPath`, `takeWaitingPaths`).
 
 ## A listing is one transaction
 
@@ -215,18 +217,11 @@ wire, which reads it in a tenth of a second
 spends its time on: `ls` of such a directory through the mount failed with
 `fts_read: Operation timed out` row by row and completed in one transaction (measured 2026-09-04).
 
-### Nesting
-
-The listing's body calls things that are each a transaction of their own (the deletion, which
-writes a row and its anchor together). SQLite has no nested `BEGIN`; a second one fails with
-`cannot start a transaction within a transaction` and takes the listing with it. So the index's
-transaction helper **nests**, using a `SAVEPOINT` for every level below the outermost.
-
-- **A deletion** takes one level.
-- **An anchor takes none.** An `INSERT` is atomic on its own, nothing inside the batch catches an
-  error, and a throw rolls the whole listing back either way. A `SAVEPOINT` and `RELEASE` per
-  anchor would be four thousand `sqlite3_exec` calls in a two-thousand-entry listing for nothing.
-  Its sequence number comes from `sqlite3_last_insert_rowid`, not a `SELECT`.
+The listing's body calls changes that are each a transaction of their own (`delete`, which writes
+a row and its anchor together, and `appendAnchor`), and SQLite has no nested `BEGIN`. So the
+index's transaction helper **nests**: below the outermost level it is a `SAVEPOINT`, and an anchor
+appended inside a transaction takes none (`SQLiteConnection.transaction` in `Index/SQLite.swift`,
+`IndexWriter.appendAnchor`).
 
 ### The transaction holds the writes and nothing else
 
@@ -247,25 +242,19 @@ every other call on that location - a fetch, a write, `sshdrive status` - waits 
 
 A listing starts with an `lstat` of its directory ([security](security.md)). When that changes what
 the directory grants, which is its mode, its owner and the capabilities, flags and kept state built
-from them, the directory's row is rewritten from it in the same transaction, with its anchor, and
-the children are built against the new row, since a child's capabilities come from its directory's
-mode and owner. A sweep that finds a change on the directory itself lists the directory and not its
-parent, so without this a `chmod` there reaches neither the directory's row nor its children's. A
-size or mtime that moved alone waits for a listing of the parent, which rewrites the row as one of
-its children, with an anchor, or for the next rewrite here. Both move with every entry created,
-renamed or deleted in the directory, the agent's own included: the agent records such an entry and
-leaves the directory's row as it was, and an anchor for each would have the system re-read the
-directory after every save. The row is read again just before it is rebuilt, because a listing of
-the parent may have rewritten it while this one waited on the wire. The location root is not
-`lstat`ed here; its row is rewritten from the `lstat` each connection makes of it.
-
-### Once per listing, not once per entry
-
-The incumbent rows are read on one compiled statement, bound once per path and answered in the
-order asked. The write pass holds the row statement and the anchor statement open for its whole
-length. Ten thousand entries cost three statement executions each and a handful of compilations in
-all, not a cache trip, a wrapper and two resets per row
-([statement cache](extension.md#statement-cache)).
+from them (`RowBuilder.accessChanged`), the directory's row is rewritten from it in the same
+transaction, with its anchor, and the children are built against the new row, since a child's
+capabilities come from its directory's mode and owner. A sweep that finds a change on the directory
+itself lists the directory and not its parent, so without this a `chmod` there reaches neither the
+directory's row nor its children's. A size or mtime that moved alone waits for a listing of the
+parent, which rewrites the row as one of its children, with an anchor, or for the next rewrite here.
+Both move with every entry created, renamed or deleted in the directory, the agent's own included:
+the agent records such an entry and leaves the directory's row as it was, and an anchor for each
+would have the system re-read the directory after every save: ten saves a minute apart would cost
+ten anchors for the directory and eleven working-set signals, against none when the row is left as
+it was. The row is read again just before it is rebuilt, because a listing of the parent may have
+rewritten it while this one waited on the wire. The location root is not `lstat`ed here; its row is
+rewritten from the `lstat` each connection makes of it.
 
 ## Anchors and the working set
 
@@ -349,8 +338,8 @@ holds, in one transaction (`anchorEveryRow`).
 
 After the re-anchor the agent walks the mount under `~/Library/CloudStorage` as the [reconcile
 walk](#reconcile-against-the-replica) reads it - `readdir`, `lstat` and one
-`getIdentifierForUserVisibleFile(at:)` per entry, never an open - and writes an anchor for
-every item whose identifier has no row. The working set reports an anchor with no row as a
+`getIdentifierForUserVisibleFile(at:)` per entry, never an open - and writes a `modified` anchor
+for every item whose identifier has no row. The working set reports an anchor with no row as a
 deletion, and one whose row has come back by the time the system reads it as that item, so a
 row written in the meantime is never reported deleted. The working set is signalled again for
 what the walk anchors.
@@ -371,9 +360,9 @@ what the walk anchors.
 
 ### When the reader is not usable
 
-The reader is unusable when the `indexReady` call has not come back, the agent answered no, the
-schema is newer than the extension understands, or the file could not be opened. The working-set
-`enumerateChanges` then **asks the agent for the same change stream** over XPC
+When the extension's reader cannot answer
+([the extension](extension.md#when-the-reader-hands-a-call-to-the-agent)), the working-set
+`enumerateChanges` **asks the agent for the same change stream** over XPC
 (`enumerateWorkingSetChanges`). The agent answers from the writer's connection with the same query
 the reader runs (`IndexChangeStream`), so the two cannot drift.
 
@@ -415,15 +404,17 @@ The index runs in WAL mode, and the agent writes `domains/<id>/index.sqlite.bak`
   one backup. A location that stops within the minute writes none, and `pins.json` holds
   the markers until the next one.
 
-Each backup is a `VACUUM INTO` a file beside `index.sqlite.bak`, flushed to disk and then renamed
-over it, so the file is always a whole backup: one that fails part-way, or a power cut during one,
-leaves the previous backup in place. `VACUUM INTO` itself writes without `fsync`. The backup is
-written off the runtime's actor, through a read-only connection of its own: `VACUUM INTO` copies
-one snapshot of the WAL database, the last commit before it began, so requests and change detection
-go on while it runs, and what the agent writes meanwhile is in the next backup. One backup is
-written at a time; a second waits for the first and then writes its own. No backup is written while
-`meta.reconciling` is set, since the index is then half walked and the walk writes one of its own
-when it is done. A backup that is put off this way, or that fails, is tried again an hour later.
+Each backup is a `VACUUM INTO` `index.sqlite.bak.partial`, flushed to disk and then renamed over
+`index.sqlite.bak`, so the file is always a whole backup: one that fails part-way, or a power cut
+during one, leaves the previous backup in place. `VACUUM INTO` refuses a file that exists, so
+writing onto the backup's own path would mean removing the previous backup first; it also writes
+without `fsync`. The backup is written off the runtime's actor, through a read-only connection of
+its own: `VACUUM INTO` copies one snapshot of the WAL database, the last commit before it began, so
+requests and change detection go on while it runs, and what the agent writes meanwhile is in the
+next backup. One backup is written at a time; a second waits for the first and then writes its own.
+No backup is written while `meta.reconciling` is set, since the index is then half walked and the
+walk writes one of its own when it is done. A backup that is put off this way, or that fails, is
+tried again an hour later.
 
 `pins.json` beside the index is a second, human-readable copy of the pin markers, written on every
 change, a deletion that takes a marker included. A write that fails is shown by `status` and made
@@ -438,27 +429,36 @@ it**.
 1. **If SQLite cannot open the file at all, or it is corrupt with no backup that will go in.** An
    open that fails because the file holds no database SQLite can read (`SQLITE_NOTADB`, or
    `SQLITE_CORRUPT` while it is being opened) gives the location's runtime a writer with no
-   connection, which this step reads as a file that cannot be opened. An open that fails any other
-   way - a lock, a permission, an I/O error - says nothing about what the file holds, and the
-   location does not start until the file opens.
+   connection (`IndexWriter(unopenedAt:)`), which this step reads as a file that cannot be opened.
+   An open that fails any other way - a lock, a permission, an I/O error - says nothing about what
+   the file holds, and emptying an index another process holds locked would lose a healthy one, so
+   the location does not start until the file opens.
     1. Ask the extension, through the callback interface it already uses for transfer progress, to
        close its reader and answer `.serverUnreachable` until told to reopen. This comes first
        because the reader has the `-shm` mapped, and truncating a mapped file under a live
        process faults it on its next access.
-    2. Close the agent's own connection. The connections one process holds on a file share one
-       record of its locks and one mapping of its `-shm`, so the connection opened after the
-       truncate would wait out its busy timeout on the open one's lock, or read the truncated
-       mapping and fault. The location's previous runtime closed its own when the agent dropped it
-       or shut down, though a call in flight may still hold that runtime.
+    2. Close the agent's own connection: `recoverIfNeeded` closes the runtime's writer itself,
+       since letting go of a reference closes nothing while the runtime holds the writer. The
+       connections one process holds on a file share one record of its locks and one mapping of
+       its `-shm`, so the connection opened after the truncate would wait out its busy timeout on
+       the open one's lock, or read the truncated mapping and fault (`SIGBUS`). The location's
+       previous runtime closed its writer and its status reader when the agent dropped it or shut
+       down (`dropRuntime`, `shutdownAll`), once its transport was down; a call in flight may still
+       hold that runtime, and fails `SQLITE_MISUSE` instead of keeping the file open.
     3. Truncate the database and its `-wal` and `-shm` sidecars to zero length, under their own
        inodes. The sidecars go because a zero-length database with a surviving WAL would have
-       that WAL replayed into it. A file that is there and cannot be written fails the
+       that WAL replayed into it. All three are opened before any is emptied
+       (`truncateDatabaseFiles`), and a file that is there and cannot be written fails the
        truncate; it is never skipped.
     4. Open the emptied file. If the truncate or the open fails, the location does not start:
        every request for it is answered `.serverUnreachable`, `status` reads `not started` with
        the reason as its last error, and the next request or command naming it starts it again
-       from the top. The extension's reader stays closed: let back in on an emptied file, it
-       would read what the next start creates there before the flag.
+       from the top. A start that fails leaves no gate and reconnects the domain as one that
+       succeeds does, because the system answers every request for a disconnected domain itself
+       and none would reach the agent to start it again
+       ([offline](offline.md#when-disconnectreason-is-used)). The extension's reader stays closed:
+       let back in on an emptied file, it would read what the next start creates there before the
+       flag.
 2. **Copy the backup in** with the online backup API (`sqlite3_backup_init`, the live connection as
    destination) in one write transaction, from a copy of the backup with `meta.reconciling` set,
    `index.sqlite.bak.restoring`. A reader that is not closed - the extension's, when the index
@@ -507,30 +507,21 @@ rule at reader open: before an instance opens the index for the first time it as
 whether the index is ready. An agent mid-restore answers no, so the instance opens nothing and
 sends every read to the agent until the answer changes.
 
-- **"Not ready" is a window, not a verdict.** The agent answers no for any location whose runtime
-  is not up yet - a domain restart, an upgrade handover - which lasts a few seconds. An instance
-  that held the answer for its whole life could never read the index again. So every read that
-  meets a non-ready answer asks again, no more often than every couple of seconds. The rule is a
-  value with tests of its own, `IndexReaderReadiness`.
-- **A schema newer than the extension understands is the one permanent answer:** waiting does not
-  make it readable.
-- **A reader shut for a truncate** (`closed`) is lifted by the reopen callback and by nothing else.
-- **An instance the system tears down** closes its reader and reports `exited`, a state of its
-  own and not the restore's `closed`. It is final for that instance: no later answer, failure or
-  reopen lifts it. A schema too new is kept instead, because it describes the index. The next
-  instance starts over.
-- **An agent that cannot be reached at all** leaves the instance free to open the reader; a missing
-  agent is the case the direct reader exists for.
-- **Any SQLite error** - a corrupt page, a not-a-database header during the truncate window, a
-  missing table - drops the reader and sends that call to the agent. It is never answered
-  `.noSuchItem`, so a rebuild in progress cannot look like a deletion.
+"Not ready" is a window, not a verdict. The agent answers no for any location whose runtime is not
+up yet - a domain restart, an upgrade handover - which lasts a few seconds, and an instance that
+held the answer for its whole life could never read the index again. So every read that meets a
+non-ready answer asks again, no more often than every couple of seconds. A schema newer than the
+extension understands is the one permanent answer, since waiting does not make it readable. A
+reader shut for a truncate is lifted by the reopen callback and by nothing else. An agent that
+cannot be reached at all leaves the instance free to open the reader: a missing agent is the case
+the direct reader exists for. The states and what moves between them are
+`Index/IndexReaderReadiness.swift`.
 
 The extension writes what it last knew about its reader - state, the `meta.generation` it last
 saw, the last error, and when - to `domains/<id>/reader-state.json`, which `sshdrive doctor`
-reports: `ready` and `exited` pass, every other state warns ([the CLI](cli.md#doctor)). The
-states are `unknown`, `ready`, `not-ready`, `schema-too-new`, `closed`, `failed` and `exited`. It is the one file the extension writes in the container besides the `-shm`. The
-extension is sandboxed, short-lived and usually not running when the question is asked, so the
-last thing it said is the only evidence there is.
+reports ([the CLI](cli.md#doctor)). It is the one file the extension writes in the container
+besides the `-shm`. The extension is sandboxed, short-lived and usually not running when the
+question is asked, so the last thing it said is the only evidence there is.
 
 ## Reconcile against the replica
 
@@ -582,20 +573,26 @@ half-built one. The system serves the walk from the replica.
   serving anything, since nothing else will clear it.
 - **The flag is the debt.** A walk is owed for as long as it is set, so a walk that cannot resolve
   the mount, which it reads first, runs nothing and stays owed: the next start runs it, or
-  `sshdrive debug reconcile` once the domain answers.
+  `sshdrive debug reconcile` without `--force` once the domain answers. Only a walk that finishes
+  clears the flag; a debt cleared as the walk began would be gone when that walk failed, with
+  nothing left to run it again.
 - **Change detection waits too.** A cycle that comes due while the flag is set lists nothing and
-  stores nothing, and the helper's events wait in the order they came. An item the server deleted is
-  still in the replica, because the system is refused the working set: a cycle that deleted its row
-  during the walk would have the walk write the row back from the replica, and the sweep stamp that
-  cycle stored would keep the deletion from being seen again. A location that starts with the flag
-  set is held from its first cycle; `sshdrive debug reconcile --force` holds it, and lets a cycle
-  under way finish, before it sets the flag. A walk's end, which releases the hold when it finds no
-  walk owed, and that command's hold take turns per location, so a walk that ends while the command
-  is between its hold and its flag leaves the hold to the forced walk.
+  stores nothing, and the helper's events wait in the order they came; past 10,000 they are dropped,
+  and the full sweep at the end answers for them. The hold begins once a cycle or a helper batch
+  already under way has finished. An item the server deleted is still in the replica, because the
+  system is refused the working set: a cycle that deleted its row during the walk would have the
+  walk write the row back from the replica, and the sweep stamp that cycle stored would keep the
+  deletion from being seen again. A location that starts with the flag set is held from its first
+  cycle; `sshdrive debug reconcile --force` holds it, and lets a cycle under way finish, before it
+  sets the flag. A walk's end, which releases the hold when it finds no walk owed, and that
+  command's hold take turns per location, so a walk that ends while the command is between its hold
+  and its flag leaves the hold to the forced walk: both are turns of one chain in `DomainManager`
+  (`inReconcileTurn`). One walk runs at a time.
 - **Resuming:** when the flag is cleared, the agent calls `signalEnumerator` for the working set so
   the system asks again for what it was refused, applies the helper's events that waited, and runs
   one full sweep at once: for what the held cycles did not list, and for the rows the walk wrote
-  from the replica, which can hold an item the server has deleted.
+  from the replica, which can hold an item the server has deleted. The events go first because a
+  listing made before a waiting rename reads it as a deletion and a new item.
 
 ### Ordering and bounds
 
@@ -609,10 +606,13 @@ half-built one. The system serves the walk from the replica.
   listing it otherwise makes, which the stall would refuse.
 - **The walk runs on the location's runtime,** as every change-detection cycle, eviction pass,
   upkeep pass and request does, and so do the health check and the restore at location start. They
-  all use the runtime's one connection to the index, which is not safe on two threads at once, so
-  between the walk's own waits for the system nothing else on the runtime runs. The start's recovery
-  runs before anything can reach the runtime, and is held to it all the same, so that the order is
-  not what keeps it safe.
+  all use the runtime's one `IndexWriter`, whose connection and statement cache are not safe on
+  two threads at once, so between the walk's own waits for the system nothing else on the runtime
+  runs. A `nonisolated async` function runs on the global executor whoever calls it, so
+  `reconcileAgainstReplica` and `recoverIfNeeded` take
+  `isolation: isolated (any Actor)? = #isolation` and run on the caller's actor, the runtime. The
+  start's recovery runs before anything can reach the runtime, and is held to it all the same, so
+  that the order is not what keeps it safe.
 - **The walk has a deadline and an item cap,** because a replica of a million materialized files
   must not stall a domain indefinitely. A walk that hits either limit **still clears the flag**:
   the alternative is a domain stalled for ever. The paths it never reached get fresh identifiers
