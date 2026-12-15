@@ -332,15 +332,15 @@ struct SetCommand: ParsableCommand {
             nickname renames the Finder sidebar entry, and the folder under
             ~/Library/CloudStorage with it, in place: cached files and pending uploads are
             kept. remote-path re-creates the File Provider domain, so the cache is dropped
-            and every path in the index is invalidated. host, user, port and identity re-run
-            the connection check before the change is saved, and so does an option that
-            changes anything ssh -G resolves, other than the options SSH Drive sets on every
-            connection itself and TCPKeepAlive, IPQoS, Compression, SetEnv and SendEnv. A
-            change that moves the user, hostname, port, ProxyJump or ProxyCommand ssh -G
-            resolves re-creates the domain as remote-path does, but keeps the pins: each
-            comes back when a listing finds its path on the new server. Any other change
-            keeps the domain, with its cache and pending uploads. Re-creating the domain is
-            refused while uploads are pending, unless --force.
+            and every path in the index is invalidated. host, user, port and identity
+            re-run the connection check before the change is saved, and so does an option
+            that changes anything ssh -G resolves, other than the options SSH Drive sets
+            on every connection itself and TCPKeepAlive, IPQoS, Compression, SetEnv and
+            SendEnv. A change that moves the user, hostname, port, ProxyJump or
+            ProxyCommand ssh -G resolves re-creates the domain as remote-path does, but
+            keeps the pins: each comes back when a listing finds its path on the new
+            server. Any other change keeps the domain, with its cache and pending uploads.
+            Re-creating the domain is refused while uploads are pending, unless --force.
             """)
 
     @Argument var name: String
@@ -406,15 +406,15 @@ struct Auth: ParsableCommand {
     static let configuration = CommandConfiguration(
         abstract: "Store the password or passphrase a location's server asks for, and reconnect.",
         discussion: """
-            Connects once with the command the agent uses, as add does: a host-key question
-            and any password or passphrase prompt appear here, and what the connection used
-            is stored in the keychain. A stored password the server refused on the last
-            attempt is not sent again; its prompt appears here instead. Any other stored
-            answer the server refuses is asked for again. This is also how a new host key is
-            accepted; a changed one is refused without a question until ssh-keygen -R has
-            removed the old entry. The Finder location and its cache are left alone. The
-            location reconnects at once, and so does any other location that was refused
-            for want of the same stored item.
+            Connects once with the command the agent uses, as add does: a host-key
+            question and any password or passphrase prompt appear here, and what the
+            connection used is stored in the keychain. A stored password the server
+            refused on the last attempt is not sent again; its prompt appears here
+            instead. Any other stored answer the server refuses is asked for again. This
+            is also how a new host key is accepted; a changed one is refused without a
+            question until ssh-keygen -R has removed the old entry. The Finder location
+            and its cache are left alone. The location reconnects at once, and so does any
+            other location that was refused for want of the same stored item.
             """)
 
     @Argument var name: String

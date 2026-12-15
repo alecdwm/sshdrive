@@ -337,8 +337,10 @@ struct Secrets: ParsableCommand {
         abstract: "Store, look up, delete and list keychain items, and run one real ssh through askpass.",
         discussion: """
             sshdrive debug secrets list
-            sshdrive debug secrets store --destination pw@192.168.64.1 --port 2201 --value testbed-password
-            sshdrive debug secrets store --identity ~/.ssh/sshdrive-testbed-enc --value testbed-passphrase
+            sshdrive debug secrets store --destination pw@192.168.64.1 --port 2201 \\
+                --value testbed-password
+            sshdrive debug secrets store --identity ~/.ssh/sshdrive-testbed-enc \\
+                --value testbed-passphrase
             sshdrive debug secrets lookup --key password:pw@192.168.64.1:2201
             sshdrive debug secrets delete --identity ~/.ssh/sshdrive-testbed-enc
             sshdrive debug secrets classify --prompt "pw@nas's password: "
