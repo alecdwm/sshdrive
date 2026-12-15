@@ -10,6 +10,7 @@ the tag only triggers the run and must be exactly `v$(cat VERSION)`.
 - The seven [repository secrets](#the-secrets) are set.
 - The provisioning profile was issued for the signing certificate
   ([check it](#the-profile-must-name-the-signing-certificate)). A mismatch fails the build.
+- The signing certificate can still sign ([its lifetime](#the-certificate-expires)).
 - A real Mac with Homebrew is at hand for the checks after the release. No runner or VM can
   stand in for it.
 
@@ -141,6 +142,38 @@ The profile's list must contain the identity `release.sh` signs with, `SIGN_IDEN
 a SHA-1 rather than a name, so two certificates with the same name cannot make `codesign`
 ambiguous. On CI the workflow reads the hash out of the temporary keychain it imported the
 `.p12` into, so the secret and the check cannot drift apart.
+
+### The certificate expires
+
+A Developer ID Application certificate issued from Apple's original "Developer ID
+Certification Authority" cannot sign after that intermediate expires, on 2027-02-01
+22:12:15 UTC. Only the Account Holder can create the replacement in the developer account.
+When asked for the Developer ID Certificate Intermediary, choose **G2 Sub-CA (Xcode 11.4.1 or
+later)**: any other choice may issue the certificate from the expiring authority. A
+certificate issued from G2 is valid for one year and has to be renewed every year
+([Apple: Replace Developer ID certificates](https://developer.apple.com/help/account/certificates/replace-developer-id-certificates)).
+An account may hold five Developer ID Application certificates at once, so the replacement
+can be made and tried before the old one lapses.
+
+Copies already installed keep running after their certificate expires, and the profile inside
+a release is valid for 18 years from its creation. The next release after a new certificate
+needs:
+
+- A new Developer ID provisioning profile for `org.shirls.sshdrive`, issued for the new
+  certificate, since a profile only authorises the certificate it was issued for
+  ([above](#the-profile-must-name-the-signing-certificate)).
+- The new certificate and its key exported as a `.p12`, and `DEVELOPER_ID_P12_BASE64`,
+  `DEVELOPER_ID_P12_PASSWORD` and `PROVISIONING_PROFILE_BASE64` replaced
+  ([the secrets](#the-secrets)). For a release built by hand, `SIGN_IDENTITY` becomes the new
+  certificate's SHA-1, and the new profile goes where `RELEASE_PROFILE` points
+  (`~/Developer/SSH_Drive_Developer_ID.provisionprofile` by default).
+
+The first release signed by the new certificate is an upgrade that changes the signing
+certificate, which is the upgrade that meets the launch constraint
+([packaging](design/packaging.md#the-launch-verifies-what-it-registered)). Before publishing
+it, install it over the previous release on a test Mac with a location whose password is
+stored, and check that `sshdrive doctor` is green, `keychain` included, and that the location
+connects.
 
 ### Notarization credentials
 
