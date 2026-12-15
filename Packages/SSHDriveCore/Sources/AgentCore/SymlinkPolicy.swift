@@ -44,8 +44,9 @@ public enum SymlinkPolicy {
         }
     }
 
-    /// The message for a target that would leave the share. It is
-    /// shown to the user through the sync error list, so it says what to do.
+    /// The message for a target that would leave the share. Finder shows the system's
+    /// own wording for the refusal, so this is read in the agent's record of the call
+    /// (`sshdrive debug calls`), and it says what to do.
     public static let escapingTargetMessage =
         "The target of a symbolic link must be a relative path that stays inside this location."
 

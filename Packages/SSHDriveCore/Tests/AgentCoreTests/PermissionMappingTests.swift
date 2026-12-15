@@ -92,8 +92,8 @@ final class PermissionMappingTests: XCTestCase {
                 .contains(.allowsContentEnumerating))
     }
 
-    /// "SFTP-only accounts, where the identity is unknown, get full capabilities and learn
-    /// about permission errors from the sync error list."
+    /// "SFTP-only accounts, where the identity is unknown, get full capabilities, and a
+    /// write the server refuses shows as a sync error on the item."
     func testUnknownIdentityGetsFullCapabilities() {
         let capabilities = capabilities(
             mode: 0o400, uid: 0, gid: 0, parent: foreignDirectory, identity: .unknown)

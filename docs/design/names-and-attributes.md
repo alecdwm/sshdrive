@@ -65,8 +65,8 @@ A file needs its directory writable because replacing content goes through a tem
 directory ([writes](writes.md)). A writable file in a read-only directory is therefore shown
 locked: Finder refuses the edit up front instead of the upload failing at save time.
 
-**Unknown identity** (SFTP-only accounts): full capabilities, and permission errors arrive
-through the sync error list.
+**Unknown identity** (SFTP-only accounts): full capabilities, and a write the server refuses
+shows as a sync error on the item.
 
 Owner and mode appear in Finder's Get Info as far as the system displays them.
 

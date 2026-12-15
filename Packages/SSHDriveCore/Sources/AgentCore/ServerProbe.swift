@@ -23,7 +23,7 @@ import SSHProcess
 /// Where there is no shell - a `ForceCommand internal-sftp` account, or a `MaxSessions 1`
 /// server that cannot afford the channel at all - everything below `uname` stays unknown
 /// and the SFTP-only rule applies (docs/design/names-and-attributes.md): full
-/// capabilities, and permission errors learned from the sync error list.
+/// capabilities, and a permission error seen only when the server refuses a write.
 public enum ServerProbe {
 
     /// What the probe found. The identity half feeds the permissions mapping; the rest

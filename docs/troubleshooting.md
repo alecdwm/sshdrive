@@ -460,7 +460,7 @@ Symlinks show as native items and are never followed ([symlinks](design/symlinks
   exists.
 - A link whose target is outside the location's root is not shown at all.
 - Creating such a link inside the mount is refused. There is no alert: Finder marks the item
-  with a sync error, and `sshdrive logs` has the reason.
+  with a sync error, and `sshdrive debug calls <name>` prints the refused call with its reason.
 
 ## Nothing above helped
 

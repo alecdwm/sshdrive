@@ -7,7 +7,7 @@ import XPCProtocols
 
 /// The account the probe found on the server (`id -u`, `id -G`), or nothing when exec is
 /// not available. SFTP-only accounts, where the identity is unknown, get full
-/// capabilities and learn about permission errors from the sync error list
+/// capabilities, and a write the server refuses shows as a sync error on the item
 /// (docs/design/names-and-attributes.md).
 public struct ServerIdentity: Sendable, Equatable {
     public var uid: UInt32?

@@ -113,10 +113,9 @@ final class TrashAndSymlinkScenarios: XCTestCase {
     /// An escaping target created in the mount.
     ///
     /// `ln -s` exits 0 and the system keeps the item locally; the refusal comes back as
-    /// the item's `uploadingError` (-2005) with the system's own wording, and that
-    /// message reaches the user only through `sshdrive status`'s sync-error list
-    /// (docs/design/symlinks.md). An in-root relative target, by contrast, reaches
-    /// `createItem` with the target **intact**.
+    /// the item's `uploadingError` (-2005) with the system's own wording, and the agent's
+    /// sentence about the target is not shown to the user (docs/design/symlinks.md).
+    /// An in-root relative target, by contrast, reaches `createItem` **intact**.
     func testARefusedLinkSurfacesOnlyAsTheItemsUploadingError() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("note.txt")

@@ -101,8 +101,8 @@ must not silently replace it.
   (`hidden = 1`), and the parent of any new item has necessarily been enumerated. A rename/move
   consults the index first, and a name held by a hidden link fails at once with
   `.filenameCollision`. The system keeps the item local with an error badge and Finder's "name
-  already in use" message; `sshdrive status` lists it under sync errors as "name taken by a hidden
-  symlink on the server".
+  already in use" message. `sshdrive status` does not list the failed rename; it lists the link
+  under "not shown" with its reason, which is where the user finds what holds the name.
 - **A create** meets the link on the server, through the non-overwriting create, and the Mac's
   item is written beside it as a conflict copy, which is the answer: the link keeps its name and
   stays hidden ([writes](writes.md#a-name-the-server-already-holds)).
@@ -137,9 +137,12 @@ must not silently replace it.
 !!! note "The refusal is a sync error, not a message"
     `ln -s` itself succeeds: the system takes the item locally first, and the refusal comes back as
     the item's `uploadingError`, an `NSFileProviderErrorCannotSynchronize` with the system's own
-    wording. The link sits in the replica with an error badge and the system keeps retrying it. Our
-    sentence reaches the user only through `sshdrive status`'s sync-error list
-    ([measured](../quirks/macos.md#a-refused-create-surfaces-as-uploading-error)).
+    wording ([measured](../quirks/macos.md#a-refused-create-surfaces-as-uploading-error)). The link
+    sits in the replica with an error badge, held until a `.cannotSynchronize` signal offers it
+    again ([change detection](change-detection.md#what-the-system-never-retries)). Our sentence is
+    not shown to the user: the extension answers the system with the error code alone, and
+    `sshdrive status` lists no sync errors ([`status`](cli.md#status)). `sshdrive debug calls`
+    prints it beside the refused call.
 
 Finder cannot create symlinks; it creates alias files, which upload as regular files. Converting
 those into remote symlinks is [future work](future-work.md).
