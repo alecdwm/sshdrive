@@ -319,11 +319,11 @@ absolutely because zsh has a `log` builtin.
   location carries its identifier, the agent's and the extension's alike, and a named query
   matches the identifier. The display name is not matched on its own, since `CONTAINS[c]` finds
   it inside other words and a one-letter nickname is in nearly every line. It is matched only in
-  `extension instance for <name> started`, which before 0.1.19 was the one line that named a
-  location by its display name alone. fileproviderd prints domain identifiers obfuscated
-  (`uuid:63...0B`), so a predicate naming one matches none of its lines. Lines about the agent as
-  a whole - its start and exit, the login item, sleep and wake, the network path, `doctor` - name
-  no location and appear only without a `<name>`.
+  `extension instance for <name> started`: a build before 0.1.19 logs that line with the display
+  name and no identifier, and the log keeps what such a build wrote. fileproviderd prints domain
+  identifiers obfuscated (`uuid:63...0B`), so a predicate naming one matches none of its lines.
+  Lines about the agent as a whole - its start and exit, the login item, sleep and wake, the
+  network path, `doctor` - name no location and appear only without a `<name>`.
 - **`--info` is always passed**, because `log show` hides the info level and most of the
   transport's detail is there.
 - `logs` asks the agent only which location a `<name>` means, and falls back to matching the
