@@ -6,18 +6,20 @@ import Foundation
 import Testing
 import XPCProtocols
 
-/// Suite P on the agent's side: the login item after a bundle replacement, the window
-/// `unregister()` returns inside, and the nickname that renames a domain in place
-/// (`docs/design/testing.md`).
+/// The agent's side of the install and upgrade lifecycle: the login item after a
+/// bundle replacement, the window `unregister()` returns inside, and the nickname
+/// that renames a domain in place (`docs/design/testing.md`).
 ///
 /// These are the `VM`-anchored ones. What runs here is the **state machine** our code
-/// reasons about; that LaunchServices and `SMAppService` really behave this way is
-/// `MQ-062`/`MQ-063`, measured on the VM (2026-09-05) and recorded in `docs/quirks/`.
+/// reasons about. That `SMAppService` really behaves this way - `register()` does not
+/// repair a registration whose bundle was replaced, and `unregister()` returns before
+/// launchd has dropped the job - was measured on the VM on macOS 26.4 (2026-09-04 and
+/// 2026-09-05) and is recorded in `docs/quirks/macos.md`.
 extension AgentScenarios {
 
     @Suite struct LifecycleScenarios {
 
-        /// **P1** - the login item after a replacement.
+        /// The login item after a replacement.
         ///
         /// Registration is idempotent but not self-repairing: once the bundle has been deleted
         /// and put back (a Homebrew upgrade, or any `rm -rf` plus copy), launchd's
@@ -25,7 +27,7 @@ extension AgentScenarios {
         /// not find and/or execute program specified by service", while `register()` keeps
         /// returning success because the item is still, as far as it is concerned, enabled.
         /// Only `unregister()` clears the record.
-        @Test func p1RegisterAloneDoesNotRepairAReplacedBundle() async {
+        @Test func registerAloneDoesNotRepairAReplacedBundle() async {
             let loginItem = FakeLoginItem()
             let launchd = FakeLaunchd()
             let clock = VirtualAgentClock(autoAdvance: true)
@@ -35,19 +37,19 @@ extension AgentScenarios {
 
             loginItem.markBundleReplaced()
             AgentLifecycle.register(loginItem: loginItem)
-            #expect(loginItem.status() == "enabled", "P1: it still *says* enabled")
-            #expect(loginItem.isBroken, "P1: register() alone does not repair it")
+            #expect(loginItem.status() == "enabled", "it still *says* enabled")
+            #expect(loginItem.isBroken, "register() alone does not repair it")
 
             let outcome = await AgentLifecycle.unregisterAndWait(
                 loginItem: loginItem, launchd: launchd, uid: 501, clock: clock)
             #expect(outcome.unregistered)
-            #expect(!loginItem.isBroken, "P1: only the unregister path clears the record")
+            #expect(!loginItem.isBroken, "only the unregister path clears the record")
             AgentLifecycle.register(loginItem: loginItem)
             #expect(loginItem.status() == "enabled")
             #expect(loginItem.calls == [.register, .register, .unregister, .register])
         }
 
-        /// **P2** - `unregister` waits for launchd.
+        /// `unregister` waits for launchd.
         ///
         /// `unregister()` returns, and `SMAppService.status` reports `notRegistered`, before
         /// launchd has dropped the job. A `register()` that lands inside that window leaves the
@@ -60,7 +62,7 @@ extension AgentScenarios {
         /// (2026-09-23): the poll said gone after 7 ms, the register 110 ms later was
         /// constrained anyway, and about 5 s between the two worked. So a grace follows the
         /// last probe, on the clock.
-        @Test func p2TheUnregisterRolePollsUntilTheJobIsGone() async {
+        @Test func theUnregisterRolePollsUntilTheJobIsGone() async {
             let loginItem = FakeLoginItem()
             let launchd = FakeLaunchd(probesBeforeGone: 7)
             let clock = VirtualAgentClock(autoAdvance: true)
@@ -68,7 +70,7 @@ extension AgentScenarios {
             let outcome = await AgentLifecycle.unregisterAndWait(
                 loginItem: loginItem, launchd: launchd, uid: 501, clock: clock)
             #expect(outcome.unregistered)
-            #expect(outcome.gone, "P2: it waited for launchd, not for SMAppService")
+            #expect(outcome.gone, "it waited for launchd, not for SMAppService")
             #expect(launchd.probes == 8, "seven answers of yes, then the one that says no")
             #expect(
                 loginItem.status() == "not registered",
@@ -76,7 +78,7 @@ extension AgentScenarios {
             #expect(
                 clock.requestedSleeps == Array(repeating: 0.2, count: 7)
                     + [AgentLifecycle.unregisterGraceSeconds],
-                "P2: the grace is waited after the last probe, not before it")
+                "the grace is waited after the last probe, not before it")
 
             // And it gives up rather than blocking the cask's postflight for ever. A job
             // launchd never let go of gets no grace: there is nothing to be graceful about.
@@ -86,27 +88,30 @@ extension AgentScenarios {
                 loginItem: FakeLoginItem(), launchd: stuck, uid: 501, clock: stuckClock,
                 attempts: 150)
             #expect(slow.unregistered)
-            #expect(!slow.gone, "P2: 30 s and then it says so")
+            #expect(!slow.gone, "30 s and then it says so")
             #expect(stuck.probes == 150)
             #expect(
                 stuckClock.requestedSleeps == Array(repeating: 0.2, count: 150),
-                "P2: and the give-up path gives up")
+                "and the give-up path gives up")
         }
 
-        /// **P10** - a launch repairs a constrained registration.
+        /// A launch repairs a constrained registration.
         ///
-        /// `MQ-063` from the other side. The cask's postflight unregisters and then opens the
-        /// app, and on 26.4.1 (2026-09-23) the two landed 110 ms apart: the registration the
-        /// `open -g` made carried the launch constraint captured from the previous bundle's
-        /// signature, every spawn died `EXC_CRASH SIGKILL (Code Signature Invalid)`, launchd
-        /// retried every 10 s for ever, and the mach service accepted the CLI's connection and
-        /// answered no command - so `doctor` said "the agent answered the connection but not
-        /// the command in time" and `add` said "The application cannot be used right now".
+        /// `unregister()` returns before launchd has dropped the job, and a `register()`
+        /// inside that window leaves the job carrying the previous bundle's launch
+        /// constraint; this is that from the other side. The cask's postflight unregisters
+        /// and then opens the app, and on 26.4.1 (2026-09-23) the two landed 110 ms apart:
+        /// the registration the `open -g` made carried the launch constraint captured from
+        /// the previous bundle's signature, every spawn died
+        /// `EXC_CRASH SIGKILL (Code Signature Invalid)`, launchd retried every 10 s for
+        /// ever, and the mach service accepted the CLI's connection and answered no
+        /// command - so `doctor` said "the agent answered the connection but not the
+        /// command in time" and `add` said "The application cannot be used right now".
         ///
         /// Nothing in `register()`, `SMAppService.status` or the mach lookup reports that
         /// state. Asking the agent a question and not getting an answer is the only thing that
         /// does, so the launch asks, and repairs it with the same pair the postflight runs.
-        @Test func p10ALaunchRepairsAConstrainedRegistration() async {
+        @Test func aLaunchRepairsAConstrainedRegistration() async {
             let clock = VirtualAgentClock(autoAdvance: true)
             let loginItem = FakeLoginItem(clock: clock)
             let launchd = FakeLaunchd(probesBeforeGone: 2)
@@ -118,14 +123,14 @@ extension AgentScenarios {
                 loginItem: loginItem, launchd: launchd, uid: 501, clock: clock,
                 reachable: reachable)
 
-            #expect(answered, "P10: the second registration is reachable")
+            #expect(answered, "the second registration is reachable")
             #expect(
                 loginItem.calls == [.unregister, .register, .unregister, .register],
-                "P10: the repair is unregister-then-register, not a second register")
+                "the repair is unregister-then-register, not a second register")
             #expect(!loginItem.isConstrained)
             #expect(
                 clock.requestedSleeps.contains(AgentLifecycle.unregisterGraceSeconds),
-                "P10: and the grace is what makes the second registration a healthy one")
+                "and the grace is what makes the second registration a healthy one")
 
             // A launch that finds a healthy agent registers once and touches nothing else.
             let healthyClock = VirtualAgentClock(autoAdvance: true)
@@ -135,9 +140,9 @@ extension AgentScenarios {
                 loginItem: healthy, launchd: healthyLaunchd, uid: 501, clock: healthyClock,
                 reachable: { true })
             #expect(up)
-            #expect(healthy.calls == [.register], "P10: no unregister on the ordinary launch")
+            #expect(healthy.calls == [.register], "no unregister on the ordinary launch")
             #expect(healthyLaunchd.probes == 0)
-            #expect(healthyClock.requestedSleeps.isEmpty, "P10: and it waits for nothing")
+            #expect(healthyClock.requestedSleeps.isEmpty, "and it waits for nothing")
 
             // A registration that still fails after one repair gets another: on macOS 26.4.1
             // a register made 100 ms after the grace died the same way and the second
@@ -147,10 +152,10 @@ extension AgentScenarios {
             let secondRepair = await AgentLifecycle.registerAndVerify(
                 loginItem: twice, launchd: FakeLaunchd(), uid: 501, clock: twiceClock,
                 reachable: { [twice] in twice.calls.filter { $0 == .register }.count >= 3 })
-            #expect(secondRepair, "P10: the second repair is tried and is enough")
+            #expect(secondRepair, "the second repair is tried and is enough")
             #expect(
                 twice.calls == [.register, .unregister, .register, .unregister, .register],
-                "P10: two repairs, then reachable")
+                "two repairs, then reachable")
 
             // An agent that never answers is reported after a bounded number of repairs.
             let deadClock = VirtualAgentClock(autoAdvance: true)
@@ -161,26 +166,26 @@ extension AgentScenarios {
             #expect(!stillDown)
             #expect(
                 dead.calls.filter { $0 == .unregister }.count == AgentLifecycle.repairAttempts,
-                "P10: repaired repairAttempts times, then reported")
+                "repaired repairAttempts times, then reported")
         }
 
-        /// **P11** - a launch sweeps a stale LaunchServices record and rebuilds its own.
+        /// A launch sweeps a stale LaunchServices record and rebuilds its own.
         ///
-        /// `MQ-081`. The app is opened once from the DMG, the volume is detached, and
-        /// LaunchServices keeps a record for `/Volumes/SSH Drive/SSH Drive.app` under the
-        /// app identifier. While that record is there every registration of the installed
-        /// bundle is answered `Registration succeeded, but did not actually register
-        /// anything new; returning existing bundle`, so PlugInKit never sees the appex:
-        /// `pluginkit -m` prints nothing, `doctor` fails "extension registered", and `add`
-        /// says "The application cannot be used right now", while the agent itself answers
-        /// fine.
+        /// Measured on macOS 27.0 (2026-09-23). The app is opened once from the DMG, the
+        /// volume is detached, and LaunchServices keeps a record for
+        /// `/Volumes/SSH Drive/SSH Drive.app` under the app identifier. While that record
+        /// is there every registration of the installed bundle is answered `Registration
+        /// succeeded, but did not actually register anything new; returning existing
+        /// bundle`, so PlugInKit never sees the appex: `pluginkit -m` prints nothing,
+        /// `doctor` fails "extension registered", and `add` says "The application cannot
+        /// be used right now", while the agent itself answers fine.
         ///
         /// So the launch asks PlugInKit, and when the answer is nothing it runs
         /// `lsregister -u` on every record path that is not the installed bundle, then
         /// `lsregister -f -R -trusted` on the bundle once, and waits briefly for the appex
         /// to appear. Measured on 27.0 (2026-09-23), `pkd` logged `Created plugin` 16 ms
         /// after `lsregister` returned.
-        @Test func p11ALaunchSweepsAStaleLaunchServicesRecord() async {
+        @Test func aLaunchSweepsAStaleLaunchServicesRecord() async {
             let clock = VirtualAgentClock(autoAdvance: true)
             let bundle = FakeBundle(version: (27, 0, 0))
             bundle.setStaleLaunchServicesRecord(
@@ -190,20 +195,20 @@ extension AgentScenarios {
             let registered = await AgentLifecycle.ensureExtensionRegistered(
                 inspector: bundle, clock: clock)
 
-            #expect(registered, "P11: the stale record goes and PlugInKit then has the appex")
+            #expect(registered, "the stale record goes and PlugInKit then has the appex")
             #expect(
                 bundle.unregisteredRecords == ["/Volumes/SSH Drive/SSH Drive.app"],
-                "P11: the detached volume's record, and only it")
+                "the detached volume's record, and only it")
             #expect(
                 bundle.launchServicesRecords == ["/Applications/SSH Drive.app"],
-                "P11: the installed bundle's own record is left alone")
-            #expect(bundle.forcedRegistrations == 1, "P11: one forced registration per launch")
+                "the installed bundle's own record is left alone")
+            #expect(bundle.forcedRegistrations == 1, "one forced registration per launch")
             #expect(
                 bundle.plugInRegistration(bundleID: SSHDriveIdentifiers.extensionBundleID)
                     == "org.shirls.sshdrive.fileprovider(0.1.8)")
             #expect(
                 clock.requestedSleeps == [AgentLifecycle.plugInRegistrationPollSeconds],
-                "P11: it polls rather than sleeping the whole window out")
+                "it polls rather than sleeping the whole window out")
 
             // A launch that finds the extension registered leaves LaunchServices alone.
             let healthyClock = VirtualAgentClock(autoAdvance: true)
@@ -213,9 +218,9 @@ extension AgentScenarios {
             let up = await AgentLifecycle.ensureExtensionRegistered(
                 inspector: healthy, clock: healthyClock)
             #expect(up)
-            #expect(healthy.forcedRegistrations == 0, "P11: nothing is forced on an ordinary launch")
-            #expect(healthy.unregisteredRecords.isEmpty, "P11: and no record is dropped")
-            #expect(healthyClock.requestedSleeps.isEmpty, "P11: and it waits for nothing")
+            #expect(healthy.forcedRegistrations == 0, "nothing is forced on an ordinary launch")
+            #expect(healthy.unregisteredRecords.isEmpty, "and no record is dropped")
+            #expect(healthyClock.requestedSleeps.isEmpty, "and it waits for nothing")
 
             // An lsregister that will not run is reported, not retried.
             let deadClock = VirtualAgentClock(autoAdvance: true)
@@ -234,7 +239,7 @@ extension AgentScenarios {
             let never = await AgentLifecycle.ensureExtensionRegistered(
                 inspector: slow, clock: slowClock)
             #expect(!never)
-            #expect(slow.forcedRegistrations == 1, "P11: still one, after the wait as before it")
+            #expect(slow.forcedRegistrations == 1, "still one, after the wait as before it")
             #expect(
                 slowClock.requestedSleeps
                     == Array(
@@ -242,7 +247,7 @@ extension AgentScenarios {
                         count: Int(
                             AgentLifecycle.plugInRegistrationTimeoutSeconds
                                 / AgentLifecycle.plugInRegistrationPollSeconds)),
-                "P11: bounded by plugInRegistrationTimeoutSeconds")
+                "bounded by plugInRegistrationTimeoutSeconds")
 
             // What the sweep reads: `lsregister -dump`, in the shape 27.0 prints it -
             // a trailing store id on every path, records separated by dashes, and other
@@ -274,22 +279,23 @@ extension AgentScenarios {
                 LaunchServicesDump.recordPaths(
                     in: dump, identifier: SSHDriveIdentifiers.appBundleID)
                     == ["/Volumes/SSH Drive/SSH Drive.app", "/Applications/SSH Drive.app"],
-                "P11: both records under our identifier, and neither of the others")
+                "both records under our identifier, and neither of the others")
             #expect(
                 LaunchServicesDump.recordPaths(in: "", identifier: SSHDriveIdentifiers.appBundleID)
                     .isEmpty)
         }
 
-        /// **P12** - `doctor` reads the LaunchServices records only when the extension is
+        /// `doctor` reads the LaunchServices records only when the extension is
         /// not registered.
         ///
-        /// `MQ-081`. A stale record matters only while it stops PlugInKit discovering the
-        /// appex, and `lsregister -dump` takes 3.5 s from a terminal and more from the agent
-        /// on 27.0. So the "launch services records" check takes the answer the "extension
-        /// registered" check gets from PlugInKit: with a line there it passes without the
-        /// dump, and with nothing there it dumps and names every record that is not the
-        /// installed bundle, as the launch does.
-        @Test func p12DoctorReadsTheRecordsOnlyForAnUnregisteredExtension() {
+        /// A LaunchServices record for a second copy of the app answers every registration
+        /// of the installed one (macOS 27.0, 2026-09-23), but it matters only while it
+        /// stops PlugInKit discovering the appex, and `lsregister -dump` takes 3.5 s from
+        /// a terminal and more from the agent on 27.0. So the "launch services records"
+        /// check takes the answer the "extension registered" check gets from PlugInKit:
+        /// with a line there it passes without the dump, and with nothing there it dumps
+        /// and names every record that is not the installed bundle, as the launch does.
+        @Test func doctorReadsTheRecordsOnlyForAnUnregisteredExtension() {
             let registered = FakeBundle(version: (27, 0, 0))
             registered.launchServicesRecords = [
                 "/Applications/SSH Drive.app", "/Volumes/SSH Drive/SSH Drive.app",
@@ -300,11 +306,11 @@ extension AgentScenarios {
                 inspector: registered,
                 extensionRegistration: registered.plugInRegistration(
                     bundleID: SSHDriveIdentifiers.extensionBundleID))
-            #expect(passed.ok, "P12: a registered extension passes the check")
+            #expect(passed.ok, "a registered extension passes the check")
             #expect(!passed.swept)
             #expect(passed.detail == "not checked: the extension is registered")
             #expect(passed.remedy == nil)
-            #expect(registered.recordDumps == 0, "P12: and lsregister -dump is never run")
+            #expect(registered.recordDumps == 0, "and lsregister -dump is never run")
 
             // Unregistered, with a record for the detached DMG: the dump runs once and the
             // stray record is named with the command that drops it.
@@ -317,7 +323,7 @@ extension AgentScenarios {
                     bundleID: SSHDriveIdentifiers.extensionBundleID))
             #expect(!failed.ok)
             #expect(failed.swept)
-            #expect(stale.recordDumps == 1, "P12: one dump")
+            #expect(stale.recordDumps == 1, "one dump")
             #expect(
                 failed.detail
                     == "/Applications/SSH Drive.app; also registered: /Volumes/SSH Drive/SSH Drive.app")
@@ -325,7 +331,7 @@ extension AgentScenarios {
                 failed.remedy?.contains(
                     "\(AgentLifecycle.lsregisterPath) -u \"/Volumes/SSH Drive/SSH Drive.app\"")
                     == true)
-            #expect(stale.unregisteredRecords.isEmpty, "P12: doctor reports, it does not repair")
+            #expect(stale.unregisteredRecords.isEmpty, "doctor reports, it does not repair")
 
             // Unregistered with only the installed bundle's own record: the dump runs and
             // finds nothing to accuse, so the cause is elsewhere (quarantine, say).
@@ -338,13 +344,14 @@ extension AgentScenarios {
             #expect(clean.recordDumps == 1)
         }
 
-        /// **P1**, the other half - the upgrade handover never takes a half-copied bundle.
+        /// The other half of the login item after a replacement - the upgrade handover
+        /// never takes a half-copied bundle.
         ///
         /// docs/design/packaging.md: the agent waits until the bundle at its path is readable, its
         /// `Info.plist` parses, and its main executable is a **different inode** from the one it
         /// is running. The inode test is what makes a `brew reinstall` of the same version
         /// terminate: `ditto` of an identical tree still produces a new file.
-        @Test func p1TheHandoverWaitsForAWholeBundle() async {
+        @Test func theHandoverWaitsForAWholeBundle() async {
             let bundle = FakeBundle()
             let executable = bundle.executableURL
             let bundlePath = AgentLifecycle.bundleURL(forExecutable: executable)
@@ -377,14 +384,14 @@ extension AgentScenarios {
                     inspector: bundle))
         }
 
-        /// **P8** - a nickname renames the domain in place.
+        /// A nickname renames the domain in place.
         ///
-        /// Measured 2026-09-05: `add(domain)` with the identifier the system already holds and a
-        /// new `displayName` renames the domain in place (`MQ-051`). Nothing is removed first -
-        /// deliberately, since removing the domain is exactly what would throw the cache and the
-        /// pending uploads away - so the materialized set and the pending upload are untouched
-        /// and nothing is re-fetched.
-        @Test func p8ANicknameRenamesTheDomainInPlace() async throws {
+        /// Measured 2026-09-05: `add(domain)` with the identifier the system already
+        /// holds and a new `displayName` renames the domain in place. Nothing is
+        /// removed first - deliberately, since removing the domain is exactly what
+        /// would throw the cache and the pending uploads away - so the materialized
+        /// set and the pending upload are untouched and nothing is re-fetched.
+        @Test func aNicknameRenamesTheDomainInPlace() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             _ = try await harness.manager.runtime(for: location)
@@ -401,32 +408,33 @@ extension AgentScenarios {
             #expect(report["name"] as? String == "photos")
 
             let domains = harness.replica.domainList
-            #expect(domains.count == 1, "P8: one domain, renamed - not removed and re-added")
-            #expect(domains.first?.identifier == location.id, "P8: the same identifier")
+            #expect(domains.count == 1, "one domain, renamed - not removed and re-added")
+            #expect(domains.first?.identifier == location.id, "the same identifier")
             #expect(domains.first?.displayName == "photos")
             #expect(
                 !harness.replica.calls.contains { if case .removeDomain = $0 { return true } else { return false } },
-                "P8: nothing is removed first, which is what keeps the cache")
+                "nothing is removed first, which is what keeps the cache")
 
             let materialized = await harness.replica.materializedIdentifiers(locationID: location.id)
-            #expect(materialized?.count == 4, "P8: the materialized set is unchanged")
+            #expect(materialized?.count == 4, "the materialized set is unchanged")
             let pending = await harness.replica.pendingItems(locationID: location.id)
             #expect(
                 pending == [PendingItem(identifier: "item-5", isUploading: true, isDownloading: false)],
-                "P8: the pending upload is still pending")
+                "the pending upload is still pending")
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **P4** - SIGTERM exits 0, and `agent stop` shuts every master.
+        /// SIGTERM exits 0, and `agent stop` shuts every master.
         ///
-        /// Quirks: `SQ-043` (a restarted location can hold **two** masters, and the second
-        /// runs with no control socket at all, so nothing socket-based can see it),
-        /// `SQ-044` (a master whose socket has already been unlinked cannot be reached by
-        /// `ssh -O exit` at all - only its pid can), `SQ-074` (a name-only sweep of
-        /// `$TMPDIR` would delete the package's own test databases, so each candidate is
-        /// `lstat`ed for `S_IFSOCK`), `SQ-075` (`pgrep` counts zombies, so "did I kill it"
-        /// is not answerable from `pgrep` alone). `MQ-062` is what a wrong exit status
-        /// costs: launchd restarts the *old* bundle and `register()` will not repair it.
+        /// What the servers and macOS do: a restarted location can hold **two** masters,
+        /// and the second runs with no control socket at all, so nothing socket-based
+        /// can see it; a master whose socket has already been unlinked cannot be reached
+        /// by `ssh -O exit` at all - only its pid can; a name-only sweep of `$TMPDIR`
+        /// would delete the package's own test databases, so each candidate is `lstat`ed
+        /// for `S_IFSOCK`; and `pgrep` counts zombies, so "did I kill it" is not
+        /// answerable from `pgrep` alone. What a wrong exit status costs: launchd
+        /// restarts the *old* bundle and `register()` will not repair it (measured on
+        /// macOS 26.4, 2026-09-04).
         ///
         /// Two ways of asking the same question, and they must not be two answers. The
         /// cask's `uninstall` stanza sends TERM; `sshdrive agent stop` is the CLI. Both run
@@ -437,12 +445,12 @@ extension AgentScenarios {
         /// the old one about to be deleted.
         ///
         /// The `ssh` half of the shutdown - `-O exit`, then the pid from `-O check`, then
-        /// the argv match for a master with no socket - is `K5` and `K6` in
+        /// the argv match for a master with no socket - is tested in
         /// `Tests/ServerModelTests/MasterScenarios.swift`, against the `FakeSSH` stub. What
         /// is asserted here is the agent-side orchestration: that the shutdown reaches
         /// every location, that the sweep runs after every transport is down and not
         /// before, and that the exit status is 0.
-        @Test func p4TerminationShutsEveryMasterAndExitsZero() async throws {
+        @Test func terminationShutsEveryMasterAndExitsZero() async throws {
             let harness = try AgentHarness()
             let first = try await harness.addLocation(nickname: "nas")
             let second = try await harness.addLocation(nickname: "backups", host: "other")
@@ -473,22 +481,22 @@ extension AgentScenarios {
 
             #expect(
                 harness.endpoint.statuses == [AgentLifecycle.exitStatus],
-                "P4: one exit, status 0 - anything else is a crash to launchd")
+                "one exit, status 0 - anything else is a crash to launchd")
             #expect(AgentLifecycle.exitStatus == 0)
-            #expect(summary.locations == 2, "P4: every location, not the ones that answered")
+            #expect(summary.locations == 2, "every location, not the ones that answered")
             #expect(summary.gates == 2)
-            #expect(masters.allSatisfy { $0.shutdownCount == 1 }, "P4: every master shut down")
-            #expect(mastersDownAtExit.value == true, "P4: and they were down *before* the exit")
+            #expect(masters.allSatisfy { $0.shutdownCount == 1 }, "every master shut down")
+            #expect(mastersDownAtExit.value == true, "and they were down *before* the exit")
             #expect(
                 summary.straySweepRan,
-                "P4: then the argv sweep - SQ-043's second master and SQ-044's unlinked socket")
+                "then the argv sweep, for a second master with no socket and an unlinked socket")
 
-            // The `agent stop` half of `K6`, from the agent's side. One location has been
-            // restarted, so it holds a master the agent has lost track of: the first
-            // connection died without an `-O exit` (`SQ-044`'s unlinked socket is the same
-            // shape) and a second took its place. `agent stop` replies first - the CLI is
-            // waiting on it and `-O exit` against an unreachable server takes seconds - and
-            // the exit still follows.
+            // `agent stop` taking every master, from the agent's side. One location has
+            // been restarted, so it holds a master the agent has lost track of: the first
+            // connection died without an `-O exit` (a master whose socket was unlinked is
+            // the same shape) and a second took its place. `agent stop` replies first - the
+            // CLI is waiting on it and `-O exit` against an unreachable server takes
+            // seconds - and the exit still follows.
             let stopHarness = try AgentHarness()
             let restarted = try await stopHarness.addLocation(nickname: "nas")
             _ = try await stopHarness.manager.runtime(for: restarted)
@@ -511,27 +519,28 @@ extension AgentScenarios {
             await stopHarness.settle { !stopHarness.endpoint.statuses.isEmpty }
             #expect(
                 stopHarness.endpoint.statuses == [AgentLifecycle.exitStatus],
-                "P4: `agent stop` takes exactly the same path as TERM")
+                "`agent stop` takes exactly the same path as TERM")
             #expect(
                 restartedMasters.allSatisfy { $0.shutdownCount == 1 },
-                "P4: every master of every location, the one a restart left behind included")
+                "every master of every location, the one a restart left behind included")
             // What reaches a master this agent can no longer name is the argv sweep, and
             // it runs after every transport above is down and only there: a master the
             // agent still means to use looks exactly like a stray one. The kill itself -
-            // `-O exit`, then the pid from `-O check`, then the argv match - is `K5`/`K6`.
+            // `-O exit`, then the pid from `-O check`, then the argv match - is tested in
+            // `Tests/ServerModelTests/MasterScenarios.swift`.
             let stopSummary = await stopHarness.manager.shutdownAll()
             #expect(stopSummary.straySweepRan)
             #expect(stopSummary.locations == 0, "and by then there is nothing left to shut down")
         }
 
-        /// **P6** - stranded domains are removed, and only when `config.json` says so.
+        /// Stranded domains are removed, and only when `config.json` says so.
         ///
         /// A domain no location owns is removed on start: it is what a `brew uninstall`
         /// without `sshdrive remove --all` leaves behind. A config that is there and cannot
         /// be read says nothing about which locations exist - a permission refusal, a file
         /// cut short, a schema from a newer build - and removing on it would take every
         /// replica and pending upload with it, so nothing is removed.
-        @Test func p6StrandedDomainsGoButAnUnreadableConfigRemovesNothing() async throws {
+        @Test func strandedDomainsGoButAnUnreadableConfigRemovesNothing() async throws {
             let harness = try AgentHarness()
             let owned = try await harness.addLocation(nickname: "owned")
             // Not mounted: this scenario is about the domain pass, not about connecting.
@@ -552,13 +561,13 @@ extension AgentScenarios {
             let afterUnreadable = Set(try await harness.replica.domains().map(\.identifier))
             #expect(
                 afterUnreadable == [owned.id, stranded.identifier],
-                "P6: a config that cannot be read removes no domain at all")
+                "a config that cannot be read removes no domain at all")
 
             // Readable again: the stranded one goes and the owned one stays.
             try whole.write(to: configURL)
             await harness.manager.startLocations(ConfigAccess(store: ConfigStore(url: configURL)))
             let afterReadable = Set(try await harness.replica.domains().map(\.identifier))
-            #expect(afterReadable == [owned.id], "P6: only the domain no location owns is removed")
+            #expect(afterReadable == [owned.id], "only the domain no location owns is removed")
         }
 
         /// The index directory of a location `config.json` no longer names goes at start, and
@@ -627,15 +636,16 @@ extension AgentScenarios {
             #expect(harness.replica.domainList.isEmpty)
         }
 
-        /// **D22** (`MQ-096`) - a change not uploaded yet stops `remove` in either mode, and
-        /// the refusal says what that mode does with it.
+        /// A change not uploaded yet stops `remove` in either mode, and the refusal
+        /// says what that mode does with it.
         ///
-        /// A plain `remove` throws the change away with the domain. Under `--keep-files` the
-        /// system keeps the changed file in the folder it moves the downloaded files to, and
-        /// the server never gets it, so the refusal says that and not that the change would
-        /// be dropped. `--force` then removes the domain in the preserve mode and reports the
-        /// folder (docs/design/cli.md#remove).
-        @Test func d22RemoveSaysWhatEachModeDoesWithAChangeNotUploaded() async throws {
+        /// A plain `remove` throws the change away with the domain. Under `--keep-files`
+        /// the system keeps the changed file in the folder it moves the downloaded files to
+        /// (measured on macOS 27.2, 2026-12-09), and the server never gets it, so the
+        /// refusal says that and not that the change would be dropped. `--force` then
+        /// removes the domain in the preserve mode and reports the folder
+        /// (docs/design/cli.md#remove).
+        @Test func removeSaysWhatEachModeDoesWithAChangeNotUploaded() async throws {
             let harness = try AgentHarness()
             let docs = try await harness.addLocation(nickname: "docs")
             try await harness.manager.addDomain(for: docs)
@@ -665,11 +675,11 @@ extension AgentScenarios {
                 await refusal(["name": "docs", "keepFiles": "true"])
                     == "docs has changes that are not uploaded yet, which --keep-files keeps "
                     + "on this Mac but never uploads. Wait, or pass --force.",
-                "D22: the system keeps the change under --keep-files, so it is not dropped")
-            #expect(!removedDomain(), "D22: a refusal removes no domain")
+                "the system keeps the change under --keep-files, so it is not dropped")
+            #expect(!removedDomain(), "a refusal removes no domain")
             #expect(
                 try await harness.manager.configuration().locations.map(\.id) == [docs.id],
-                "D22: a refusal keeps the location")
+                "a refusal keeps the location")
 
             let forced = try await harness.control(
                 "remove", ["name": "docs", "keepFiles": "true", "force": "true"])
@@ -681,16 +691,16 @@ extension AgentScenarios {
                 for: ReplicaDomain(identifier: docs.id, displayName: docs.displayName))
             #expect(
                 forced["preserved"] as? [[String: String]] == [["name": "docs", "path": expected]],
-                "D22: --force under --keep-files reports the folder the change went to")
+                "--force under --keep-files reports the folder the change went to")
         }
 
-        /// **P9** - `add` waits for the first deployment.
+        /// `add` waits for the first deployment.
         ///
-        /// Quirks: `SQ-077` (the helper's stream does not survive its connection, and the
-        /// deployment goes with it - so "nothing has settled" is an ordinary state and not
-        /// a server's answer), `SQ-021` (a `MaxSessions 2` server has one spare channel and
+        /// What the servers do: the helper's stream does not survive its connection, and
+        /// the deployment goes with it - so "nothing has settled" is an ordinary state and
+        /// not a server's answer; and a `MaxSessions 2` server has one spare channel and
         /// the helper is what does not get it, which is one of the refusals the wait can
-        /// end on).
+        /// end on.
         ///
         /// `add` prints one capability report and the user reads it as the truth about this
         /// server (docs/design/cli.md). The helper is deployed by the first change-detection
@@ -703,7 +713,7 @@ extension AgentScenarios {
         /// The wait must be **bounded**: a server that will never answer costs `add` a few
         /// seconds and nothing more. That bound is `HelperSettle.addSeconds`, and it is
         /// measured on the injected clock here, so this scenario costs no real time at all.
-        @Test func p9AddWaitsBoundedForTheFirstDeployment() async throws {
+        @Test func addWaitsBoundedForTheFirstDeployment() async throws {
             let resources = try Self.helperResources()
             defer { try? FileManager.default.removeItem(at: resources) }
             let harness = try AgentHarness()
@@ -737,7 +747,7 @@ extension AgentScenarios {
             #expect(notice.contains(CapabilityScenarios.shellProbe.cacheDirectory))
             #expect(
                 relay.noteIndex(containing: "upload a small helper binary") == 0,
-                "P9: the sentence is the first thing the terminal is told")
+                "the sentence is the first thing the terminal is told")
             let capabilities = try #require(addReport.capabilities)
             let addFeature = try #require(
                 CapabilityScenarios.feature("change detection", in: capabilities))
@@ -753,14 +763,15 @@ extension AgentScenarios {
                 CapabilityScenarios.feature("change detection", in: statusCapabilities))
             #expect(
                 statusFeature["note"] as? String == addFeature["note"] as? String,
-                "P9: `add` and `status` say the same thing about the same connection")
+                "`add` and `status` say the same thing about the same connection")
             #expect(
                 (statusFeature["note"] as? String ?? "")
                     .contains(CapabilityScenarios.blameSentence) == false,
-                "P9: and neither of them blames the server (N1)")
+                "and neither of them blames the server")
 
-            // The bound. With nothing there to deploy over, nothing settles - `SQ-077`'s
-            // ordinary case - and what ends the wait is the deadline and only the deadline.
+            // The bound. With nothing there to deploy over, nothing settles - the ordinary
+            // case of a helper stream that died with its connection - and what ends the
+            // wait is the deadline and only the deadline.
             let gate = try #require(await harness.manager.gate(locationID: location.id))
             await gate.drop(reason: "the connection went while the helper was going up",
                             reconnect: false)
@@ -781,17 +792,17 @@ extension AgentScenarios {
             harness.clock.autoAdvance = false
             let elapsed = harness.clock.uptime() - before
 
-            #expect(slowRelay.notes.count == 1, "P9: one sentence, and the report is the reply")
+            #expect(slowRelay.notes.count == 1, "one sentence, and the report is the reply")
             #expect(
                 noticeAt.value == before,
-                "P9: the sentence is said before the wait, not after it")
+                "the sentence is said before the wait, not after it")
             #expect(
                 elapsed <= HelperSettle.addSeconds + ChangeDetector.settlePollSeconds,
-                "P9: bounded by HelperSettle.addSeconds (\(elapsed) s of model time)")
-            #expect(elapsed >= HelperSettle.addSeconds, "P9: and it really did wait for it")
+                "bounded by HelperSettle.addSeconds (\(elapsed) s of model time)")
+            #expect(elapsed >= HelperSettle.addSeconds, "and it really did wait for it")
 
             // And what it prints when the wait runs out is `deploying` - never a claim
-            // about the server that is not true yet (`N1`).
+            // about the server that is not true yet.
             let timedOutCapabilities = try #require(timedOut.capabilities)
             let line = try #require(
                 CapabilityScenarios.feature("change detection", in: timedOutCapabilities))
@@ -841,8 +852,8 @@ extension AgentScenarios {
 }
 
 /// One bit, written from whichever thread the hook ran on and read from the test.
-/// `P4` uses it for the only thing that cannot be seen afterwards: what was already true
-/// at the moment the agent asked to exit.
+/// `terminationShutsEveryMasterAndExitsZero` uses it for the only thing that cannot be
+/// seen afterwards: what was already true at the moment the agent asked to exit.
 final class ClockStamp: @unchecked Sendable {
     private let lock = NSLock()
     private var stored: Double?

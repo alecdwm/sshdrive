@@ -128,8 +128,9 @@ public actor FakeTransport: SFTPTransport {
     /// Run before every `readdir` answers, and awaited.
     ///
     /// It is what lets a scenario hold a directory listing open and look at the world
-    /// while it is in flight - `N9`, where `sshdrive status` must answer in full while a
-    /// listing of a large folder is running. Nil clears it.
+    /// while it is in flight - `statusReadsTheIndexThroughItsOwnReader`, where
+    /// `sshdrive status` must answer in full while a listing of a large folder is
+    /// running. Nil clears it.
     private var onReaddir: (@Sendable (RelativePath) async -> Void)?
 
     public func setOnReaddir(_ body: (@Sendable (RelativePath) async -> Void)?) {

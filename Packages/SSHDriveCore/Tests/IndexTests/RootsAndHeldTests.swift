@@ -471,7 +471,7 @@ final class RootsAndHeldTests: XCTestCase {
     // MARK: unreadable
 
     /// A directory a sweep could not read is kept with the time it was first named, which
-    /// naming it again does not move, until the agent forgets it (`SQ-093`).
+    /// naming it again does not move, until the agent forgets it.
     func testAnUnreadableDirectoryKeepsTheTimeItWasFirstNamed() throws {
         let writer = try IndexWriter(path: indexPath)
         let first = StoredTime(wall: 100, continuous: 40, boot: "boot-1")

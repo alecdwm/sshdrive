@@ -234,7 +234,7 @@ public final class FakeRemoteHost: @unchecked Sendable {
 
     /// The account is added to a group, as `usermod -aG` does it. Nothing in the tree
     /// changes, so no ctime moves: what the account may read changes and nothing a sweep
-    /// tests by time does (`SQ-093`).
+    /// tests by time does.
     public func joinGroup(_ gid: UInt32) {
         sftp.accountGroups.insert(gid)
     }

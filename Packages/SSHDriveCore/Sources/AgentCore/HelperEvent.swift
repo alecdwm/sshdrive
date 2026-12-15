@@ -32,9 +32,9 @@ public struct HelperEvent: Equatable, Sendable {
         /// nearest directory the server still has, through the mass-deletion guard.
         case rootGone = "root_gone"
         /// The helper cannot say what changed in a directory it watches: it could not read
-        /// it in full, or read it in full for the first time since the watch began
-        /// (`SQ-091`). Nothing in it is reported deleted. The agent lists the directory,
-        /// and a listing that fails keeps every row.
+        /// it in full, or read it in full for the first time since the watch began.
+        /// Nothing in it is reported deleted. The agent lists the directory, and a listing
+        /// that fails keeps every row.
         case rescan
     }
 
@@ -60,8 +60,8 @@ public struct HelperEvent: Equatable, Sendable {
     public init(kind: Kind) { self.kind = kind }
 
     /// Whole seconds, which is what the content version is built from
-    /// (docs/design/item-index.md, gotcha 10): a whole-second mtime at every tier, so a
-    /// tier change is invisible.
+    /// (docs/design/item-index.md): a whole-second mtime at every tier, so a tier
+    /// change is invisible.
     public var mtimeSeconds: Int64? {
         guard let ns = mtimeNanoseconds else { return nil }
         return ns / 1_000_000_000

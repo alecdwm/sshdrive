@@ -105,17 +105,17 @@ public struct RemoteScript: Sendable, Equatable {
     /// heartbeats, so the agent waits out its whole deadline for output that is never
     /// coming. A zombie still answers `kill -0`, so the check relies on the shell having
     /// reaped the child: bash, zsh and busybox ash have by the time the next line is read,
-    /// dash by the time the watchdog's `sleep` returns (SQ-087: dash 0.5.12, bash 5.2.21
-    /// and 3.2.57, zsh 5.9, busybox 1.36.1). That holds for a shell started with SIGCHLD
-    /// unblocked, as sshd starts a session; where one keeps the zombie the wrapper ends
-    /// on EOF or silence, as it would without the check.
+    /// dash by the time the watchdog's `sleep` returns (measured on dash 0.5.12, bash
+    /// 5.2.21 and 3.2.57, zsh 5.9, busybox 1.36.1). That holds for a shell started with
+    /// SIGCHLD unblocked, as sshd starts a session; where one keeps the zombie the wrapper
+    /// ends on EOF or silence, as it would without the check.
     ///
     /// SIGPIPE is ignored once the child has started. A line relayed into the child's
     /// FIFO can find no reader - the child exited after its check, or has exited and is
     /// not yet reaped - and the signal's default action ends the wrapper on that write,
     /// before its kill, and in busybox ash and zsh before its cleanup trap as well.
     /// Ignored, the write fails and the next heartbeat's check ends the wrapper the
-    /// ordinary way (SQ-088).
+    /// ordinary way.
     ///
     /// Two branches because `read -t` exists in bash, zsh, ksh and busybox and not in
     /// dash. Which one is taken is decided by the script itself rather than by the probe,
@@ -138,16 +138,16 @@ public struct RemoteScript: Sendable, Equatable {
     /// channel exits 255 fifteen seconds after `ready` (measured on `ts-ssh`,
     /// 2026-09-08). `-$$` names *the group this shell leads*: identical to `0` where it
     /// leads the session's group, and `ESRCH` where it leads none - under Tailscale SSH,
-    /// and behind a login shell that forks `sh -s`, as dash, tcsh and fish do (SQ-089) -
-    /// because a process group's id is the pid of its leader. The child and its direct
-    /// children are signalled by pid either way, so the tier 2 guarantee - the helper
-    /// never outlives the connection - holds on every kind of server.
+    /// and behind a login shell that forks `sh -s`, as dash, tcsh and fish do - because
+    /// a process group's id is the pid of its leader. The child and its direct children
+    /// are signalled by pid either way, so the tier 2 guarantee - the helper never
+    /// outlives the connection - holds on every kind of server.
     ///
     /// Where this shell leads the group, the last `kill -KILL -$$` ends the wrapper too,
     /// before its `exit 0`, and `ssh` reports a remote command killed by a signal as 255
-    /// with nothing on stderr (SQ-011, SQ-089). The stamp, the mark and the relay are
-    /// removed just before it, since a `SIGKILL` runs no `EXIT` trap. The agent reads
-    /// nothing into the status (docs/design/change-detection.md).
+    /// with nothing on stderr. The stamp, the mark and the relay are removed just before
+    /// it, since a `SIGKILL` runs no `EXIT` trap. The agent reads nothing into the
+    /// status (docs/design/change-detection.md).
     private func wrapper(_ settings: HeartbeatSettings) -> [String] {
         let ticks = max(1, settings.timeoutSeconds / max(1, settings.intervalSeconds))
         // Deliberately unquoted: `${TMPDIR:-/tmp}` and `$$` are meant to expand, and the
@@ -184,7 +184,7 @@ public struct RemoteScript: Sendable, Equatable {
             // SIGPIPE is ignored from here on and not before: the child is already forked
             // and keeps the default, and what the wrapper forks from now on inherits the
             // ignore in dash, bash and busybox ash - dash's heartbeat reader, which does
-            // the relaying in that branch, among them (SQ-088).
+            // the relaying in that branch, among them.
             "trap '' PIPE",
         ]
         lines += relayOpen()
@@ -231,9 +231,9 @@ public struct RemoteScript: Sendable, Equatable {
             stdinRelay == nil ? "" : "exec 8>&- 2>/dev/null",
             "kill -TERM \"$__sd_child\" 2>/dev/null",
             // The child's own children, for a wrapper that leads no process group, where
-            // the group kill below is an `ESRCH` (SQ-010, SQ-089). Best effort by design:
-            // `pkill` is absent on some servers, and the one child that must never be
-            // left behind - the helper - is `exec`ed, so it *is* `$__sd_child`.
+            // the group kill below is an `ESRCH`. Best effort by design: `pkill` is
+            // absent on some servers, and the one child that must never be left behind -
+            // the helper - is `exec`ed, so it *is* `$__sd_child`.
             "pkill -TERM -P \"$__sd_child\" 2>/dev/null || true",
             // The watchdog's heartbeat reader, by pid for the same reason. It holds the
             // channel's stdout, and while it lives the channel does not close.

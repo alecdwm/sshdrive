@@ -45,33 +45,34 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     private var _domains: [ReplicaDomain] = []
     /// The domains the system holds disconnected, each with the sentence Finder draws
     /// across the top of the mount's window: the one the domain was first disconnected
-    /// with, which a later `disconnect` does not replace until a `reconnect()` (`MQ-091`).
+    /// with, which a later `disconnect` does not replace until a `reconnect()`.
     private var _disconnected: [String: String] = [:]
     private var _materialized: [String: [String]] = [:]
     private var _pending: [String: [PendingItem]] = [:]
     private var _times: [String: (atime: Double, mtime: Double)] = [:]
     private var _evictionRefusals: [String: [String: Any]] = [:]
     /// How many more times each staged refusal answers before the item becomes evictable.
-    /// Nil is "for ever", which is what `refuseEviction` means. A finite count is
-    /// `MQ-017`/`MQ-034`'s shape: the system is still finishing a modification, or has not
-    /// yet re-read a row whose policy just changed, and the same call a moment later
-    /// succeeds - which is what the doubling backoff is for.
+    /// Nil is "for ever", which is what `refuseEviction` means. A finite count is the
+    /// shape of two measured refusals (macOS 26.4, 2026-09-04 and 2026-09-05): the system
+    /// is still finishing a modification (`-2008` straight after a `modifyItem` reply), or
+    /// has not yet re-read a row whose policy just changed (5-10 s after an unpin), and
+    /// the same call a moment later succeeds - which is what the doubling backoff is for.
     private var _refusalsRemaining: [String: Int] = [:]
-    /// `MQ-060`, scripted the other way round. **Measured** on macOS 26.4, 2026-09-04:
-    /// a launchd agent's `stat` and `open` under its *own* domain's mount draw no TCC
-    /// prompt and no `EPERM`, because the access is evaluated as
-    /// `kTCCServiceFileProviderDomain` with our domain as the indirect object. The rule in
-    /// the model is therefore a **no-op**: nothing is gated, and `false` here is the
-    /// measured world. `true` is the counterfactual - "TCC would deny it" - which no
-    /// scenario may treat as measured behaviour (TCC is VM-only, docs/design/testing.md);
-    /// it exists so a scenario can pin down what our code *does* if that rule ever
-    /// changes, which is the thing we control.
+    /// The agent reading its own mount without TCC, scripted the other way round.
+    /// **Measured** on macOS 26.4, 2026-09-04: a launchd agent's `stat` and `open` under
+    /// its *own* domain's mount draw no TCC prompt and no `EPERM`, because the access is
+    /// evaluated as `kTCCServiceFileProviderDomain` with our domain as the indirect
+    /// object. The rule in the model is therefore a **no-op**: nothing is gated, and
+    /// `false` here is the measured world. `true` is the counterfactual - "TCC would deny
+    /// it" - which no scenario may treat as measured behaviour (TCC is VM-only,
+    /// docs/design/testing.md); it exists so a scenario can pin down what our code *does*
+    /// if that rule ever changes, which is the thing we control.
     private var _tccDenied = false
     /// A hook on `pendingItems`; see `setOnPendingItems`.
     private var _onPending: (@Sendable (String) -> Void)?
     /// Operations that failed `.cannotSynchronize`, which the system holds until the
-    /// provider signals the error resolved (`MQ-087`): per location, the item and the
-    /// retry that replays the operation against the agent.
+    /// provider signals the error resolved: per location, the item and the retry that
+    /// replays the operation against the agent.
     private var _throttled: [String: [(identifier: String, retry: Retry)]] = [:]
     /// Every retry a `.cannotSynchronize` signal made, by item identifier, in order.
     private var _cannotSynchronizeRetries: [String] = []
@@ -224,7 +225,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     /// Changes the system has not uploaded, each one uploading and not downloading, as a
-    /// failed upload waiting for its retry is (`MQ-086`).
+    /// failed upload waiting for its retry is.
     public func setPending(_ identifiers: [String], locationID: String) {
         setPendingItems(
             identifiers.map { PendingItem(identifier: $0, isUploading: true, isDownloading: false) },
@@ -232,7 +233,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
     }
 
     /// The whole pending set, uploads and downloads alike: the system lists an item whose
-    /// download has not finished as downloading and not uploading (`MQ-086`).
+    /// download has not finished as downloading and not uploading (measured on macOS
+    /// 27.2, 2026-12-08).
     public func setPendingItems(_ items: [PendingItem], locationID: String) {
         lock.lock(); _pending[locationID] = items; lock.unlock()
     }
@@ -244,9 +246,9 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
 
     /// An operation that failed `.cannotSynchronize`, with the item it was for already in
     /// the pending set. The system holds it, `next:'never'`, until the provider calls
-    /// `signalErrorResolved(.cannotSynchronize)`, which retries it once (`MQ-087`): a
-    /// retry that succeeds takes the item out of the pending set, and one that fails
-    /// leaves the operation held as it was.
+    /// `signalErrorResolved(.cannotSynchronize)`, which retries it once: a retry that
+    /// succeeds takes the item out of the pending set, and one that fails leaves the
+    /// operation held as it was.
     public func throttle(_ identifier: String, locationID: String, retry: @escaping Retry) {
         lock.lock()
         _throttled[locationID, default: []].append((identifier, retry))
@@ -263,12 +265,13 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// Refuse an eviction, field by field, the way the system does. `MQ-018`: the code
-    /// says nothing about why, so this takes the whole dictionary.
+    /// Refuse an eviction, field by field, the way the system does. The code says
+    /// nothing about why - `-2008` answers both a pending upload and a kept item
+    /// (measured on macOS 26.4, 2026-09-04) - so this takes the whole dictionary.
     ///
     /// `times` is how many calls are refused before the item becomes evictable; nil, the
-    /// default, refuses for ever. A finite count is what the doubling backoff of section
-    /// 5.5 is written against (`MQ-017`, `MQ-034`).
+    /// default, refuses for ever. A finite count is what the eviction's doubling backoff
+    /// is written against.
     public func refuseEviction(identifier: String, report: [String: Any], times: Int? = nil) {
         lock.lock()
         _evictionRefusals[identifier] = report
@@ -283,11 +286,12 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// `MQ-060` the other way round: the counterfactual in which TCC denies the agent its
-    /// own domain's mount, so `getUserVisibleURL` and the `lstat` behind it fail with
-    /// `EPERM`. **Never a measurement** - the measured answer is that the access is
-    /// allowed silently (see `_tccDenied`) - only a way to ask what our code does with a
-    /// denial it has never seen.
+    /// The agent reading its own mount without TCC, the other way round: the
+    /// counterfactual in which TCC denies the agent its own domain's mount, so
+    /// `getUserVisibleURL` and the `lstat` behind it fail with `EPERM`. **Never a
+    /// measurement** - the measured answer is that the access is allowed silently
+    /// (see `_tccDenied`) - only a way to ask what our code does with a denial it has
+    /// never seen.
     public func setTCCDenial(_ value: Bool = true) {
         lock.lock(); _tccDenied = value; lock.unlock()
     }
@@ -304,7 +308,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
 
     /// A disconnect someone other than this agent left on the domain: the extension's when
     /// it could not reach the agent, or one an agent that has since exited made. The
-    /// system holds it until a `reconnect()` or the next `add(domain)` (`MQ-091`).
+    /// system holds it until a `reconnect()` or the next `add(domain)`.
     public func stageDisconnect(locationID: String, reason: String) {
         lock.lock(); _disconnected[locationID] = reason; lock.unlock()
     }
@@ -321,8 +325,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.unlock()
     }
 
-    /// `MQ-052`: `add(domain)` may report `NSCocoaErrorDomain` 4099 *after* the call has
-    /// landed. `landsAnyway` is that case; `false` is a domain that really is not there.
+    /// `add(domain)` may report `NSCocoaErrorDomain` 4099 *after* the call has landed.
+    /// `landsAnyway` is that case; `false` is a domain that really is not there.
     public func failNextAdd(with error: Error, landsAnyway: Bool) {
         lock.lock(); _addFailure = (error, landsAnyway); lock.unlock()
     }
@@ -377,9 +381,10 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         }
     }
 
-    /// `MQ-051`: the same identifier with a new display name **renames in place**. The
-    /// replica's materialized set, its pending set and its atimes are untouched, which is
-    /// exactly what `P8` asserts. `MQ-091`: it also lifts a disconnect.
+    /// The same identifier with a new display name **renames in place**. The replica's
+    /// materialized set, its pending set and its atimes are untouched, which is exactly
+    /// what `aNicknameRenamesTheDomainInPlace` asserts. It also lifts a `.temporary`
+    /// disconnect, as `reconnect()` does (measured on macOS 27.2, 2026-12-09).
     public func addDomain(_ domain: ReplicaDomain, testingModes: [String]) async throws {
         let failure = lock.withLock { () -> (error: Error, landsAnyway: Bool)? in
             record(
@@ -427,8 +432,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         return mode == .preserveDownloadedUserData ? preservedPath(for: domain) : nil
     }
 
-    /// `MQ-091`: the domain stays where it is, every request for it is answered by the
-    /// system, and Finder draws the sentence it was first disconnected with. A second
+    /// The domain stays where it is, every request for it is answered by the system,
+    /// and Finder draws the sentence it was first disconnected with. A second
     /// disconnect changes nothing Finder draws.
     public func disconnect(locationID: String, reason: String) async throws {
         try lock.withLock {
@@ -463,8 +468,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         lock.withLock { record(.signalErrorResolved(locationID: locationID)) }
     }
 
-    /// `MQ-087`: every operation in the domain that failed `.cannotSynchronize` is retried
-    /// once, at once, and nothing else is.
+    /// Every operation in the domain that failed `.cannotSynchronize` is retried once, at
+    /// once, and nothing else is.
     public func signalCannotSynchronizeResolved(locationID: String) async throws {
         let held = lock.withLock {
             record(.signalCannotSynchronizeResolved(locationID: locationID))
@@ -492,10 +497,11 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
             return (
                 _onMaterialized, _unmanaged.contains(locationID), _materialized[locationID] ?? [])
         }
-        // Awaited with the lock down, exactly like `pendingItems`' hook. This is the
-        // one File Provider call `status` can still make for a location whose materialized
-        // set nothing has published recently, so it is where `N10` parks a location to
-        // watch the per-location deadline fire (docs/design/cli.md).
+        // Awaited with the lock down, exactly like `pendingItems`' hook. This is the one
+        // File Provider call `status` can still make for a location whose materialized set
+        // nothing has published recently, so it is where
+        // `aStuckLocationPrintsANoteAndNotTheReport` parks a location to watch the
+        // per-location deadline fire (docs/design/cli.md).
         await hook?(locationID)
         return unmanaged ? nil : answer
     }
@@ -514,7 +520,7 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
         // Called with the lock down, so a hook may call back in. This is the first thing
         // `ChangeDetector.runCycle` asks the replica for after it starts its own
         // stopwatch, which is where a scenario hangs the clock advance that makes a cycle
-        // *take* time without taking it (`H10`).
+        // *take* time without taking it.
         hook?(locationID)
         return unmanaged ? nil : answer
     }
@@ -554,9 +560,10 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
             if _unmanaged.contains(locationID) {
                 throw SSHDriveFakeReplicaError.noDomain(locationID)
             }
-            // `MQ-060` is a **no-op rule**: the measured world has no gate here at all, so
-            // this returns the URL and the TTL loop's `lstat` behind it just works. The
-            // throw is the scripted counterfactual and nothing else.
+            // The agent reading its own mount without TCC is a **no-op rule**: the
+            // measured world has no gate here at all, so this returns the URL and the TTL
+            // loop's `lstat` behind it just works. The throw is the scripted
+            // counterfactual and nothing else.
             if _tccDenied {
                 throw FakeReplica.tccDenial(
                     path: url(locationID: locationID, identifier: identifier).path)
@@ -581,8 +588,8 @@ public final class FakeReplica: ReplicaControlling, @unchecked Sendable {
 
     public func replicaTimes(url: URL) -> (atime: Double, mtime: Double)? {
         lock.lock(); defer { lock.unlock() }
-        // The `lstat` of our own mount is ungated (`MQ-060`); under the scripted denial it
-        // is the `EPERM` a `stat` would return, which reaches the caller as "no times".
+        // The `lstat` of our own mount is ungated; under the scripted denial it is the
+        // `EPERM` a `stat` would return, which reaches the caller as "no times".
         if _tccDenied { return nil }
         return _times[url.path]
     }

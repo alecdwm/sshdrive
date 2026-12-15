@@ -50,7 +50,7 @@ func warnIfQuarantined() {
 ///
 /// Each call connects afresh: a connection that has been invalidated answers nothing. The
 /// timeout is needed because a job that cannot satisfy its launch constraint accepts the
-/// connection and then never replies (`MQ-063`), which no error handler fires for.
+/// connection and then never replies, which no error handler fires for.
 func pingAgent(timeout: Double) async -> Bool {
     let connection = NSXPCConnection(
         machServiceName: SSHDriveIdentifiers.machServiceName, options: [])

@@ -4,7 +4,7 @@ import XCTest
 import SSHProcess
 @testable import ServerModel
 
-/// Suite J's teardown scenarios: what happens to the things we start on a server when the
+/// The teardown scenarios: what happens to the things we start on a server when the
 /// client goes away, and the process-group regression that made a Tailscale SSH node kill
 /// its own sibling sessions (`docs/design/testing.md`).
 ///
@@ -55,9 +55,9 @@ final class HeartbeatScenarios: XCTestCase {
     }
 
     /// Counts live processes whose command line contains `needle`, ignoring zombies:
-    /// `pgrep` counts them, so "did I kill it?" is unanswerable from a name match alone
-    /// (`SQ-075`); the process state is the one to read. `ProcessTable` reads `ps` rather
-    /// than `/proc`, because these scenarios must run on Darwin too.
+    /// `pgrep` counts them, so "did I kill it?" is unanswerable from a name match alone;
+    /// the process state is the one to read. `ProcessTable` reads `ps` rather than
+    /// `/proc`, because these scenarios must run on Darwin too.
     private static func count(matching needle: String) -> Int {
         ProcessTable.count(matching: needle)
     }
@@ -78,9 +78,9 @@ final class HeartbeatScenarios: XCTestCase {
     }
 
     /// The precondition both Tailscale rows rest on: the session and the bystander really
-    /// are in one process group that belongs to **neither** of them - `tailscaled`'s
-    /// (`SQ-010`). A platform whose `posix_spawn` declines to join an existing group would
-    /// otherwise turn the regression proof into a test of nothing, so it skips by name.
+    /// are in one process group that belongs to **neither** of them - `tailscaled`'s. A
+    /// platform whose `posix_spawn` declines to join an existing group would otherwise
+    /// turn the regression proof into a test of nothing, so it skips by name.
     private static func requireSharedProcessGroup(
         channel: FakeExecChannel, bystander: SpawnedProcess
     ) throws {
@@ -89,16 +89,17 @@ final class HeartbeatScenarios: XCTestCase {
                 "this box's posix_spawn would not put the session into tailscaled's process "
                     + "group (session pgid \(ProcessTable.processGroup(of: channel.pid).map(String.init) ?? "?"), "
                     + "bystander pgid \(ProcessTable.processGroup(of: bystander.pid).map(String.init) ?? "?")); "
-                    + "SQ-010 cannot be run here, and is skipped rather than faked")
+                    + "a shared process group cannot be run here, and is skipped rather than faked")
         }
     }
 
     /// The **positive control** the bite-proof rests on, and it is deliberately not the
-    /// code under test: one session that does nothing but `kill -TERM 0`, and a bystander
-    /// in the same shared group. If that does not reach the bystander, this box cannot
-    /// stage `SQ-010` at all - what `tailscaled` does to its sessions is not reproducible
-    /// here - and the row skips with that sentence rather than passing for the wrong
-    /// reason. On Linux it reaches it, and the regression proof below is live.
+    /// code under test: one session that does nothing but `kill -TERM 0`, and a
+    /// bystander in the same shared group. If that does not reach the bystander, this
+    /// box cannot stage a shared process group at all - what `tailscaled` does to its
+    /// sessions is not reproducible here - and the row skips with that sentence rather
+    /// than passing for the wrong reason. On Linux it reaches it, and the regression
+    /// proof below is live.
     private static func requireASharedGroupKillIsDeliverable(on server: FakeSSHD) async throws {
         let bystander = try server.openBystander(sleepSeconds: 30)
         defer {
@@ -120,14 +121,14 @@ final class HeartbeatScenarios: XCTestCase {
             throw XCTSkip(
                 "a plain `kill -TERM 0` from one session did not reach a sibling in the same "
                     + "shared process group on this box, so the blast radius `tailscaled` "
-                    + "gives its sessions cannot be staged here; SQ-010's bite-proof is "
+                    + "gives its sessions cannot be staged here; the shared-group bite-proof is "
                     + "skipped rather than passed for the wrong reason (Linux is the gate)")
         }
     }
 
-    // MARK: - J1: the Tailscale `kill -TERM 0` regression
+    // MARK: - The Tailscale `kill -TERM 0` regression
 
-    /// The legacy wrapper, naming `0` instead of `-$$` (gotcha 100).
+    /// The legacy wrapper, naming `0` instead of `-$$`.
     ///
     /// A copy lives here and nowhere in `Sources/`, exactly as `SystemModelTests` keeps a
     /// copy of the 0.1.2 working-set enumerator: a regression scenario is only worth
@@ -145,14 +146,15 @@ final class HeartbeatScenarios: XCTestCase {
         """
     }
 
-    /// **J1** (`SQ-010`, `SQ-070`): `tailscaled` puts every session of every client in
-    /// **its own** process group, so the old wrapper's `kill -TERM 0` signalled all of
-    /// them - the account's other sessions and the connections under them. This is the
-    /// bite-proof: the old wrapper is run for real against a real shared process group and
-    /// a real bystander session, and the bystander dies.
-    func testJ1_theOldWrapperKillsASiblingSessionOnAServerThatSharesAProcessGroup() async throws {
+    /// `tailscaled` puts every session of every client in **its own** process group, so
+    /// the old wrapper's `kill -TERM 0` signalled all of them - the account's other
+    /// sessions and the connections under them. This is the bite-proof: the old wrapper is
+    /// run for real against a real shared process group and a real bystander session, and
+    /// the bystander dies.
+    func testTheOldWrapperKillsASiblingSessionOnAServerThatSharesAProcessGroup() async throws {
         let server = try sshd(.tailscaleSSH)
-        XCTAssertTrue(ServerProfile.tailscaleSSH.sessionGrouping.isShared, "SQ-010")
+        XCTAssertTrue(ServerProfile.tailscaleSSH.sessionGrouping.isShared,
+                      "Tailscale SSH puts every session in one process group")
 
         try await Self.requireASharedGroupKillIsDeliverable(on: server)
         let bystander = try server.openBystander(sleepSeconds: 120)
@@ -167,16 +169,16 @@ final class HeartbeatScenarios: XCTestCase {
         let bystanderDied = await waitUntil({ !FakeSSHD.isAlive(bystander.pid) })
         XCTAssertTrue(
             bystanderDied,
-            "SQ-010: `kill -TERM 0` in tailscaled's shared group takes the sibling session with it")
+            "`kill -TERM 0` in tailscaled's shared group takes the sibling session with it")
         channel.close()
     }
 
-    /// **J1** (`SQ-010`, `SQ-012`): the shipping wrapper names `-$$`, *the group this
-    /// shell leads*. Under sshd that is identical to `0`, because the session is its own
-    /// group leader; under Tailscale SSH it is an `ESRCH`, because the shell leads no
-    /// group there. Either way the child and its children die by pid, so the tier 2
-    /// guarantee - nothing we start outlives the connection - holds on both.
-    func testJ1_theShippingWrapperSparesTheSiblingAndStillKillsItsOwnChild() async throws {
+    /// The shipping wrapper names `-$$`, *the group this shell leads*. Under sshd that
+    /// is identical to `0`, because the session is its own group leader; under Tailscale
+    /// SSH it is an `ESRCH`, because the shell leads no group there. Either way the
+    /// child and its children die by pid, so the tier 2 guarantee - nothing we start
+    /// outlives the connection - holds on both.
+    func testTheShippingWrapperSparesTheSiblingAndStillKillsItsOwnChild() async throws {
         let server = try sshd(.tailscaleSSH)
         let bystander = try server.openBystander(sleepSeconds: 120)
         let victim = marker()
@@ -184,7 +186,7 @@ final class HeartbeatScenarios: XCTestCase {
         let script = RemoteScript(
             body: "printf '%s\\000' started; exec sleep \(victim)",
             heartbeat: .init(intervalSeconds: 2, timeoutSeconds: 6))
-        XCTAssertTrue(script.text.contains("kill -TERM -$$"), "gotcha 100: the group is named -$$")
+        XCTAssertTrue(script.text.contains("kill -TERM -$$"), "the group is named -$$")
         XCTAssertFalse(script.text.contains("kill -TERM 0"), "and never 0")
 
         let channel = try await server.openExecChannel(script: script, readinessDeadline: 10)
@@ -202,14 +204,13 @@ final class HeartbeatScenarios: XCTestCase {
             "docs/design/change-detection.md: nothing we started outlives the connection, shared group or not")
         XCTAssertTrue(
             FakeSSHD.isAlive(bystander.pid),
-            "SQ-010: and the sibling session survives, which is the whole fix")
+            "and the sibling session survives, which is the whole fix")
         channel.close()
     }
 
-    /// **J1** (`SQ-012`): on an OpenSSH server the session *is* its own process group, so
-    /// `-$$` and `0` name the same set, and either spelling takes the same child and
-    /// everything it started.
-    func testJ1_onOpenSSHTheSameWrapperStillTakesTheChildAndItsChildren() async throws {
+    /// On an OpenSSH server the session *is* its own process group, so `-$$` and `0` name
+    /// the same set, and either spelling takes the same child and everything it started.
+    func testOnOpenSSHTheSameWrapperStillTakesTheChildAndItsChildren() async throws {
         let server = try sshd(.debian)
         let victim = marker()
         let script = RemoteScript(
@@ -217,25 +218,25 @@ final class HeartbeatScenarios: XCTestCase {
             heartbeat: .init(intervalSeconds: 2, timeoutSeconds: 6))
         let channel = try await server.openExecChannel(script: script, readinessDeadline: 10)
         XCTAssertEqual(channel.processGroup, channel.pid,
-                       "SQ-012: sshd gives a session a group of its own, so -$$ == 0")
+                       "sshd gives a session a group of its own, so -$$ == 0")
         _ = try await channel.readPayload(timeout: 10)
         let running = await waitUntil({ Self.count(matching: "sleep \(victim)") >= 1 }, timeout: 5)
         XCTAssertTrue(running)
 
         channel.endInput()
         let gone = await waitUntil({ Self.count(matching: "sleep \(victim)") == 0 }, timeout: 20)
-        XCTAssertTrue(gone, "SQ-012: the group kill reaches the child and its background children")
+        XCTAssertTrue(gone, "the group kill reaches the child and its background children")
         channel.close()
     }
 
-    // MARK: - J2 / J3: what the server will not do for us
+    // MARK: - What the server will not do for us
 
-    /// **J2** (`SQ-008`) and **J3** (`SQ-009`): a bare background process started by a
-    /// session **survives an abrupt client kill** - sshd reaping the session does not
-    /// reach a child that has left the foreground job - and `ClientAliveInterval` changes
-    /// nothing about it, set or unset. The heartbeat wrapper is therefore the only
-    /// mechanism there is, not a workaround for a misconfiguration.
-    func testJ2andJ3_aBareBackgroundChildSurvivesAKillWithOrWithoutClientAlive() async throws {
+    /// A bare background process started by a session **survives an abrupt client
+    /// kill** - sshd reaping the session does not reach a child that has left the
+    /// foreground job - and `ClientAliveInterval` changes nothing about it, set or
+    /// unset. The heartbeat wrapper is therefore the only mechanism there is, not a
+    /// workaround for a misconfiguration.
+    func testABareBackgroundChildSurvivesAKillWithOrWithoutClientAlive() async throws {
         for profile in [ServerProfile.debian,                                  // 15/3 set
                         ServerProfile.debianShells.with(loginShell: .bashQuiet)] {  // unset
             let server = try sshd(profile)
@@ -254,17 +255,17 @@ final class HeartbeatScenarios: XCTestCase {
             XCTAssertGreaterThanOrEqual(
                 Self.count(matching: "sleep \(survivor)"), 1,
                 "\(profile.name) (ClientAliveInterval \(profile.clientAliveInterval.map(String.init) ?? "unset")): "
-                    + "SQ-008/SQ-009 - the server does not clean up after us")
+                    + "the server does not clean up after us")
         }
     }
 
-    // MARK: - J15: the wrapper ends with its child
+    // MARK: - The wrapper ends with its child
 
     /// A channel whose `sh` is `shell`, spawned here and opened with the shipping opening
-    /// read. `FakeSSHD` runs every profile's script on dash (`SQ-017`) or busybox ash, so
-    /// bash - the `sh` that takes the `read -t` branch on this box - is spawned directly.
-    /// `text` is the whole script, so a control can run an altered wrapper beside the
-    /// shipping one; `group` puts the shell in a shared process group (`SQ-010`).
+    /// read. `FakeSSHD` runs every profile's script on dash or busybox ash, so bash - the
+    /// `sh` that takes the `read -t` branch on this box - is spawned directly. `text` is
+    /// the whole script, so a control can run an altered wrapper beside the shipping one;
+    /// `group` puts the shell in a shared process group.
     private func openDirectly(
         on shell: ScriptShell, text: String, sentinel: Sentinel, joining group: pid_t? = nil
     ) async throws -> (stream: PipeByteStream, process: SpawnedProcess) {
@@ -277,7 +278,7 @@ final class HeartbeatScenarios: XCTestCase {
             wantsStdin: true, wantsStdout: true,
             newProcessGroup: group == nil, joinProcessGroup: group)
         let stream = PipeByteStream(
-            readFD: process.stdoutFD, writeFD: process.stdinFD, label: "j15-\(shell.rawValue)")
+            readFD: process.stdoutFD, writeFD: process.stdinFD, label: "shell-\(shell.rawValue)")
         try await stream.write(Data(text.utf8))
         let opening = await ExecChannelOpening.read(
             from: stream, sentinel: sentinel, deadline: SystemTimeSource().deadline(after: 10))
@@ -316,7 +317,7 @@ final class HeartbeatScenarios: XCTestCase {
 
     private func relayPath() -> String {
         URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("sshdrive-j15-\(UUID().uuidString.prefix(8)).fifo").path
+            .appendingPathComponent("sd-relay-\(UUID().uuidString.prefix(8)).fifo").path
     }
 
     /// The shipping wrapper with both `kill -0` checks taken out: the control that shows
@@ -329,17 +330,16 @@ final class HeartbeatScenarios: XCTestCase {
         return control
     }
 
-    /// **J15**: the wrapper ends when its child has, while the agent is still writing
-    /// heartbeats. A child that exits early - a sweep that cannot `cd` to its root, a
-    /// helper that crashes - otherwise leaves the wrapper reading heartbeats with the
-    /// channel open, and the agent waits out its whole deadline for output that is never
-    /// coming.
+    /// The wrapper ends when its child has, while the agent is still writing heartbeats.
+    /// A child that exits early - a sweep that cannot `cd` to its root, a helper that
+    /// crashes - otherwise leaves the wrapper reading heartbeats with the channel open,
+    /// and the agent waits out its whole deadline for output that is never coming.
     ///
     /// Both branches: dash takes the watchdog and bash takes `read -t`, each with and
     /// without the relay FIFO the helper is fed through. The control is the same wrapper
     /// with the check taken out, under the same heartbeats: its channel is still open
     /// well after the shipping one's has closed.
-    func testJ15_theWrapperEndsWithItsChildWhileTheAgentKeepsWriting() async throws {
+    func testTheWrapperEndsWithItsChildWhileTheAgentKeepsWriting() async throws {
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         let body = "printf '%s\\000' started; sleep 1; exit 3"
         // The child's second, one interval, the kill's 2 s grace, and slack for a busy box.
@@ -347,7 +347,7 @@ final class HeartbeatScenarios: XCTestCase {
         var ran: [String] = []
         for shell in [ScriptShell.dash, .bash, .busyboxAsh] {
             guard shell.isAvailable else {
-                print("J15 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
+                print("the wrapper's check of its child, skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
                 continue
             }
             for relay in [nil, relayPath()] {
@@ -363,7 +363,7 @@ final class HeartbeatScenarios: XCTestCase {
                 Spawn.terminate(process, grace: 1)
                 let seconds = try XCTUnwrap(
                     eof, "\(name): the channel must close once the child has exited")
-                print("J15 \(name): EOF \(String(format: "%.1f", seconds)) s after the channel opened")
+                print("the wrapper's check of its child, \(name): EOF \(String(format: "%.1f", seconds)) s after the channel opened")
                 XCTAssertLessThan(
                     seconds, bound, "\(name): within one heartbeat interval and the kill's grace")
                 ran.append(name)
@@ -384,17 +384,18 @@ final class HeartbeatScenarios: XCTestCase {
         XCTAssertTrue(ran.contains("dash"), "dash is /bin/sh on this box and must have run")
     }
 
-    /// **J15**: the check leaves a healthy child alone, and the relay still feeds it.
-    /// Heartbeats keep coming past the timeout, the child - `cat` on the relay FIFO, as
-    /// the helper is - keeps running, and a line the agent writes comes back through
-    /// it, on both branches. `J6` is the healthy-child row for dash without a relay.
-    func testJ15_aHealthyChildIsLeftAloneAndStillFedOnBothBranches() async throws {
+    /// The check leaves a healthy child alone, and the relay still feeds it. Heartbeats
+    /// keep coming past the timeout, the child - `cat` on the relay FIFO, as the helper
+    /// is - keeps running, and a line the agent writes comes back through it, on both
+    /// branches. `ShellScenarios.testTheWrapperDoesNotKillItsOwnHealthyChild` is the
+    /// healthy-child row for dash without a relay.
+    func testAHealthyChildIsLeftAloneAndStillFedOnBothBranches() async throws {
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         let ping = "{\"op\":\"ping\",\"path\":\"a b\"}"
         var ran = 0
         for shell in [ScriptShell.dash, .bash, .busyboxAsh] {
             guard shell.isAvailable else {
-                print("J15 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
+                print("the wrapper's check of its child, skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
                 continue
             }
             let relay = relayPath()
@@ -430,12 +431,12 @@ final class HeartbeatScenarios: XCTestCase {
         XCTAssertGreaterThanOrEqual(ran, 1, "dash must have run: it is /bin/sh here")
     }
 
-    /// **J15** (`SQ-010`): on a server that puts every session in one shared process
-    /// group, the wrapper's group kill is an `ESRCH`, and the watchdog's heartbeat reader
-    /// - which holds the channel's stdout - is reached only by its pid. The control takes
-    /// that kill out: the wrapper exits, and the channel still does not close. The
-    /// sibling session survives either way.
-    func testJ15_onASharedProcessGroupTheChannelStillClosesWithTheChild() async throws {
+    /// On a server that puts every session in one shared process group, the wrapper's group
+    /// kill is an `ESRCH`, and the watchdog's heartbeat reader - which holds the channel's
+    /// stdout - is reached only by its pid. The control takes that kill out: the wrapper
+    /// exits, and the channel still does not close. The sibling session survives
+    /// either way.
+    func testOnASharedProcessGroupTheChannelStillClosesWithTheChild() async throws {
         let server = try sshd(.tailscaleSSH)
         let bystander = try server.openBystander(sleepSeconds: 120)
         defer {
@@ -445,8 +446,8 @@ final class HeartbeatScenarios: XCTestCase {
         guard let group = ProcessTable.processGroup(of: bystander.pid), group != bystander.pid
         else {
             throw XCTSkip(
-                "the bystander is not in a foreign shared group on this box; SQ-010 cannot be "
-                    + "staged here and is skipped rather than faked")
+                "the bystander is not in a foreign shared group on this box; a shared process "
+                    + "group cannot be staged here and is skipped rather than faked")
         }
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         let script = RemoteScript(
@@ -466,7 +467,8 @@ final class HeartbeatScenarios: XCTestCase {
                 Spawn.terminate(process, grace: 1)
                 throw XCTSkip(
                     "this box's posix_spawn would not put the session into the shared group; "
-                        + "SQ-010 cannot be staged here and is skipped rather than faked")
+                        + "a shared process group cannot be staged here and is skipped rather "
+                        + "than faked")
             }
             let beating = heartbeats(on: stream)
             let eof = await secondsToEOF(on: stream, from: Date(), limit: closes ? 3 * bound : bound)
@@ -477,19 +479,20 @@ final class HeartbeatScenarios: XCTestCase {
             Spawn.terminate(process, grace: 1)
             if closes {
                 let seconds = try XCTUnwrap(eof, "\(name): the channel must close with the child")
-                print("J15 shared group, \(name): EOF \(String(format: "%.1f", seconds)) s after the channel opened")
+                print("the wrapper's check of its child, shared group, \(name): EOF \(String(format: "%.1f", seconds)) s after the channel opened")
                 XCTAssertLessThan(seconds, bound, name)
             } else {
                 XCTAssertNotNil(wrapperExit, "\(name): the wrapper itself has exited")
                 XCTAssertNil(eof, "\(name): the reader outlives the wrapper and holds the channel open")
             }
         }
-        XCTAssertTrue(FakeSSHD.isAlive(bystander.pid), "SQ-010: and the sibling session survives")
+        XCTAssertTrue(FakeSSHD.isAlive(bystander.pid), "and the sibling session survives")
     }
 
-    // MARK: - J18: a relayed line that finds no reader
+    // MARK: - A relayed line that finds no reader
 
-    /// The shipping wrapper with its `trap '' PIPE` taken out: the control for `J18`.
+    /// The shipping wrapper with its `trap '' PIPE` taken out: the control for
+    /// `testARelayedLineThatFindsNoReaderLeavesTheWrapperRunning`.
     private func withoutTheSIGPIPEIgnore(_ text: String) -> String {
         let control = text.replacingOccurrences(of: "trap '' PIPE\n", with: "")
         XCTAssertNotEqual(control, text, "the shipping wrapper ignores SIGPIPE")
@@ -505,11 +508,11 @@ final class HeartbeatScenarios: XCTestCase {
         }.sorted()
     }
 
-    /// **J18** (`SQ-088`): a relayed line that meets a FIFO nobody reads. The child can
-    /// exit between its `kill -0` and the write of the line, and one that has exited
-    /// still answers `kill -0` until the shell reaps it; either way the write finds no
-    /// reader and raises SIGPIPE, which ends the wrapper on the spot unless it is ignored.
-    /// The wrapper ignores it once the child has started.
+    /// A relayed line that meets a FIFO nobody reads. The child can exit between its
+    /// `kill -0` and the write of the line, and one that has exited still answers
+    /// `kill -0` until the shell reaps it; either way the write finds no reader and raises
+    /// SIGPIPE, which ends the wrapper on the spot unless it is ignored. The wrapper
+    /// ignores it once the child has started.
     ///
     /// That race cannot be lined up from outside the shell, so the row stages the write
     /// it ends in: a child that closes its stdin and stays alive, which makes every
@@ -520,7 +523,7 @@ final class HeartbeatScenarios: XCTestCase {
     /// relayed line kills it and leaves the child running; on dash it kills the heartbeat
     /// reader, and the watchdog then reads the agent's heartbeats as silence and kills
     /// the child at the timeout.
-    func testJ18_aRelayedLineThatFindsNoReaderLeavesTheWrapperRunning() async throws {
+    func testARelayedLineThatFindsNoReaderLeavesTheWrapperRunning() async throws {
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         // Past the timeout by more than a tick, by when the dash control has killed its
         // child.
@@ -531,7 +534,7 @@ final class HeartbeatScenarios: XCTestCase {
         var ran: [String] = []
         for shell in [ScriptShell.dash, .bash, .busyboxAsh, .zsh] {
             guard shell.isAvailable else {
-                print("J18 skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
+                print("a relayed line with no reader, skipped row (not faked): \(shell.rawValue): \(shell.skipReason)")
                 continue
             }
             for control in [false, true] {
@@ -539,7 +542,7 @@ final class HeartbeatScenarios: XCTestCase {
                 let child = marker()
                 let script = RemoteScript(
                     body: "exec 0<&-; exec sleep \(child)", heartbeat: settings,
-                    stdinRelay: scratch.appendingPathComponent("sshdrive-j18-\(child).fifo").path)
+                    stdinRelay: scratch.appendingPathComponent("sd-unread-\(child).fifo").path)
                 let (stream, process) = try await openDirectly(
                     on: shell, text: control ? withoutTheSIGPIPEIgnore(script.text) : script.text,
                     sentinel: script.sentinel)
@@ -566,7 +569,7 @@ final class HeartbeatScenarios: XCTestCase {
                     let left = leftBehind(by: script, in: scratch)
                     let gone = Self.count(matching: "sleep \(child)") == 0
                     print(
-                        "J18 \(name): the wrapper \(wrapper), the child "
+                        "a relayed line with no reader, \(name): the wrapper \(wrapper), the child "
                             + (gone ? "is gone" : "is running") + ", left behind: \(left)")
                     XCTAssertTrue(
                         ended, "\(name): without the trap, heartbeats do not keep wrapper and child")
@@ -581,7 +584,7 @@ final class HeartbeatScenarios: XCTestCase {
                 stream.closeWrite()
                 let eof = await secondsToEOF(on: stream, from: Date(), limit: 3 * bound)
                 let seconds = try XCTUnwrap(eof, "\(name): EOF on stdin still ends it")
-                print("J18 \(name): EOF \(String(format: "%.1f", seconds)) s after stdin closed")
+                print("a relayed line with no reader, \(name): EOF \(String(format: "%.1f", seconds)) s after stdin closed")
                 XCTAssertLessThan(seconds, bound, "\(name): within one tick and the kill's grace")
                 let exited = await waitUntil({ process.poll() != nil }, timeout: 5)
                 XCTAssertTrue(exited, "\(name): the wrapper has exited")
@@ -596,23 +599,22 @@ final class HeartbeatScenarios: XCTestCase {
         XCTAssertTrue(ran.contains("dash"), "dash is /bin/sh on this box and must have run")
     }
 
-    // MARK: - J19: how the wrapper's end reaches the client
+    // MARK: - How the wrapper's end reaches the client
 
-    /// **J19** (`SQ-089`): the wrapper's last kill is `kill -KILL -$$`, and a wrapper that
-    /// leads its process group is in that group, so the signal takes it down before its
-    /// `exit 0`. sshd makes the login shell the leader of a group of its own (`SQ-012`),
-    /// and `sh -s` - the wrapper - leads it where the login shell replaced itself with
-    /// `sh -s`, as bash, zsh and busybox ash do, and not where the login shell forked it,
-    /// as dash does. Under Tailscale SSH no session leads a group (`SQ-010`). sshd reports
-    /// the first as a session killed by a signal, which `ssh` returns as 255 (`SQ-011`);
-    /// the second ends 0.
+    /// The wrapper's last kill is `kill -KILL -$$`, and a wrapper that leads its process
+    /// group is in that group, so the signal takes it down before its `exit 0`. sshd makes
+    /// the login shell the leader of a group of its own, and `sh -s` - the wrapper - leads
+    /// it where the login shell replaced itself with `sh -s`, as bash, zsh and busybox ash
+    /// do, and not where the login shell forked it, as dash does. Under Tailscale SSH no
+    /// session leads a group. sshd reports the first as a session killed by a signal,
+    /// which `ssh` returns as 255; the second ends 0.
     ///
     /// Each row runs the shipping wrapper under the profile's own login shell and process
     /// group and ends it on EOF or on silence; how the session ended must be what the
     /// profile's `wrapperEndStatus` says the client reads. Either way the child is
     /// killed, and the stamp and the mark are gone: the `rm -f` ahead of the last kill
     /// removes them, since the `EXIT` trap does not run on a `SIGKILL`.
-    func testJ19_aWrapperThatLeadsItsGroupEndsKilledAndOneThatDoesNotExitsZero() async throws {
+    func testAWrapperThatLeadsItsGroupEndsKilledAndOneThatDoesNotExitsZero() async throws {
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         let dashLogin = ServerProfile.debian.with(name: "deb (dash login)", loginShell: .dash)
         let rows: [(profile: ServerProfile, onSilence: Bool)] = [
@@ -639,7 +641,7 @@ final class HeartbeatScenarios: XCTestCase {
         for (profile, onSilence) in rows {
             let name = profile.name + (onSilence ? ", on silence" : ", on EOF")
             if let reason = FakeSSHD.unavailabilityReason(for: profile) {
-                print("J19 skipped row (not faked): \(name): \(reason)")
+                print("the wrapper's end, skipped row (not faked): \(name): \(reason)")
                 continue
             }
             let server = try sshd(profile)
@@ -656,8 +658,9 @@ final class HeartbeatScenarios: XCTestCase {
             {
                 channel.close()
                 print(
-                    "J19 skipped row (not faked): \(name): this box's posix_spawn would not "
-                        + "put the session into the shared group, so SQ-010 cannot be staged here")
+                    "the wrapper's end, skipped row (not faked): \(name): "
+                        + "this box's posix_spawn would not "
+                        + "put the session into the shared group, so it cannot be staged here")
                 continue
             }
             if !onSilence { channel.endInput() }
@@ -676,7 +679,7 @@ final class HeartbeatScenarios: XCTestCase {
             let exit = try XCTUnwrap(
                 row.channel.exitStatus(), "\(row.name): the session ended (\(ended))")
             print(
-                "J19 \(row.name): status \(exit.status), signal "
+                "the wrapper's end, \(row.name): status \(exit.status), signal "
                     + (exit.signal.map(String.init) ?? "none"))
             let leads = row.profile.wrapperLeadsItsProcessGroup
             if leads {
@@ -688,7 +691,7 @@ final class HeartbeatScenarios: XCTestCase {
                     exit, ProcessExit(status: 0),
                     "\(row.name): the wrapper leads no group and reaches its `exit 0`")
             }
-            // What `ssh` makes of it: a session killed by a signal is 255 (`SQ-011`).
+            // What `ssh` makes of it: a session killed by a signal is 255.
             let client: Int32 = exit.signal == nil ? exit.status : 255
             XCTAssertEqual(client, row.profile.wrapperEndStatus, "\(row.name): the model agrees")
 

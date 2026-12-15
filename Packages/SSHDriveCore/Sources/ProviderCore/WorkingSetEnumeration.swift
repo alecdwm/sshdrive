@@ -1,15 +1,16 @@
 import Foundation
 import Logging
 
-/// The working set: only ever a change stream, never a listing (docs/design/item-index.md,
-/// `MQ-002`).
+/// The working set: only ever a change stream, never a listing
+/// (docs/design/item-index.md). `enumerateItems` on it returns nothing and the system
+/// ingests nothing from it.
 ///
 /// The extension answers this from the index itself where it can, which is what keeps it
 /// working while the agent is restarting - but where it cannot, it asks the agent rather
 /// than failing. `.serverUnreachable` here is not cheap: fileproviderd throttles a change
 /// enumeration that keeps returning it, and 27 consecutive failures on one real domain took
 /// the event stream out to a 47-minute retry, after which no server-side change reached
-/// Finder at all (`MQ-005`, 2026-09-08). So it is reserved for an agent that genuinely
+/// Finder at all (measured 2026-09-08). So it is reserved for an agent that genuinely
 /// cannot be reached, which is the one case where there is nothing to say.
 public final class WorkingSetEnumeration: ProviderEnumerating {
     private unowned let service: ProviderService
@@ -24,7 +25,7 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
     public func invalidate() {}
 
     /// Returns no items: the working set is only a change stream and the system ingests
-    /// nothing from a listing of it (`MQ-002`).
+    /// nothing from a listing of it.
     public func enumerateItems(
         for observer: EnumerationObserving, startingAt page: ProviderPageToken?
     ) {
@@ -46,14 +47,13 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
                 // the agent answered no, the schema is newer than this build understands,
                 // or the file could not be opened. None of those is a reason to fail the
                 // enumeration - the agent has the same rows and can answer over the
-                // channel, and an error here is what fileproviderd throttles on
-                // (`MQ-005`).
+                // channel, and an error here is what fileproviderd throttles on.
                 //
-                // What must never happen is an empty change set at the anchor the system
-                // already holds: that tells it that it is up to date and the change is
-                // dropped until something else signals (`MQ-004`), which for a deletion
-                // means a file gone from both the server and the index sitting in Finder
-                // indefinitely.
+                // What must never happen is an empty change set at the anchor the
+                // system already holds: that tells it that it is up to date and the
+                // change is dropped until something else signals, which for a deletion
+                // means a file gone from both the server and the index sitting in
+                // Finder indefinitely.
                 askAgent(anchor: anchorValue, readerState: readerState, observer: observer)
                 return
             }
@@ -68,7 +68,7 @@ public final class WorkingSetEnumeration: ProviderEnumerating {
         } catch ProviderFailure.syncAnchorExpired {
             // The reader hands out a fresh anchor and tells the agent so, one call per
             // expiry; the agent's response is one full sweep of the root set
-            // (docs/design/item-index.md, `MQ-006`).
+            // (docs/design/item-index.md).
             let fresh = service.reader.currentSequence() ?? 0
             Log.extensionLog.notice(
                 "\(self.domainIdentifier, privacy: .public): workingSet enumerateChanges anchor=\(anchorValue, privacy: .public) -> syncAnchorExpired, fresh=\(fresh, privacy: .public)"

@@ -308,7 +308,7 @@ final class RemoteSweepTests: XCTestCase {
     }
 
     /// The roots gone and the directories the sweep could not read are counted, a
-    /// directory named by both the root tests and the second walk once (`SQ-093`).
+    /// directory named by both the root tests and the second walk once.
     func testTheLogLineCountsWhatTheSweepCouldNotRead() {
         let outcome = RemoteSweep.Outcome(
             serverTime: 1_764_806_400, hits: [], duration: 0.5, bytes: 64,

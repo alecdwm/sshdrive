@@ -64,8 +64,8 @@ public enum SweepParser {
 
     /// The tag of an `unreadable` record, `unreadable\0<path>\0`: a directory the account
     /// cannot read or search, which the script names before a batch's `find` for a root
-    /// and after it for a directory inside a recursive root (`SQ-093`). Never a path, for
-    /// the same reason as `goneTag`.
+    /// and after it for a directory inside a recursive root. Never a path, for the same
+    /// reason as `goneTag`.
     public static let unreadableTag = Data("unreadable".utf8)
 
     /// Parses one sweep's output.

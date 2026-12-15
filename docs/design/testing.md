@@ -61,9 +61,9 @@ The Mac is `MAC_HOST`, from `.env` at the repository root (`.env.example`).
 ### The testbed and CI
 
 The testbed is twelve real SSH servers in Docker Compose, run **on the Mac that hosts the build
-VM**. It exists to seed `SQ` rows and to answer questions the model
-cannot; no ordinary run needs it. `testbed/README.md` has the account table, the `~/.ssh/config`
-stanzas and the per-service smoke tests.
+VM**. It exists to seed the rows of [servers.md](../quirks/servers.md) and to answer questions
+the model cannot; no ordinary run needs it. `testbed/README.md` has the account table, the
+`~/.ssh/config` stanzas and the per-service smoke tests.
 
 `.github/workflows/helper.yml` builds and tests the Rust crate and cross-compiles its targets.
 The tests run on a Linux and a macOS runner, since the inotify watcher builds only on Linux and
@@ -140,11 +140,12 @@ it writes can bring the container back, because only a locator creates one: a `c
 or a new domain directory fails once the container has gone.
 
 The harness's `configWritable` stops every save of `config.json`, as on a full disk, while reads
-answer what was last saved (Q22). A read-only container would not do: the release workflow runs
-the suite as root, which writes into one anyway.
+answer what was last saved. A read-only container would not do: the release workflow runs the
+suite as root, which writes into one anyway.
 
 `AgentEndpoint.terminate(status:)` does not return `Never`: the real one calls `exit`, the harness
-records the status, and `P4` asserts that SIGTERM exits 0.
+records the status, and `terminationShutsEveryMasterAndExitsZero`
+(`AgentRuntimeTests/LifecycleScenarios`) asserts that SIGTERM exits 0.
 
 On the driven clock (`VirtualAgentClock`) a sleep on `continuousTime()` that a sleep has passed
 goes off at the next move of the clock, the wake. It is never in `requestedSleeps` and
@@ -185,41 +186,50 @@ in the suite.
 
 ### Quirks and versions
 
-Every behaviour the model implements is keyed to an `MQ-###` id from
-[the macOS quirk catalogue](../quirks/macos.md); a version whose table says otherwise gets the
-other behaviour.
+Every behaviour the model implements is keyed to a row of [the macOS quirk
+catalogue](../quirks/macos.md), by the row's anchor; a version whose table says otherwise gets
+the other behaviour.
 
 ```swift
 public struct Quirk {
-    public let id: QuirkID                   // "MQ-005"
+    public let id: QuirkID   // "failing-change-enumeration-is-throttled": the row's anchor
     public let statement: String
     public let measurements: [QuirkMeasurement]   // versions, value, source
 }
 ```
 
-`QuirkTable(for:)` resolves each id to the value measured nearest that version and **refuses to
-resolve an id with no measurement covering it**. A scenario that depends on an unmeasured quirk on
-a supported version fails loudly with the id rather than quietly taking someone's guess.
+`QuirkTable(for:)` resolves each row to the value measured nearest that version and **refuses to
+resolve a row with no measurement covering it**. A scenario that depends on an unmeasured quirk on
+a supported version fails loudly with the row's anchor rather than quietly taking someone's guess.
 
 `MacOSVersion` has two columns, `26.4` and `26.6`, identical unless a quirk says otherwise. macOS
 14 and 15 are the supported minimum and nothing has been measured on either. Every empty cell in
 the catalogue is that work item, and a scenario reaching for one of those columns fails rather
-than guesses. `MQ-087`, `MQ-088` and `MQ-089` were measured on 27.2 alone, which has no column:
-the model carries them on both, and `QuirkCatalogueTests` fails a row like them that is carried
-without a `confidence:` note.
+than guesses. The rows on [the hold after
+`.cannotSynchronize`](../quirks/macos.md#cannot-synchronize-is-held-until-signalled), [a held
+listing in the pending set](../quirks/macos.md#held-listing-is-a-pending-download) and [what a
+reimport offers](../quirks/macos.md#reimport-offers-each-item-as-a-create) were measured on 27.2
+alone, which has no column: the model carries them on both, and `QuirkCatalogueTests` fails a row
+like them that is carried without a `confidence:` note.
 
 Where a value was taken once, bracketed rather than measured, or carried onto a column nobody
 measured, the rule that reads it and the catalogue row both carry a `confidence:` note. Eight do:
 
-- the window in which an eviction straight after a `modifyItem` reply is refused (`MQ-017`)
-- the single deferred atime advance (`MQ-022`)
-- the reading that the dividing line in `MQ-029` is a new container rather than a new item
-- the unpin settle window (`MQ-034`)
-- the length of the window `unregister()` leaves open (`MQ-063`)
-- the hold on an operation that failed `.cannotSynchronize` (`MQ-087`)
+- the window in which an eviction straight after a `modifyItem` reply is refused
+  ([measured](../quirks/macos.md#evict-after-a-modify-is-refused))
+- the single deferred atime advance ([measured](../quirks/macos.md#atime-is-advanced-deferred))
+- the reading that the dividing line between [what the working set ingests and what it does
+  not](../quirks/macos.md#ancestors-are-not-ingested-from-the-working-set) is a new container
+  rather than a new item
+- the unpin settle window ([measured](../quirks/macos.md#unpin-settle-window))
+- the length of the window `unregister()` leaves open
+  ([measured](../quirks/macos.md#unregister-returns-before-launchd-drops))
+- the hold on an operation that failed `.cannotSynchronize`
+  ([measured](../quirks/macos.md#cannot-synchronize-is-held-until-signalled))
 - a held listing in the pending set, and the 15-66 ms before a signal's retry, of which the model
-  takes the slowest (`MQ-088`)
-- what a reimport offers and how each reply settles an item (`MQ-089`)
+  takes the slowest ([measured](../quirks/macos.md#held-listing-is-a-pending-download))
+- what a reimport offers and how each reply settles an item
+  ([measured](../quirks/macos.md#reimport-offers-each-item-as-a-create))
 
 ## `ServerModel`
 
@@ -232,7 +242,7 @@ One value describing a server: `sftp` implementation, the advertised extension l
 `findFlavour`, `loginShell`, `forceCommand`, `maxSessions`, `sessionGrouping`,
 `clientAliveInterval`, `reapsOrphans`, `clockOffset`, `umask`, `caseInsensitive`,
 `renameOverwrites`, `hasSHA256Sum`, `hasMkfifo`, `unameSM`, `identificationString`, `auth`, and
-the `quirks` list naming the `SQ-###` rows it carries.
+the `quirks` list naming the rows of [servers.md](../quirks/servers.md) it carries.
 
 There are twenty-one constants:
 
@@ -271,7 +281,7 @@ before the client has sent everything it meant to have in flight. A scenario abo
 depth sets `FakeSFTPStream.readdirWindow`, which holds `readdir` replies until a whole window has
 arrived, as a link with any latency does. A read on the stream gives up on its deadline's clock
 (`ReadDeadline`), and a read that ends first, answered or at the end of the stream, takes its
-timer with it, so a scenario on the driven clock counts only the reads still waiting (`F18`).
+timer with it, so a scenario on the driven clock counts only the reads still waiting.
 
 `SFTP.FakeTransport` remains the fast in-memory double for tests that do not care about the wire.
 
@@ -281,10 +291,10 @@ the `ForceCommand` refusal sentence where the profile has one, enforces `MaxSess
 the session's process-group policy with a real `setsid` or a shared pgid, so `kill -TERM 0` really
 does or does not reach a bystander. The login shell replaces itself with `sh -s` or forks it as the
 measured shell does, so `sh -s` leads the session's group exactly where it would on a server
-(`SQ-089`). A scenario needing a shell the box does not have (`fish`,
-`tcsh`, `zsh`) skips with a named reason. Each fake server gives its shells a `$TMPDIR` inside its
-own directory, so what a killed wrapper leaves behind - its stamp and mark files - stays on that
-server and goes with it.
+([measured](../quirks/servers.md#wrapper-kills-itself-where-it-leads-its-group)). A scenario
+needing a shell the box does not have (`fish`, `tcsh`, `zsh`) skips with a named reason. Each fake
+server gives its shells a `$TMPDIR` inside its own directory, so what a killed wrapper leaves
+behind - its stamp and mark files - stays on that server and goes with it.
 
 The shell scripts are tested against real shells because three of the worst bugs this project has
 had lived there: the `;;` dash rejects, the `{ … }` group the heartbeat reader would otherwise eat
@@ -314,21 +324,24 @@ platform fact, never a silent `#if`. Three bounds apply:
 
 | Bound | Rule |
 |---|---|
-| the local `find` | probed by what it accepts, not what it prints (`SQ-081`, the rule `SQ-002` states for a server). A row needing *a* `-cmin` runs against GNU findutils on Linux and BSD `find` on a Mac; only a busybox profile is shimmed |
-| non-UTF-8 names | the filesystem is asked whether it will hold one (`SQ-080`). APFS will not, so `H7`'s real-`find` half is Linux-only; its `partitionRoots` and SFTP-wire halves run everywhere |
-| `PATH_MAX` and `sockaddr_un.sun_path` | read from the box, not written out (`SQ-085`). A harness tree deep enough to outrun a channel's 4 MB buffer is over the Darwin limit at Linux's dimensions, and every `open` then fails silently |
+| the local `find` | probed by what it accepts, not what it prints, because [macOS's `find` is BSD's](../quirks/servers.md#macos-find-is-bsd), as a server's is probed because [busybox `find --version` exits 0](../quirks/servers.md#busybox-find-version-exits-zero). A row needing *a* `-cmin` runs against GNU findutils on Linux and BSD `find` on a Mac; only a busybox profile is shimmed |
+| non-UTF-8 names | the filesystem is asked whether it will hold one ([measured](../quirks/servers.md#apfs-refuses-non-utf8-names)). APFS will not, so the real-`find` half of the scenario that drops a non-UTF-8 sweep root from `find`'s argv (`SweepScenarios`) is Linux-only; its `partitionRoots` and SFTP-wire halves run everywhere |
+| `PATH_MAX` and `sockaddr_un.sun_path` | read from the box, not written out ([measured](../quirks/servers.md#host-path-limits)). A harness tree deep enough to outrun a channel's 4 MB buffer is over the Darwin limit at Linux's dimensions, and every `open` then fails silently |
 
 `FakeSSH` also tells `ControlSocket` what the kernel will call a running stub. The stub is a shell
 script named `ssh`; Linux takes a process's short name from the script and XNU from the
 interpreter binary, and macOS launch constraints `SIGKILL` a copy of any system shell, so there is
-no binary to point a shebang at (`SQ-082`). `ControlSocket.masterProcessName` is the seam, and
-`install()` sets it to a name measured from a probe script that prints before it sleeps.
+no binary to point a shebang at
+([measured](../quirks/servers.md#process-name-comes-from-the-interpreter)).
+`ControlSocket.masterProcessName` is the seam, and `install()` sets it to a name measured from a
+probe script that prints before it sleeps.
 
 The harness suppresses one artifact rather than asserting around it. A shell prints
 `Killed`/`Terminated` on its own stderr when a foreground child dies by a signal, and dash writes
-it to the *command's* redirected stderr (`SQ-084`), while `SQ-011` says a signal-killed remote
-command prints nothing at all. `FakeSSH` hands the session its real stderr on fd 4 and points its
-own at `/dev/null`.
+it to the *command's* redirected stderr
+([measured](../quirks/servers.md#shells-report-a-signalled-child)), while a signal-killed remote
+command [prints nothing at all](../quirks/servers.md#signal-kill-is-255-with-no-stderr).
+`FakeSSH` hands the session its real stderr on fd 4 and points its own at `/dev/null`.
 
 ### Process-wide state in a concurrent suite
 
@@ -379,20 +392,21 @@ asleep is a sleep as macOS has one: uptime stands still while the wall clock and
 counts sleep run on, so no timer on uptime goes off during it and the agent's look at its clocks
 finds it at the wake.
 
-`ResilienceHarness.converged()` returns the violations, not a Bool:
+`ResilienceHarness.converged()` returns the violations, not a Bool. Each is a sentence that
+begins with the name of the check that failed:
 
 | Check | What converged means |
 |---|---|
-| C1 | the gate is connected and the breaker is not stopped |
-| C2 | the tier is the best the server supports, with no permanent downgrade in force |
-| C3 | exactly one helper runs, and a file written on the server reaches the index through a helper event within 3 s, with no sweep |
-| C4 | every change made on the server during the fault is in the index |
-| C5 | `signalErrorResolved` was sent after the last connect |
-| C6 | `capabilities.json` holds the server's true channel budget and probe |
-| C7 | one master, holding the SFTP sessions its budget allows and one exec session for the helper, and never two helpers on one connection. A helper left behind on a half-open connection runs until its wrapper's 60 s heartbeat timeout, as it does on a real server |
-| C8 | connect attempts stayed within the effort bound, and none were made once connected |
+| `connection:` | the gate is connected and the breaker is not stopped |
+| `tier:` | the tier is the best the server supports, with no permanent downgrade in force |
+| `helper:` | exactly one helper runs, and a file written on the server reaches the index through a helper event within 3 s, with no sweep |
+| `index:` | every change made on the server during the fault is in the index |
+| `resolved signal:` | `signalErrorResolved` was sent after the last connect |
+| `capabilities:` | `capabilities.json` holds the server's true channel budget and probe |
+| `sessions:` | one master, holding the SFTP sessions its budget allows and one exec session for the helper, and never two helpers on one connection. A helper left behind on a half-open connection runs until its wrapper's 60 s heartbeat timeout, as it does on a real server |
+| `effort:` | connect attempts stayed within the effort bound, and none were made once connected |
 
-The rows are the scenarios in `Tests/AgentRuntimeTests/ResilienceScenarios*.swift`,
+The scenarios are in `Tests/AgentRuntimeTests/ResilienceScenarios*.swift`,
 `DetectionResilienceScenarios.swift` and `ConnectionResilienceScenarios.swift`, one per adverse
 sequence. `ResilienceFuzzer.swift` builds a reproducible random sequence of faults, server
 changes and user touches from each seed (SplitMix64, never the system generator), lifts
@@ -401,17 +415,17 @@ everything and checks convergence. `SSHDRIVE_RESILIENCE_SEEDS=<n>` runs seeds 1 
 `SSHDRIVE_RESILIENCE_LOG=debug` prints the agent's whole log with a failure. The breaker's
 jitter is not seeded, so a replay follows the same steps but not always the same backoffs.
 
-The harness advances the clock to each next deadline and lets the agent's tasks settle in
-between, with real time only as a hang guard. "Settled" includes the agent's log and SQL
-activity, and the group container lives in `/dev/shm` where there is one: on a slow disk an
-atomic write takes long enough that virtual time would run ahead of work still in flight and fire
-deadlines the agent never really missed. The fake host computes each file's SHA-256 once for the
-same reason: the hash is pure Swift, takes milliseconds in a debug build and more on a loaded
-machine, and every restart of the helper asks for three. Nor can a settle see a task waiting for
-a processor, and one that ends during such a wait moves the clock a step towards deadlines the
-agent would meet. So the harness brings a location up in steps of a second and waits for C3's
-probe file in steps of a quarter: it takes ten or twelve such settles in a row to reach the channel
-probe's ten-second handshake or C3's three seconds, where five-second steps take two and one.
+The harness advances the clock to each next deadline and lets the agent's tasks settle in between,
+with real time only as a hang guard. "Settled" includes the agent's log and SQL activity, and the
+group container lives in `/dev/shm` where there is one: on a slow disk an atomic write takes long
+enough that virtual time would run ahead of work still in flight and fire deadlines the agent never
+really missed. The fake host computes each file's SHA-256 once for the same reason: the hash is
+pure Swift, takes milliseconds in a debug build and more on a loaded machine, and every restart of
+the helper asks for three. Nor can a settle see a task waiting for a processor, and one that ends
+during such a wait moves the clock a step towards deadlines the agent would meet. So the harness
+brings a location up in steps of a second and waits for the helper check's probe file in steps of a
+quarter: it takes ten or twelve such settles in a row to reach the channel probe's ten-second
+handshake or the helper check's three seconds, where five-second steps take two and one.
 
 ## The quirk catalogue
 
@@ -419,19 +433,22 @@ probe's ten-second handshake or C3's three seconds, where five-second steps take
 and [servers.md](../quirks/servers.md). [The catalog's README](../quirks/README.md) has the
 row format and the steps that turn a measurement into a model rule and a scenario.
 
-`MQ` rows are keyed to a macOS version. `SQ` rows are keyed to a testbed service or a real server,
-not to an OS version, so a new testbed image is the same kind of work as a new macOS and wants the
-same walk.
+Rows of macos.md are keyed to a macOS version. Rows of servers.md are keyed to a testbed service
+or a real server, not to an OS version, so a new testbed image is the same kind of work as a new
+macOS and wants the same walk.
 
-The models name the ids they read: `SystemModel`'s `Quirks.swift` and `QuirkCatalogue.swift`,
-`ServerModel`'s `ServerQuirks.swift`. Two tests keep the halves from drifting:
+The models name the rows they read, by their anchors: `SystemModel`'s `Quirks.swift` and
+`QuirkCatalogue.swift`, `ServerModel`'s `ServerQuirks.swift`. Two tests keep the halves
+from drifting:
 
-- `QuirkCatalogueTests` asserts that every id the macOS model resolves is a row of
-  [macos.md](../quirks/macos.md), that every id resolves on both columns, that a row whose `26.4`
-  cell is empty carries a `confidence:` note wherever the model uses it, and that the delays it
-  takes from `MQ-088` and `MQ-089` are the rows'.
-- `ServerProfileScenarios` asserts that every id `ServerModel` implements is a row of
-  [servers.md](../quirks/servers.md) and that every profile cites only implemented ids.
+- `QuirkCatalogueTests` asserts that every constant the macOS model resolves is a row of
+  [macos.md](../quirks/macos.md), that every one resolves on both columns, that a row whose
+  `26.4` cell is empty carries a `confidence:` note wherever the model uses it, and that the
+  delays it takes from the rows on [a held
+  listing](../quirks/macos.md#held-listing-is-a-pending-download) and [a
+  reimport](../quirks/macos.md#reimport-offers-each-item-as-a-create) are the rows' values.
+- `ServerProfileScenarios` asserts that every constant `ServerModel` implements is a row of
+  [servers.md](../quirks/servers.md) and that every profile cites only implemented constants.
 
 **The VM measures; it never proves.** A VM session that ends without a catalogue row, a model rule
 and a green Linux suite has not finished.
@@ -446,17 +463,18 @@ and a green Linux suite has not finished.
 5. For each changed value, add a measurement and let the model branch on it.
 6. Mark any value taken once, or bracketed, with a `confidence:` note in both the row and the rule
    that reads it.
-7. `swift test --filter QuirkCatalogueTests` checks that no id is in the model and missing from
-   the catalogue.
+7. `swift test --filter QuirkCatalogueTests` checks that no constant is in the model and missing
+   from the catalogue.
 8. `swift test` on Linux, green.
 9. Update [the catalog README](../quirks/README.md)'s supported-versions table, and
    [the platform page](platform.md) if the minimum moved.
 
 ## Scenarios
 
-A scenario is a numbered regression: a setup, an action and an assertion, named after the failure
-it defends against. Ids are stable for ever - a scenario is never renumbered, only retired with a
-reason - and the quirk rows cite them.
+A scenario is a regression test: a setup, an action and an assertion, named after the failure it
+defends against. Its statement is the doc comment on its test function, which says what went
+wrong or could go wrong and what the test holds the code to. A scenario is never deleted without
+a reason, and the last cell of each quirk row names the files whose scenarios defend it.
 
 Scenarios live beside the module they exercise:
 
@@ -467,57 +485,52 @@ Scenarios live beside the module they exercise:
 | `Tests/ServerModelTests` | the wire and the shells |
 | the module's own suite | the rest |
 
-A scenario's statement is the comment on its test, which names the id: a `// MARK: A1 - …` line or
-a `/// **H24** - …` doc comment in `Tests/`, and for some J rows a comment in the helper crate.
-`grep -rnE 'MARK: A1 |\*\*A1\*\*' Packages/SSHDriveCore/Tests` finds one. The R family's rows
-are the resilience suite's, named after the fault they apply.
+Some of the helper's scenarios are Rust tests in the helper crate. The resilience suite's are
+named after the fault they apply.
 
-| Family | Covers | Design |
+| Covers | Mostly in | Design |
 |---|---|---|
-| A | the working set, anchors and enumeration | [the extension](extension.md), [the index](item-index.md) |
-| B | trash | [names and attributes](names-and-attributes.md) |
-| C | extension lifecycle and XPC | [the extension](extension.md) |
-| D | writes, conflicts, atomicity | [writes](writes.md) |
-| E | the index | [the index](item-index.md) |
-| F | offline, the breaker, reconnection | [offline behaviour](offline.md) |
-| G | eviction and pinning | [eviction](eviction.md), [pinning](pinning.md) |
-| H | change detection | [change detection](change-detection.md), [the root set](root-set.md) |
-| J | remote execution and the helper | [security](security.md), [change detection](change-detection.md) |
-| K | transport and `ssh` | [SSH process management](ssh.md) |
-| L | paths, names and attributes | [names and attributes](names-and-attributes.md), [security](security.md) |
-| M | symlinks | [symlinks](symlinks.md) |
-| N | the capability report and probes | [the CLI](cli.md) |
-| P | packaging and lifecycle | [packaging](packaging.md) |
-| Q | `add`, askpass and the collect connection | [secrets and host keys](secrets.md), [the location model](locations.md) |
-| R | resilience: an adverse sequence, then convergence ([the resilience suite](#the-resilience-suite)) | [offline behaviour](offline.md), [change detection](change-detection.md) |
+| the working set, anchors and enumeration | `WorkingSetScenarios` | [the extension](extension.md), [the index](item-index.md) |
+| trash and symlinks as the system sees them | `TrashAndSymlinkScenarios` | [names and attributes](names-and-attributes.md), [symlinks](symlinks.md) |
+| extension lifecycle, packaging and launchd | `LifecycleScenarios` | [the extension](extension.md), [packaging](packaging.md) |
+| writes, conflicts, atomicity | `WriteScenarios`, `GuardScenarios` | [writes](writes.md) |
+| the index | `IndexUpkeepScenarios`, `ListingScenarios`, `LargeListingScenarios` | [the index](item-index.md) |
+| offline, the breaker, reconnection | `ReconnectScenarios`, `DisconnectScenarios`, `SeamScenarios` | [offline behaviour](offline.md) |
+| eviction and pinning | `EvictionAndPinScenarios`, `EvictionAndPinningScenarios` | [eviction](eviction.md), [pinning](pinning.md) |
+| change detection | `DetectionScenarios`, `SweepScenarios`, `DetectionResilienceScenarios` | [change detection](change-detection.md), [the root set](root-set.md) |
+| remote execution and the helper | `ShellScenarios`, `HeartbeatScenarios`, `HelperShellScenarios`, the helper crate's tests | [security](security.md), [change detection](change-detection.md) |
+| transport and `ssh` | `TransportScenarios`, `MasterScenarios`, `ProbeScenarios` | [SSH process management](ssh.md) |
+| paths, names and attributes | `AttributeScenarios`, `NamesAndAttributesScenarios`, `RootCheckScenarios` | [names and attributes](names-and-attributes.md), [security](security.md) |
+| the capability report and probes | `CapabilityScenarios` | [the CLI](cli.md) |
+| `add`, `auth`, `set`, `remove`, askpass and the collect connection | `AddFlowScenarios` | [secrets and host keys](secrets.md), [the location model](locations.md) |
+| resilience: an adverse sequence, then convergence ([the resilience suite](#the-resilience-suite)) | `ResilienceScenarios*`, `ConnectionResilienceScenarios`, `DetectionResilienceScenarios` | [offline behaviour](offline.md), [change detection](change-detection.md) |
 
-P is the family whose ground truth is a Mac: each of its scenarios asserts the state machine on
-Linux, and the fact behind it is a runbook item.
+`LifecycleScenarios`, `WriteScenarios` and `DisconnectScenarios` are each two files, one in
+`Tests/SystemModelTests` and one in `Tests/AgentRuntimeTests`.
+
+The packaging and lifecycle scenarios are the ones whose ground truth is a Mac: each asserts the
+state machine on Linux, and the fact behind it is a runbook item.
 
 ### Not written yet
 
-No test is marked with these ids. Several of the behaviours behind them are covered by a unit test
-that does not name the id. The `C3` to `C6` in the resilience suite are its
-[convergence checks](#the-resilience-suite), not these.
+These behaviours have no scenario of their own. Unit tests not named for them cover several.
 
-| Id | Name |
-|---|---|
-| C3 | The listener picks the interface by peer |
-| C4 | A stranger is dropped |
-| C5 | An agent error survives the trip |
-| C6 | A stalled replica call must not wedge the agent |
-| D7 | The conflict check reads `generation` |
-| D8 | A pending upload survives a bundle replacement |
-| E1 | Nested transactions |
-| E4 | A local-only row survives |
-| E5 | The reconcile always clears its flag |
-| E6 | `held.dir` follows a rename |
-| F3 | A dead connection is retried once |
-| G7 | A pin change rewrites descendants |
-| K8 | A passphrase prompt truncates |
-| L2 | `RelativePath` refuses escapes |
-| M1 | The lexical containment check |
-| P7 | The profile names the signing certificate |
+- the listener picks the interface by peer
+- a stranger is dropped
+- an agent error survives the trip
+- a stalled replica call must not wedge the agent
+- the conflict check reads `generation`
+- a pending upload survives a bundle replacement
+- nested transactions
+- a local-only row survives
+- the reconcile always clears its flag
+- `held.dir` follows a rename
+- a dead connection is retried once
+- a pin change rewrites descendants
+- a passphrase prompt truncates
+- `RelativePath` refuses escapes
+- the lexical containment check
+- the profile names the signing certificate
 
 ## What stays a manual check
 
@@ -534,11 +547,12 @@ of them.
 | Local Network privacy | the prompt itself |
 | Timing, throughput and scale | the model reproduces the shape - that the rotation bounds a cycle, that `-cmin` costs a `stat` per entry - never the milliseconds |
 | The system's own schedulers | that the background-download scheduler takes 8-90 s to start an eager fetch on an idle headless Mac, and that a headless Mac throttles the working-set fetch at all. The model runs them instantly; a latency claim needs a Mac somebody is using |
-| IOKit power delivery | `IORegisterForSystemPower` registers on the VM, but the VM refuses `pmset sleepnow`. A source on the main run loop was measured to receive nothing on a real Mac (MQ-082); that the dispatch-queue delivery does is shown only by a real sleep moving the `willSleep`/`didWake` counters `sshdrive debug power` prints |
+| IOKit power delivery | `IORegisterForSystemPower` registers on the VM, but the VM refuses `pmset sleepnow`. A source on the main run loop was measured to receive nothing on a real Mac ([measured](../quirks/macos.md#main-run-loop-source-is-never-serviced-under-dispatch-main)); that the dispatch-queue delivery does is shown only by a real sleep moving the `willSleep`/`didWake` counters `sshdrive debug power` prints |
 | The look at the clocks | that a `ContinuousClock` sleep goes off at a dark wake rather than up to 15 s later, and that the agent runs in a dark wake at all. A night on a real Mac shows it: `sshdrive debug power`'s `wake.sleepsSeenOnClocks` and `wake.runs` move once for each `DarkWake` line in `pmset -g log` that follows a sleep of 45 s or more, and for the `DarkWake to FullWake` line after one only `wake.messagesAlreadyAnswered` moves |
 | Filesystem semantics | APFS's `relatime` behaviour, case-insensitive comparison of NFC against NFD, `XATTR_FLAG_SYNCABLE` at the kernel level, and whatever advances a materialized file's atime minutes after a fetch. The model encodes the observation, not the mechanism |
 | Servers we do not have | a BSD *server*: FreeBSD's `sh`, FreeBSD kqueue and the helper's FreeBSD target (`aarch64-unknown-freebsd` cannot even be `cargo check`ed). A real Synology DSM box, its `sh` and its `max_user_watches`. armv7 hardware. The field Tailscale server: a behaviour that reproduces on the testbed's `ts-ssh` is evidence about Tailscale SSH, not about that machine |
 | Real Finder-driven saves | by Pages, Numbers, Keynote, Microsoft Office and Xcode, none of which are on the VM |
 
-A real BSD `find` is not on this list: macOS's `/usr/bin/find` is one, and `H4` and `H7` exercise
-the `.bsd` flavour against it when the suite runs on the Mac.
+A real BSD `find` is not on this list: macOS's `/usr/bin/find` is one, and the sweep-window and
+non-UTF-8-root scenarios of `SweepScenarios` exercise the `.bsd` flavour against it when the
+suite runs on the Mac.

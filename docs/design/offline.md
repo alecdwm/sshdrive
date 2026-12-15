@@ -17,26 +17,32 @@ to know: the agent reconnects on its own schedule, because the system barely ret
 | Agent not running | The domain shows a disconnect message ([extension](extension.md)); everything already cached keeps working. |
 
 !!! warning "`signalErrorResolved` is what flushes the queue"
-    It is the only call that makes the system retry pending uploads and fetches (MQ-037,
-    gotcha 58). Neither reconnecting on its own nor `signalEnumerator` for the working set wakes the
-    flush. The working-set signal is still sent, for the working set. A save made while the domain
-    was disconnected is the exception: the system never offered it, and `reconnect()` does
-    ([When `disconnect(reason:)` is used](#when-disconnectreason-is-used)).
+    It is the only call that makes the system retry pending uploads and fetches
+    ([measured](../quirks/macos.md#signal-error-resolved-is-the-only-flush)). Neither reconnecting
+    on its own nor `signalEnumerator` for the working set wakes the flush. The working-set signal
+    is still sent, for the working set. A save made while the domain was disconnected is the
+    exception: the system never offered it, and `reconnect()` does ([When `disconnect(reason:)` is
+    used](#when-disconnectreason-is-used)).
 
 ## What the system does while we are down
 
 - A queued `modifyItem` is re-offered on a doubling backoff with no ceiling in sight, past five
-  minutes after ten minutes offline, each retry on a freshly launched extension instance (MQ-035).
+  minutes after ten minutes offline, each retry on a freshly launched extension instance
+  ([measured](../quirks/macos.md#queued-write-retry-schedule)).
 - A `fetchContents` that failed is **never** re-issued: the read that provoked it gets `ETIMEDOUT`
-  and nothing comes back until something opens the file again (MQ-036).
+  and nothing comes back until something opens the file again
+  ([measured](../quirks/macos.md#no-fetch-retry)).
 - A working-set change enumeration that keeps failing is throttled with no useful ceiling: 27
   consecutive `.serverUnreachable` answers took one domain to a 47-minute retry, and the mount took
-  no server-side change while every other path worked (MQ-005).
+  no server-side change while every other path worked
+  ([measured](../quirks/macos.md#failing-change-enumeration-is-throttled)).
 
-An agent that reconnected only when asked would leave a mount dead until the user clicked it, and
-a save waiting on an interval that only grows. So the agent reconnects on the breaker's backoff
-without being asked (rule 5), notices a master that exited while nothing was asking (rule 4), and
-a read that meets a silently dead connection is retried once through the breaker (rule 4).
+An agent that reconnected only when asked would leave a mount dead until the user clicked it, and a
+save waiting on an interval that only grows. So the agent reconnects on the breaker's backoff
+without being asked ([the backoff is a reconnect schedule](#failing-fast-the-gating-rules)), notices
+a master that exited while nothing was asking, and retries once, through the breaker, a read that
+meets a silently dead connection ([silent death, and the read
+retry](#failing-fast-the-gating-rules)).
 
 Only `signalErrorResolved` clears the working-set throttle, so the working set has an XPC fallback
 and both the extension and the agent clear the backoff explicitly.
@@ -61,8 +67,9 @@ is disconnected the system answers every request for it itself, failing it `FP -
 sentence attached, and starts no extension: a downloaded file still opens, a fetch fails
 `ETIMEDOUT`, a folder never listed fails, and a save or a new file succeeds on the Mac and waits.
 Finder draws the sentence across the top of the mount's window, cut off at the window's width
-(MQ-091). A disconnect without `.temporary`, the kind Apple's header keeps for a log-out, also
-draws a "Delete “SSH Drive”…" button beside it.
+([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)). A disconnect without
+`.temporary`, the kind Apple's header keeps for a log-out, also draws a "Delete “SSH Drive”…"
+button beside it.
 
 A host-key stop is still retried on the slow schedule behind its disconnect, each attempt a fresh
 `ssh` against `known_hosts`: a key the user accepts in a terminal, or a return to the network
@@ -74,59 +81,64 @@ connected ([host keys](secrets.md#host-keys)).
 A refused key is retried on the slow schedule, so its domain stays connected and `status`
 explains it. A stop caused by the authentication deadline ([secrets](secrets.md)) does **not**
 disconnect the domain either. Requests keep arriving and fail fast with `.serverUnreachable`
-while the location is stopped (MQ-038), and the first one that arrives while the user is present
-re-arms the attempt, so the domain has to stay connected for that trigger to exist.
-`sshdrive status` carries the explanation in that case.
+while the location is stopped
+([measured](../quirks/macos.md#requests-keep-arriving-while-calls-fail-fast)), and the first one
+that arrives while the user is present re-arms the attempt, so the domain has to stay connected
+for that trigger to exist. `sshdrive status` carries the explanation in that case.
 
 The domain is reconnected by:
 
 - **a connection coming up.** `reconnect()` is a step of the reconnect sequence, ahead of
-  `signalErrorResolved`, and offers the saves the system held while the domain was
-  disconnected at once: the first arrived 0.1 s after it (MQ-091);
+  `signalErrorResolved`, and offers the saves the system held while the domain was disconnected
+  at once: the first arrived 0.1 s after it
+  ([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect));
 - **the user acting.** `sshdrive auth` and `sshdrive debug breaker <name> --connect` clear the
   stop and reconnect the domain straight away, and an attempt that meets the same stop
   disconnects it again. A `set` and `sshdrive agent restart` build a new gate, which has no
   stop;
 - **a new runtime.** Whenever the agent starts a runtime, and after every `add(domain)`, which
-  lifts a disconnect on its own (MQ-091), it asks the system for the domain's state and
-  reconnects a domain disconnected by anyone while its gate has no stop: one an agent that was
-  killed left behind, or the extension's. A start that fails does the same and leaves no gate,
-  because the next request is what starts the location again, and none reaches the agent while
-  the domain is disconnected;
+  lifts a disconnect on its own
+  ([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)), it asks the
+  system for the domain's state and reconnects a domain disconnected by anyone while its gate
+  has no stop: one an agent that was killed left behind, or the extension's. A start that fails
+  does the same and leaves no gate, because the next request is what starts the location again,
+  and none reaches the agent while the domain is disconnected;
 - **the agent's look.** Every minute, on a timer that counts sleep, the agent asks the system
-  for its domains and settles every one the system holds in a state the agent did not put it
-  in. A disconnect it did not make is lifted while the location's gate has no stop that
-  disconnects: the extension's, from a moment it could not reach an agent that was running all
-  along. Nothing else would lift that one, because the system starts no extension for a
-  disconnected domain, so no request arrives, and a connection that never dropped runs no
-  reconnect sequence; `domains()` reports the extension's disconnect at once (MQ-094). The
-  system also posts `NSFileProviderDomainDidChange` to the agent for it, but it posts that for
-  the agent's own calls too, and the timer is what bounds how often a domain the extension
-  keeps disconnecting is handed back: an extension that can never reach the running agent - a
-  peer the agent refuses, which `sshdrive doctor` reports - disconnects the domain again at its
-  next call, and the look reconnects it at most once a minute. A disconnect of the agent's own
-  that the system no longer holds is made again;
+  for its domains and settles every one the system holds in a state the agent did not put it in.
+  A disconnect it did not make is lifted while the location's gate has no stop that disconnects:
+  the extension's, from a moment it could not reach an agent that was running all along. Nothing
+  else would lift that one, because the system starts no extension for a disconnected domain, so
+  no request arrives, and a connection that never dropped runs no reconnect sequence;
+  `domains()` reports the extension's disconnect at once
+  ([measured](../quirks/macos.md#domains-list-reports-a-disconnect-at-once)). The system also
+  posts `NSFileProviderDomainDidChange` to the agent for it, but it posts that for the agent's
+  own calls too, and the timer is what bounds how often a domain the extension keeps
+  disconnecting is handed back: an extension that can never reach the running agent - a peer the
+  agent refuses, which `sshdrive doctor` reports - disconnects the domain again at its next
+  call, and the look reconnects it at most once a minute. A disconnect of the agent's own that
+  the system no longer holds is made again;
 - **the agent exiting.** It reconnects every domain it disconnected. A disconnect outlives the
-  agent (MQ-091), and while one lasts no extension runs that could say the agent is missing.
+  agent ([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)), and while
+  one lasts no extension runs that could say the agent is missing.
 
 A retry that meets the same stop leaves the disconnect alone. One that meets another stop
 reconnects the domain and disconnects it again with the new sentence, because Finder keeps
-drawing the first sentence a domain was disconnected with until it is reconnected (MQ-091).
+drawing the first sentence a domain was disconnected with until it is reconnected
+([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)).
 
 ## Failing fast: the gating rules
 
-Waiting for a TCP timeout freezes Finder, so every remote call is gated. Tests cite these rules by
-number.
+Waiting for a TCP timeout freezes Finder, so every remote call is gated.
 
 1. **No path.** `NWPathMonitor` says there is no path at all: `.serverUnreachable` immediately.
    This covers Wi-Fi off, but not a powered-down NAS or a tailnet that is down while the Mac is
-   online. A location with no path fails every call fast and schedules no retry, so the path
-   it holds must always be the last one reported. Changes reach the agent one at a time, in
-   the order the monitor reported them; every location records a change before any location
-   acts on it (acting on a lost path drops a master, and the `-O exit` is a suspension the
-   next change can arrive in); and a change that a newer one has overtaken stops where it is
-   rather than writing its older answer over the newer one (`F15`). A location started while
-   the path is down starts with no path.
+   online. A location with no path fails every call fast and schedules no retry, so the path it
+   holds must always be the last one reported. Changes reach the agent one at a time, in the
+   order the monitor reported them; every location records a change before any location acts on
+   it (acting on a lost path drops a master, and the `-O exit` is a suspension the next change
+   can arrive in); and a change that a newer one has overtaken stops where it is rather than
+   writing its older answer over the newer one. A location started while the path is down starts
+   with no path.
 
 2. **Circuit breaker.** A per-location breaker covers the rest. After a failed connection attempt
    the location is marked down for a backoff interval, during which every call fails fast without
@@ -149,9 +161,10 @@ number.
     Failing waiting calls fast instead was rejected: the first enumeration after login or wake
     would arrive during the connect, fail, and Finder would show the folder as unavailable until
     the user clicked again, since the system does not retry an enumeration on its own. The system
-    does not time out an `enumerateItems` held the full 60 s (MQ-007, gotcha 60), and Finder draws
-    a static circular progress indicator in place of the item's dataless badge for the length of
-    the wait, with no alert (measured on macOS 26.4, 2026-09-04).
+    does not time out an `enumerateItems` held the full 60 s
+    ([measured](../quirks/macos.md#no-timeout-on-enumerate-items)), and Finder draws a static
+    circular progress indicator in place of the item's dataless badge for the length of the wait,
+    with no alert (measured on macOS 26.4, 2026-09-04).
 
 3. **`ConnectTimeout=15`** bounds the TCP and banner phase of the one attempt that does go out. 15
    rather than 5 because `ProxyCommand` tunnels such as `cloudflared access ssh` routinely take
@@ -160,30 +173,32 @@ number.
 
 4. **Silent death, and the read retry.** A connection that died silently is found by the
    per-request deadline ([sftp](sftp.md#request-deadlines)), by the master watch, and around sleep
-   by dropping the master outright or checking it on wake ([ssh](ssh.md#dead-connections)), so
-   the breaker opens within seconds rather than after the keepalive window. The master watch polls
-   the master process every 15 s while a connection is up, with nothing on the wire: an idle
-   location whose master was killed, or gave up under `ServerAliveInterval`, is dropped and
-   reconnected without waiting for a request. The request that finds a dead connection is
-   **retried once**, through the breaker, if it is a read or a metadata call: the retry either
-   waits for the attempt under rule 2 or fails fast because the breaker is open.
+   by dropping the master outright or checking it on wake ([ssh](ssh.md#dead-connections)), so the
+   breaker opens within seconds rather than after the keepalive window. The master watch polls the
+   master process every 15 s while a connection is up, with nothing on the wire: an idle location
+   whose master was killed, or gave up under `ServerAliveInterval`, is dropped and reconnected
+   without waiting for a request. The request that finds a dead connection is **retried once**,
+   through the breaker, if it is a read or a metadata call: the retry either waits for the attempt
+   in progress or fails fast because the breaker is open.
 
     Writes are not retried. An upload's source cannot be replayed and a `rename` that may already
     have landed must not be re-sent; a failed write is the one thing the system does re-offer.
     Without the read retry, the first double-click after a master died is spent discovering the
-    death, and since the system never re-issues a failed `fetchContents` (MQ-036), that one call is
-    the whole of the user's experience of it.
+    death, and since the system never re-issues a failed `fetchContents`
+    ([measured](../quirks/macos.md#no-fetch-retry)), that one call is the whole of the user's
+    experience of it.
 
 5. **The backoff is a reconnect schedule.** When it expires the agent attempts a connection whether
-   or not anything has asked, and a connection that drops is attempted again at once. The reason
-   is rule 4's: waiting to be asked would make "the server came back" mean "the user clicked
-   twice". The attempt is what produces the `signalErrorResolved` that flushes the queue.
+   or not anything has asked, and a connection that drops is attempted again at once. The reason is
+   the read retry's own: waiting to be asked would make "the server came back" mean "the user
+   clicked twice". The attempt is what produces the `signalErrorResolved` that flushes the queue.
 
-    While the breaker owes an attempt at a known time - backing off, or stopped with a slow retry
-    due (rule 6) - exactly one retry is scheduled for that time. A drop that finds no connection
-    up (a second call failing on the stale connection after a failed reconnect, the will-sleep
-    drop of a location that is backing off) leaves the breaker and its retry as they were. With no
-    network path the retry does nothing, and the path's return is the attempt.
+    While the breaker owes an attempt at a known time - backing off, or stopped with a slow
+    retry due after a refused key or host key - exactly one retry is scheduled for that time. A
+    drop that finds no connection up (a second call failing on the stale connection after a
+    failed reconnect, the will-sleep drop of a location that is backing off) leaves the breaker
+    and its retry as they were. With no network path the retry does nothing, and the path's
+    return is the attempt.
 
     A call's failure counts against the connection it ran on. A call that started on a connection
     since dropped and replaced, and fails late, neither drops the new connection nor counts as one
@@ -249,28 +264,29 @@ number.
 
 ## A sleep with no power message
 
-A dark wake, and the sleep that ends it, deliver no power message (`MQ-084` counts 18 dark wakes
-in one log, none of them heard). With nothing to run the wake path, a connection brought up in
-one dark wake was trusted, half-open, through the next, and a breaker kept the backoff it had.
+A dark wake, and the sleep that ends it, deliver no power message
+([measured](../quirks/macos.md#dark-wake-sends-no-power-message): 18 dark wakes in one log, none
+of them heard). With nothing to run the wake path, a connection brought up in one dark wake was
+trusted, half-open, through the next, and a breaker kept the backoff it had.
 
-So the agent also watches its clocks. Every 15 s, one heartbeat interval, it compares the clock
-that counts sleep with uptime, which stops while the Mac sleeps ([change
+So the agent also watches its clocks. Every 15 s, one heartbeat interval, it compares the
+clock that counts sleep with uptime, which stops while the Mac sleeps ([change
 detection](change-detection.md#when-the-mac-sleeps) has the pair), and when the Mac has slept
 **45 s** or more since the last look it runs the wake path as the did-wake message would: the
-breaker is reset, a connection still held is checked with one round trip and replaced if it does
-not answer within 10 s, a location with none connects, a refused key's early attempt is made or
-left to the unlock (rule 6), and every location runs a full sweep. The trigger names the sleep,
-`wake from a 612 s sleep, seen on the clocks`, in the log and as the full sweep's reason in
-`status`.
+breaker is reset, a connection still held is checked with one round trip and replaced if it
+does not answer within 10 s, a location with none connects, a refused key's early attempt is
+made or left to the unlock, and every location runs a full sweep. The trigger names the
+sleep, `wake from a 612 s sleep, seen on the clocks`, in the log and as the full sweep's
+reason in `status`.
 
 - **The timer counts sleep.** It sleeps on `ContinuousClock`, so a deadline that passes while the
   Mac sleeps goes off as soon as it wakes, dark wake included. A timer on uptime stops with it and
   would still owe the rest of its interval, up to 15 s after the wake.
 - **So does every read on a channel.** A read waiting on a channel the sleep left open - a
   sweep's, a probe's, the wait for the helper's `ready` - gives up at the wake if its deadline
-  passed meanwhile, because a read's deadline is on the clock that counts sleep
-  (`ReadDeadline`). A loop bounded on that clock, such as the sweep's, is then over; one bounded
-  on uptime, such as the wait for `ready`, reads again with what it has left (`R37`, `F17`).
+  passed meanwhile, because a read's deadline is on the clock that counts sleep (`ReadDeadline`).
+  A loop bounded on that clock, such as the sweep's, is then over; one bounded on uptime, such as
+  the wait for `ready`, reads again with what it has left.
 - **45 s is the helper's bound** ([change detection](change-detection.md#when-the-mac-sleeps)):
   the shortest sleep the heartbeat wrapper may not have survived, read from the same two clocks
   that put the helper's death down to the sleep, so the two never disagree about one sleep. A
@@ -285,11 +301,11 @@ left to the unlock (rule 6), and every location runs a full sweep. The trigger n
   is the ordinary case: the look ran at the dark wake and the message adds nothing.
   `sshdrive debug power did-wake` runs the path whatever the clocks say.
 - **What a night costs.** Each dark wake that follows a sleep of 45 s or more costs, per location,
-  one `lstat` of the connection it holds or one connect where there is none, a reconnect where
-  the sleep killed the connection - owed anyway, and paid by the first request otherwise - and
-  one full sweep: a `find` over the root set from the last server timestamp at tiers 1 and 2, a
-  `readdir` of every root at tier 0. A refused key makes no early attempt behind the locked screen
-  (rule 6), so a night of dark wakes does not spend its intervals.
+  one `lstat` of the connection it holds or one connect where there is none, a reconnect where the
+  sleep killed the connection - owed anyway, and paid by the first request otherwise - and one
+  full sweep: a `find` over the root set from the last server timestamp at tiers 1 and 2, a
+  `readdir` of every root at tier 0. A refused key makes no early attempt behind the locked
+  screen, so a night of dark wakes does not spend its intervals.
 
 ## After a connection comes up
 
@@ -318,14 +334,15 @@ came up, doubling to 10 minutes, until they are answered or the connection goes:
   budget on record may be wrong: it is marked suspect, so the next connect measures it, and the
   budget is asked again on this connection as below. A connection whose master died during the probe is never handed
   out at all: the attempt fails and the breaker tries again.
-- **A channel budget that was inconclusive** ([ssh](ssh.md#the-probe)). The connection runs on
-  the channels it got. A clear answer with room for more than it holds drops the connection and
+- **A channel budget that was inconclusive** ([ssh](ssh.md#the-probe)). The connection runs on the
+  channels it got. A clear answer with room for more than it holds drops the connection and
   reconnects, since a channel cannot be added to a connection that is up; this is the one case
   where a working connection is replaced on purpose. It waits while a download or an upload is
-  running on the location - a dropped `fetchContents` is never re-issued (MQ-036) - and is asked
-  again at the next re-check, or taken up by the next reconnect that happens anyway, since the
-  answer is on record by then. Three inconclusive re-checks in a row with the master still running
-  is wording nobody has seen, and that connection stops asking; the next connect probes again.
+  running on the location - a dropped `fetchContents` is never re-issued
+  ([measured](../quirks/macos.md#no-fetch-retry)) - and is asked again at the next re-check, or
+  taken up by the next reconnect that happens anyway, since the answer is on record by then. Three
+  inconclusive re-checks in a row with the master still running is wording nobody has seen, and
+  that connection stops asking; the next connect probes again.
 
 Answers that did come back but keep the location below the tier its `watchMode` asks for - no
 shell, a `noexec` cache directory, a budget with no channel for the helper - are asked again on

@@ -27,55 +27,54 @@ import XPCProtocols
 
 // MARK: The replica
 
+/// How a domain is removed: `NSFileProviderManager.DomainRemovalMode`, without the import.
+/// `remove --keep-files` asks for `.preserveDownloadedUserData`; every other removal
+/// (unmount, a stranded domain, a failed `add`) throws the cache away.
+public enum DomainRemovalMode: String, Sendable, Equatable {
+    case removeAll
+    case preserveDownloadedUserData
+}
+
 /// Every call the agent makes into its own File Provider domains: the domain list, the
 /// signals, the replica enumerators, eviction, and the two lookups that turn an
 /// identifier into a file on disk.
 ///
 /// The Darwin implementation is `NSFileProviderManager` in `Apps/Agent`; the failures it
 /// reports are dictionaries rather than typed errors on purpose, because the codes say
-/// nothing about why (`MQ-017`, `MQ-018`, `MQ-019`) and nothing above this seam may
-/// branch on one.
-/// How a domain is removed: `NSFileProviderManager.DomainRemovalMode`, without the
-/// import. `remove --keep-files` asks for `.preserveDownloadedUserData`; every other
-/// removal (unmount, a stranded domain, a failed `add`) throws the cache away.
-public enum DomainRemovalMode: String, Sendable, Equatable {
-    case removeAll
-    case preserveDownloadedUserData
-}
-
+/// nothing about why and nothing above this seam may branch on one.
 public protocol ReplicaControlling: Sendable {
     /// Every domain the system holds for our provider, as `(identifier, displayName)`.
     func domains() async throws -> [ReplicaDomain]
     /// `add(domain)`. The same identifier with a new display name renames in place.
     func addDomain(_ domain: ReplicaDomain, testingModes: [String]) async throws
-    /// `remove(domain, mode:)`. Under `.preserveDownloadedUserData` the system moves the
-    /// domain's downloaded files, and the changes it had not uploaded, to a folder it
-    /// chooses beside the mounts and answers that folder's path (`MQ-096`); nil means it
-    /// kept nothing.
+    /// `remove(domain, mode:)`. Under `.preserveDownloadedUserData` the system moves
+    /// the domain's downloaded files, and the changes it had not uploaded, to a
+    /// folder it chooses beside the mounts and answers that folder's path (measured
+    /// on macOS 27.2, 2026-12-09); nil means it kept nothing.
     func removeDomain(_ domain: ReplicaDomain, mode: DomainRemovalMode) async throws -> String?
     /// `disconnect(reason:options: .temporary)`. Until `reconnect()` or the next
     /// `add(domain)`, the system fails every request for the domain itself, shows
     /// `reason` at the top of the mount's Finder window, and keeps the replica and every
-    /// queued write (`MQ-091`).
+    /// queued write (measured on macOS 27.2, 2026-12-09).
     func disconnect(locationID: String, reason: String) async throws
     /// `reconnect()`. The system offers the writes it queued while the domain was
-    /// disconnected again at once (`MQ-091`).
+    /// disconnected again at once.
     func reconnect(locationID: String) async throws
 
     func signalEnumerator(locationID: String, container: ProviderItemIdentifier) async throws
     func signalErrorResolved(locationID: String) async throws
     /// `signalErrorResolved(.cannotSynchronize)`. The system never retries an operation
     /// that failed `.cannotSynchronize` on its own; this retries every one in the domain
-    /// at once (`MQ-087`).
+    /// at once (measured on macOS 27.2, 2026-12-08).
     func signalCannotSynchronizeResolved(locationID: String) async throws
 
     /// `enumeratorForMaterializedItems()`, drained. Nil means there is no manager for the
     /// domain, which is "no news" and never "the user evicted everything".
     func materializedIdentifiers(locationID: String) async -> [String]?
     /// `enumeratorForPendingItems()`, drained. The set lists downloads that have not
-    /// finished as well as changes that have not been uploaded (`MQ-086`), so each item
-    /// carries the system's `isUploading` and `isDownloading` and the caller decides
-    /// which it is.
+    /// finished as well as changes that have not been uploaded (measured on macOS
+    /// 27.2, 2026-12-08), so each item carries the system's `isUploading` and
+    /// `isDownloading` and the caller decides which it is.
     func pendingItems(locationID: String) async -> [PendingItem]?
 
     /// `evictItem`. The report carries `evicted` and, on a refusal, the error fields.
@@ -122,7 +121,7 @@ public struct ReplicaDomain: Sendable, Hashable {
 /// The set is not only uploads. An item whose download has not finished is in it too: a
 /// directory a pin is downloading eagerly, which stays there while its listing fails.
 /// The set's items answer `isUploaded` false for that download as for an edit, so the
-/// two are told apart by `isUploading` and `isDownloading` (`MQ-086`).
+/// two are told apart by `isUploading` and `isDownloading`.
 public struct PendingItem: Sendable, Equatable {
     /// An error an item carries, as its domain and code: `uploadingError` and
     /// `downloadingError` without the import.
@@ -144,7 +143,7 @@ public struct PendingItem: Sendable, Equatable {
     public var isDownloading: Bool?
     public var uploadingError: Failure?
     /// Nil for an eager listing that failed `.cannotSynchronize`: the set reports no
-    /// error for one (`MQ-088`).
+    /// error for one (measured on macOS 27.2, 2026-12-08).
     public var downloadingError: Failure?
 
     public init(
@@ -208,7 +207,7 @@ extension ReplicaControlling {
         locationID: String, identifier: String, attempts: Int = 7, sleeper: any AgentClock
     ) async {
         // The conflict path waits *before* its first attempt: the modification it is
-        // racing has only just been replied to (`MQ-017`).
+        // racing has only just been replied to.
         await sleeper.sleep(seconds: 0.25)
         let report = await evictWithRetry(
             locationID: locationID, identifier: identifier, attempts: attempts, sleeper: sleeper)
@@ -277,7 +276,7 @@ extension ReplicaControlling {
 
 /// `SMAppService.agent(plistName:)` (docs/design/packaging.md). Registration is
 /// idempotent and is done on every launch; only `unregister()` clears a record whose
-/// bundle was replaced (`MQ-062`).
+/// bundle was replaced.
 public protocol LoginItemControlling: Sendable {
     func register() throws
     func unregister() throws
@@ -286,7 +285,7 @@ public protocol LoginItemControlling: Sendable {
 }
 
 /// `launchctl print gui/<uid>/<label>`, which is the only thing that can see the window
-/// `unregister()` returns inside (`MQ-063`).
+/// `unregister()` returns inside.
 public protocol LaunchdControlling: Sendable {
     /// True while launchd still holds the job.
     func serviceIsLoaded(label: String) async -> Bool
@@ -379,7 +378,7 @@ public protocol BundleInspecting: Sendable {
     func plugInRegistration(bundleID: String) -> String?
     /// Every path LaunchServices holds a record for under `bundleID`, read out of
     /// `lsregister -dump`. A second record, for a copy of the app somewhere else, is what
-    /// blocks the registration of the installed one (`MQ-081`).
+    /// blocks the registration of the installed one (measured on macOS 27.0, 2026-09-23).
     func launchServicesRecordPaths(bundleID: String) -> [String]
     /// `lsregister -u <path>`, which drops one record. Answers whether it exited 0.
     func unregisterLaunchServicesRecord(atPath path: String) -> Bool
@@ -450,8 +449,9 @@ public protocol TerminalRelaying: AnyObject, Sendable {
 /// `NSXPCListener`; a Linux harness holds an in-process loopback.
 public protocol AgentEndpoint: Sendable {
     /// Stop serving and exit with this status. The real one calls `exit`; a harness
-    /// records the status, which is why this does not return `Never` - `P4` asserts that
-    /// SIGTERM exits **0**, and an assertion cannot be made about a process that is gone.
+    /// records the status, which is why this does not return `Never` -
+    /// `terminationShutsEveryMasterAndExitsZero` asserts that SIGTERM exits **0**, and an
+    /// assertion cannot be made about a process that is gone.
     func terminate(status: Int32)
 }
 

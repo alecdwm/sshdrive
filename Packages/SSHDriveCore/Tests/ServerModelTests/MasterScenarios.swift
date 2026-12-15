@@ -10,9 +10,9 @@ import XCTest
 @testable import SSHProcess
 @testable import ServerModel
 
-/// Suite K, the master half: the mux clients' options, the `-N` master's own shape, the
-/// orphan sweep and what `agent stop` leaves behind (`docs/design/testing.md`,
-/// docs/design/ssh.md).
+/// The transport scenarios, the master half: the mux clients' options, the `-N`
+/// master's own shape, the orphan sweep and what `agent stop` leaves behind
+/// (`docs/design/testing.md`, docs/design/ssh.md).
 ///
 /// Like `TransportScenarios`, everything here that can be run for real is run for real:
 /// `SSHMaster` spawns `FakeSSH` by the same `posix_spawn` and the same argv it spawns
@@ -32,7 +32,7 @@ final class MasterScenarios: XCTestCase {
     override func tearDown() async throws {
         // Nothing this file starts may outlive it: a leaked `ssh` stub is a bystander the
         // next scenario's `killStrayMasters` would find, and a leaked socket in `$TMPDIR`
-        // is exactly the mess `SQ-074` is about.
+        // is exactly the mess the orphan sweep has to tell apart from its own sockets.
         for master in masters { await master.shutdown() }
         masters = []
         // Only a child still running is signalled: a reaped one's pid may name a stranger.
@@ -147,12 +147,14 @@ final class MasterScenarios: XCTestCase {
     }
 
     /// Whether a child is still running, read the way the product reads a process it did
-    /// not spawn: `SQ-075` is about the zombie state, which `kill(pid, 0)` cannot see.
+    /// not spawn: `pgrep` counts a zombie as alive, and `kill(pid, 0)` cannot see the
+    /// zombie state either.
     ///
     /// The state is read through `ControlSocket.isZombie`, which is the product's own
     /// reader and answers on both platforms - `/proc/<pid>/stat` here, `p_stat` from
     /// `KERN_PROC_PID` on Darwin. The `/proc` spelling below cannot: it returns nil on a
-    /// Mac, and `?? true` then read every one of `K6`'s killed masters as still running.
+    /// Mac, and `?? true` then read every one of the masters
+    /// `testAgentStopTakesEveryMasterByAllThreeRoutes` killed as still running.
     private func isRunning(_ process: SpawnedProcess) -> Bool {
         guard !reaped.contains(process.pid) else { return false }
         return kill(process.pid, 0) == 0 && !ControlSocket.isZombie(process.pid)
@@ -212,15 +214,15 @@ final class MasterScenarios: XCTestCase {
         }
     }
 
-    // MARK: - K3: the mux client's three options
+    // MARK: - The mux client's three options
 
-    /// **K3** (`SQ-042`, `SQ-079`): every mux client carries `-F /dev/null`,
-    /// `BatchMode=yes` and `ProxyCommand=/usr/bin/false`, and with them a client whose
-    /// socket is missing **fails** instead of connecting. The failure is classified
+    /// Every mux client carries `-F /dev/null`, `BatchMode=yes` and
+    /// `ProxyCommand=/usr/bin/false`, and with them a client whose socket is
+    /// missing **fails** instead of connecting. The failure is classified
     /// `masterLost` - a mux client that exits before its channel opened is never an
-    /// authentication failure - so it costs a reconnect through the breaker and never
-    /// stops the location.
-    func testK3_theMuxOptionsMakeAMissingSocketFailAndTheFailureIsMasterLost() async throws {
+    /// authentication failure - so it costs a reconnect through the breaker and
+    /// never stops the location.
+    func testTheMuxOptionsMakeAMissingSocketFailAndTheFailureIsMasterLost() async throws {
         let stub = try fakeSSH(.debian)
         let path = controlPath(stub)
 
@@ -234,11 +236,11 @@ final class MasterScenarios: XCTestCase {
         ] {
             let configFlag = try XCTUnwrap(invocation.arguments.firstIndex(of: "-F"))
             XCTAssertEqual(invocation.arguments[configFlag + 1], "/dev/null",
-                           "SQ-042: no config at all, so no Match exec and no SendEnv")
+                           "no config at all, so no Match exec and no SendEnv")
             XCTAssertEqual(invocation.option("BatchMode"), "yes",
-                           "SQ-042: a mux client can never prompt")
+                           "a mux client can never prompt")
             XCTAssertEqual(invocation.option("ProxyCommand"), "/usr/bin/false",
-                           "SQ-042: the fallback connection dies before a byte is exchanged")
+                           "the fallback connection dies before a byte is exchanged")
         }
 
         let master = self.master(.debian, controlPath: path)
@@ -249,26 +251,26 @@ final class MasterScenarios: XCTestCase {
         do {
             _ = try await master.openExecChannel(
                 script: RemoteScript(body: "true"), readinessDeadline: 5)
-            XCTFail("SQ-042: a mux client with no socket must fail rather than connect")
+            XCTFail("a mux client with no socket must fail rather than connect")
         } catch let error as SSHProcessError {
             diagnostics = "\(error)"
             XCTAssertEqual(error.classification, .masterLost,
-                           "SQ-042: a client that never opened its channel is master lost")
+                           "a client that never opened its channel is master lost")
             XCTAssertEqual(error.classification?.stopsReconnection, false,
                            "docs/design/ssh.md: it costs a reconnect, never the location")
         }
-        XCTAssertTrue(diagnostics.contains("Control socket connect"), "SQ-079: ssh's own wording")
+        XCTAssertTrue(diagnostics.contains("Control socket connect"), "ssh's own wording")
         XCTAssertEqual(stub.unsupervisedFallbacks, [],
-                       "SQ-042: no second connection was opened, which is the whole point")
+                       "no second connection was opened, which is the whole point")
     }
 
-    /// **K3**, the bite (`SQ-042`, `SQ-035`): the same open **without** the three options,
-    /// run for real against the stub. `ssh` does not fail a session open on a missing
-    /// socket - it notes it at debug level and makes a direct connection of its own,
-    /// reading the config files and authenticating from scratch. Here it succeeds, which
-    /// under the agent means a second, unsupervised connection to the server with the
-    /// config's own timeouts and nobody watching it.
-    func testK3_withoutThemAMuxClientOpensASecondUnsupervisedConnection() async throws {
+    /// The bite: the same open **without** the three mux options, run for real against the
+    /// stub. `ssh` does not fail a session open on a missing socket - it notes it at debug
+    /// level and makes a direct connection of its own, reading the config files and
+    /// authenticating from scratch. Here it succeeds, which under the agent means a
+    /// second, unsupervised connection to the server with the config's own timeouts and
+    /// nobody watching it.
+    func testWithoutTheMuxOptionsAMuxClientOpensASecondUnsupervisedConnection() async throws {
         let stub = try fakeSSH(.debian)
         let missing = controlPath(stub) + "-never-existed"
         let environment = ["USER": "alec", "PATH": "/usr/bin:/bin"]
@@ -280,7 +282,7 @@ final class MasterScenarios: XCTestCase {
             argv: [stub.executablePath, "-S", missing, "deb", "sh", "-s"],
             environment: environment, timeout: 20)
         XCTAssertEqual(unguarded.exit.status, 0,
-                       "SQ-042: it did not fail - it connected, which is the bug")
+                       "it did not fail - it connected, which is the bug")
         XCTAssertEqual(stub.unsupervisedFallbacks.count, 1,
                        "and the connection it made was a second one, unsupervised")
 
@@ -293,16 +295,16 @@ final class MasterScenarios: XCTestCase {
         XCTAssertEqual(guarded.exit.status, 255)
         let stderr = String(decoding: guarded.stderr, as: UTF8.self)
         XCTAssertTrue(stderr.contains("Control socket connect(\(missing))"))
-        XCTAssertTrue(stderr.contains("\r\n"), "SQ-035: ssh's stderr lines end CRLF")
+        XCTAssertTrue(stderr.contains("\r\n"), "ssh's stderr lines end CRLF")
         XCTAssertEqual(stub.unsupervisedFallbacks.count, 1,
-                       "SQ-042: still one - the guarded client opened nothing")
+                       "still one - the guarded client opened nothing")
     }
 
-    /// **K3** (`SQ-042`, `SQ-052`): and the reason the classification matters. A mux
-    /// client gets no askpass token (docs/design/secrets.md), so the fallback connection cannot
-    /// authenticate and dies with the one sentence that stops a location for ever. It
-    /// must not: `channelOpened` false is what the classifier reads, not the text.
-    func testK3_aFallbackConnectionsPermissionDeniedIsStillMasterLost() async throws {
+    /// And the reason the classification matters. A mux client gets no askpass token
+    /// (docs/design/secrets.md), so the fallback connection cannot authenticate and
+    /// dies with the one sentence that stops a location for ever. It must not:
+    /// `channelOpened` false is what the classifier reads, not the text.
+    func testAFallbackConnectionsPermissionDeniedIsStillMasterLost() async throws {
         let stub = try fakeSSH(.debianPassword)
         let missing = controlPath(stub) + "-never-existed"
         let fallback = try Spawn.capture(
@@ -312,13 +314,13 @@ final class MasterScenarios: XCTestCase {
         XCTAssertEqual(fallback.exit.status, 255)
         let stderr = String(decoding: fallback.stderr, as: UTF8.self)
         XCTAssertTrue(stderr.contains(OpenSSHPrompts.permissionDenied),
-                      "SQ-052: the bare sentence, from a connection nobody could answer for")
+                      "the bare sentence, from a connection nobody could answer for")
 
         XCTAssertEqual(
             SSHExitClassifier.classify(
                 role: .muxClient, exitStatus: 255, stderr: stderr, channelOpened: false),
             .masterLost,
-            "SQ-042: before its channel opened, a mux client's death is always the master's")
+            "before its channel opened, a mux client's death is always the master's")
         // The bite: read the same stderr as though the channel had opened and it is an
         // authentication failure, which stops the location until the user runs `test`.
         XCTAssertEqual(
@@ -329,17 +331,17 @@ final class MasterScenarios: XCTestCase {
         XCTAssertFalse(SSHExitClassification.masterLost.stopsReconnection)
     }
 
-    // MARK: - K4: the master's shape
+    // MARK: - The master's shape
 
-    /// **K4** (`SQ-041`, `SQ-036`): the master is `-N` with `ControlMaster=yes`,
-    /// `ControlPersist=no` and a `ControlPath` of `$TMPDIR/sshdrive-<id8>` - the first
-    /// eight hex digits of the location id, and never `%C`, which hashes user, host and
-    /// port and would give two locations on one host the same socket.
+    /// The master is `-N` with `ControlMaster=yes`, `ControlPersist=no` and a
+    /// `ControlPath` of `$TMPDIR/sshdrive-<id8>` - the first eight hex digits of the
+    /// location id, and never `%C`, which hashes user, host and port and would give two
+    /// locations on one host the same socket.
     ///
     /// With `ControlPersist=no` the master stays in the foreground as our own child, and
     /// that is what makes the pid, the stderr and the exit signal ours: this spawns one
     /// and reads all three off the real process.
-    func testK4_theMasterIsNWithControlPersistNoAndItsPidStderrAndExitAreOurs() async throws {
+    func testTheMasterIsNWithControlPersistNoAndItsPidStderrAndExitAreOurs() async throws {
         let stub = try fakeSSH(.debian)
         let locationID = UUID().uuidString
         let path = ControlSocket.path(forLocationID: locationID)
@@ -354,7 +356,9 @@ final class MasterScenarios: XCTestCase {
             target: SSHTarget(host: "deb", user: "alec"), controlPath: path, logLevel: "DEBUG1")
         XCTAssertTrue(invocation.hasFlag("-N"), "no session, only the mux socket")
         XCTAssertEqual(invocation.option("ControlMaster"), "yes")
-        XCTAssertEqual(invocation.option("ControlPersist"), "no", "SQ-041")
+        XCTAssertEqual(
+            invocation.option("ControlPersist"), "no",
+            "with it set `ssh` forks away and the agent loses the pid")
         XCTAssertEqual(invocation.option("ControlPath"), path)
         XCTAssertFalse(invocation.arguments.contains { $0.contains("%C") },
                        "docs/design/ssh.md: never %C - it hashes user, host and port")
@@ -364,18 +368,18 @@ final class MasterScenarios: XCTestCase {
         let process = try spawnMaster(stub, controlPath: path, logLevel: "DEBUG1")
         let collector = StderrCollector(fd: process.stderrFD)
         try await waitForSocket(path)
-        XCTAssertTrue(ControlSocket.isSocket(path), "SQ-074: and it really is an AF_UNIX socket")
+        XCTAssertTrue(ControlSocket.isSocket(path), "and it really is an AF_UNIX socket")
 
         // The pid is ours: still running, still a child of this process, still an `ssh`.
         XCTAssertNil(Spawn.poll(pid: process.pid),
-                     "SQ-041: with ControlPersist=no the master stays in the foreground")
+                     "with ControlPersist=no the master stays in the foreground")
         XCTAssertTrue(
             ControlSocket.isLiveSSH(process.pid),
-            "SQ-082: and the kernel's short name for it is the one the sweep matches on - "
+            "and the kernel's short name for it is the one the sweep matches on - "
                 + "expected \(ControlSocket.masterProcessName), got "
                 + "\(ControlSocket.processName(of: process.pid) ?? "nothing")")
         if let parent = parentPID(of: process.pid) {
-            XCTAssertEqual(parent, getpid(), "SQ-041: it is our own child, not a reparented fork")
+            XCTAssertEqual(parent, getpid(), "it is our own child, not a reparented fork")
         }
 
         // The stderr is ours: it arrived up a pipe we hold.
@@ -386,20 +390,20 @@ final class MasterScenarios: XCTestCase {
             stderr = collector.text
         }
         XCTAssertTrue(stderr.contains("remote software version"),
-                      "SQ-036: at DEBUG1 ssh names the server, and we are the ones reading it")
+                      "at DEBUG1 ssh names the server, and we are the ones reading it")
 
         // And so is the exit signal.
         XCTAssertEqual(kill(process.pid, SIGKILL), 0)
         let killed = await exitOf(process, within: 10)
         let exit = try XCTUnwrap(killed)
-        XCTAssertEqual(exit.signal, SIGKILL, "SQ-041: the master's death is ours to see")
+        XCTAssertEqual(exit.signal, SIGKILL, "the master's death is ours to see")
     }
 
-    /// **K4**, the exit kept: the gate's master watch asks `isRunning`, which keeps the
-    /// exit the master's reaper collected. That status is the one `classifyExitIfEnded`
+    /// The exit kept: the gate's master watch asks `isRunning`, which keeps the exit
+    /// the master's reaper collected. That status is the one `classifyExitIfEnded`
     /// reads afterwards - a second `waitpid` on the reaped pid answers `ECHILD` and the
     /// signal would be lost - and `shutdown()` signals nothing.
-    func testK4_aMasterReapedByIsRunningKeepsItsExitStatus() async throws {
+    func testAMasterReapedByIsRunningKeepsItsExitStatus() async throws {
         let stub = try fakeSSH(.debian)
         let master = self.master(.debian, controlPath: controlPath(stub))
         try await master.connect()
@@ -419,13 +423,13 @@ final class MasterScenarios: XCTestCase {
         await master.shutdown()
     }
 
-    /// **K4**, the bite (`SQ-041`): `ControlPersist` set makes `ssh` fork the master into
-    /// the background after authentication and the process the agent spawned exits - even
-    /// under `-N`. Run for real: the child exits 0 with nothing to say, while the socket
-    /// it created, and the connection under it, are still there with nobody supervising
-    /// them. That is the pid, the stderr and the exit signal all lost at once, which is
-    /// why an argv assertion alone would not have been the proof.
-    func testK4_withControlPersistTheMasterForksAwayAndThePidStopsBeingTheConnection()
+    /// The bite for the master's shape: `ControlPersist` set makes `ssh` fork the master
+    /// into the background after authentication and the process the agent spawned exits -
+    /// even under `-N`. Run for real: the child exits 0 with nothing to say, while the
+    /// socket it created, and the connection under it, are still there with nobody
+    /// supervising them. That is the pid, the stderr and the exit signal all lost at
+    /// once, which is why an argv assertion alone would not have been the proof.
+    func testWithControlPersistTheMasterForksAwayAndThePidStopsBeingTheConnection()
         async throws
     {
         let stub = try fakeSSH(.debian)
@@ -436,26 +440,26 @@ final class MasterScenarios: XCTestCase {
 
         let detached = await exitOf(process, within: 15)
         let exit = try XCTUnwrap(
-            detached, "SQ-041: with ControlPersist set the spawned process does not stay")
+            detached, "with ControlPersist set the spawned process does not stay")
         XCTAssertEqual(exit.status, 0)
         XCTAssertNil(exit.signal,
                      "the exit the agent watches says nothing at all about the connection")
         XCTAssertTrue(
             ControlSocket.isSocket(path),
-            "SQ-041: the socket - and the connection under it - outlived the pid we spawned")
+            "the socket - and the connection under it - outlived the pid we spawned")
 
         // Nothing else can end it, which is the point: unlink the socket by hand so the
         // orphan this scenario just made does not outlive the test.
         ControlSocket.unlink(path)
     }
 
-    // MARK: - K5: the orphan sweep takes only sockets
+    // MARK: - The orphan sweep takes only sockets
 
     /// A name-only sweep: every `$TMPDIR` entry whose name starts with our prefix,
     /// unlinked with no check that it is a socket. `$TMPDIR` is shared - this package's
     /// own test databases live there too - so this reports **six orphaned sockets** on a
-    /// clean install and `agent restart` would delete them (`SQ-074`, gotcha 79). Kept
-    /// here, and run, so the row is defended by the damage it prevents.
+    /// clean install and `agent restart` would delete them. Kept here, and run, so the
+    /// row is defended by the damage it prevents.
     private static func nameOnlySweep(in directory: String) -> [String] {
         let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
         var swept: [String] = []
@@ -474,11 +478,11 @@ final class MasterScenarios: XCTestCase {
         -> (root: String, databases: [String], socket: String?, decoy: String?)
     {
         // Eight hex digits: a real `AF_UNIX` socket is bound **inside** this directory and
-        // `sockaddr_un.sun_path` holds 104 bytes, of which macOS's `$TMPDIR` is about fifty
-        // (`SQ-085`). A UUID component here put the bind over the limit and the whole row
+        // `sockaddr_un.sun_path` holds 104 bytes, of which macOS's `$TMPDIR` is about
+        // fifty. A UUID component here put the bind over the limit and the whole row
         // skipped on Darwin, which is the one place the 104-byte limit actually bites.
         let root = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("sshdrive-k5-\(HostTools.shortID())")
+            .appendingPathComponent("sd-shared-\(HostTools.shortID())")
         try FileManager.default.createDirectory(
             atPath: root, withIntermediateDirectories: true)
         scratch.append(root)
@@ -545,20 +549,20 @@ final class MasterScenarios: XCTestCase {
         XCTAssertEqual(bound, 0, "bind(\(path)) failed with errno \(errno)")
     }
 
-    /// **K5** (`SQ-074`): `$TMPDIR` is shared and `sshdrive-` is not ours exclusively.
-    /// The package's own tests write `sshdrive-nested-<uuid>.sqlite` there, and its `-wal`
-    /// and `-shm` sidecars would be counted as **six orphaned control sockets** by a
-    /// name-only sweep, reporting a healthy install as failing and deleting them. Every
-    /// candidate is `lstat`ed for `S_IFSOCK`, so only the socket is a candidate; the
-    /// databases survive, the symlink planted at our prefix decides nothing, and `doctor`
-    /// calls a clean install clean.
-    func testK5_theSweepTakesOnlySocketsAndTheTestDatabasesSurvive() throws {
+    /// `$TMPDIR` is shared and `sshdrive-` is not ours exclusively. The package's own
+    /// tests write `sshdrive-nested-<uuid>.sqlite` there, and its `-wal` and `-shm`
+    /// sidecars would be counted as **six orphaned control sockets** by a name-only sweep,
+    /// reporting a healthy install as failing and deleting them. Every candidate is
+    /// `lstat`ed for `S_IFSOCK`, so only the socket is a candidate; the databases survive,
+    /// the symlink planted at our prefix decides nothing, and `doctor` calls a clean
+    /// install clean.
+    func testTheSweepTakesOnlySocketsAndTheTestDatabasesSurvive() throws {
         let real = try makeSharedTemporaryDirectory(withSocket: true)
         let socketPath = try XCTUnwrap(real.socket)
         let decoy = try XCTUnwrap(real.decoy)
 
         XCTAssertEqual(ControlSocket.existingSockets(in: real.root), [socketPath],
-                       "SQ-074: one candidate out of eight entries with our prefix")
+                       "one candidate out of eight entries with our prefix")
         XCTAssertTrue(ControlSocket.isSocket(socketPath))
         XCTAssertFalse(
             ControlSocket.isSocket(decoy),
@@ -569,11 +573,11 @@ final class MasterScenarios: XCTestCase {
         let bitten = try makeSharedTemporaryDirectory(withSocket: true)
         let takenByName = MasterScenarios.nameOnlySweep(in: bitten.root)
         XCTAssertEqual(takenByName.count, 8,
-                       "SQ-074: the name-only sweep takes everything with the prefix")
+                       "the name-only sweep takes everything with the prefix")
         for database in bitten.databases {
             XCTAssertFalse(
                 FileManager.default.fileExists(atPath: database),
-                "SQ-074: and this is the regression - it deleted the package's databases")
+                "and this is the regression - it deleted the package's databases")
         }
 
         // The shipping sweep, on the real directory. `-O exit` and `-O check` are run
@@ -584,25 +588,25 @@ final class MasterScenarios: XCTestCase {
         XCTAssertNil(ControlSocket.masterPID(socket: socketPath, environment: [:]),
                      "nothing answered `-O check`, so there is no owner to kill")
         let swept = ControlSocket.sweepOrphans(environment: [:], in: real.root)
-        XCTAssertEqual(swept, [socketPath], "SQ-074: only the socket was ever a candidate")
+        XCTAssertEqual(swept, [socketPath], "only the socket was ever a candidate")
         XCTAssertFalse(FileManager.default.fileExists(atPath: socketPath))
         for database in real.databases {
             XCTAssertTrue(
                 FileManager.default.fileExists(atPath: database),
-                "SQ-074: the databases are not ours to delete")
+                "the databases are not ours to delete")
         }
         // Read with `destinationOfSymbolicLink` rather than `fileExists`, which follows
         // the link and would now answer for the socket the sweep took.
         XCTAssertEqual(
             try? FileManager.default.destinationOfSymbolicLink(atPath: decoy), socketPath,
-            "SQ-074: nor is a symlink somebody else left at our prefix")
+            "nor is a symlink somebody else left at our prefix")
     }
 
-    /// **K5** (`SQ-074`): and what `sshdrive doctor` says. A socket a mounted location is
-    /// using is not an orphan; a socket no location claims is; and an install with
-    /// nothing but the test databases in `$TMPDIR` is **clean**, which is the answer the
-    /// name-only version got wrong.
-    func testK5_doctorReportsACleanInstallAsClean() throws {
+    /// And what `sshdrive doctor` says. A socket a mounted location is using is not an
+    /// orphan; a socket no location claims is; and an install with nothing but the test
+    /// databases in `$TMPDIR` is **clean**, which is the answer the name-only version
+    /// got wrong.
+    func testDoctorReportsACleanInstallAsClean() throws {
         let holding = try makeSharedTemporaryDirectory(withSocket: true)
         let socketPath = try XCTUnwrap(holding.socket)
 
@@ -616,23 +620,23 @@ final class MasterScenarios: XCTestCase {
         let clean = try makeSharedTemporaryDirectory(withSocket: false)
         XCTAssertEqual(
             ControlSocket.orphanedSockets(inUse: [], in: clean.root), [],
-            "SQ-074: six `sshdrive-nested-*.sqlite*` files and a clean bill of health")
+            "six `sshdrive-nested-*.sqlite*` files and a clean bill of health")
         XCTAssertEqual(
             MasterScenarios.nameOnlySweep(in: clean.root).count, 6,
-            "SQ-074: the name-only sweep is where the six came from")
+            "the name-only sweep is where the six came from")
     }
 
-    // MARK: - K6: `agent stop` takes the masters
+    // MARK: - `agent stop` takes the masters
 
-    /// **K6** (`SQ-043`, `SQ-044`, `SQ-075`): two locations, four masters, and
-    /// every one of docs/design/ssh.md's three routes needed to take them all.
+    /// Two locations, four masters, and every one of docs/design/ssh.md's three
+    /// routes needed to take them all.
     ///
-    /// Location A was restarted, so it holds two masters (`SQ-043`): the first owns the
-    /// socket but has stopped serving it, and the second found that socket in place,
-    /// printed `ControlSocket … already exists, disabling multiplexing` and is running
-    /// with **no socket at all**. Location B's agent was killed mid-shutdown: one master
-    /// is still serving its socket, and one has had its socket unlinked already
-    /// (`SQ-044`), which puts it out of reach of `-O exit` for ever.
+    /// Location A was restarted, so it holds two masters: the first owns the socket but
+    /// has stopped serving it, and the second found that socket in place, printed
+    /// `ControlSocket … already exists, disabling multiplexing` and is running with **no
+    /// socket at all**. Location B's agent was killed mid-shutdown: one master is still
+    /// serving its socket, and one has had its socket unlinked already, which puts it
+    /// out of reach of `-O exit` for ever.
     ///
     /// The three routes, and which master each one is the only way to reach:
     ///   1. `-O exit`, through the socket - the healthy master, and what `agent stop`
@@ -642,11 +646,11 @@ final class MasterScenarios: XCTestCase {
     ///   3. the argv match on `ControlPath=$TMPDIR/sshdrive-` - the two with no socket,
     ///      which no socket-based sweep can see at all.
     ///
-    /// `SQ-075` is the last assertion: a master killed but not yet reaped would be a zombie,
-    /// which `pgrep` and `kill(pid, 0)` both count as alive, so "did I kill it?" is read
-    /// from the process **state** - and `Spawn` reaps each of these the moment it exits,
-    /// so none is left a zombie at all (docs/design/ssh.md).
-    func testK6_agentStopTakesEveryMasterByAllThreeRoutes() async throws {
+    /// The last assertion is about zombies: a master killed but not yet reaped would be
+    /// one, which `pgrep` and `kill(pid, 0)` both count as alive, so "did I kill it?" is
+    /// read from the process **state** - and `Spawn` reaps each of these the moment it
+    /// exits, so none is left a zombie at all (docs/design/ssh.md).
+    func testAgentStopTakesEveryMasterByAllThreeRoutes() async throws {
         let stub = try fakeSSH(.debian)
 
         // **A `$TMPDIR` of this scenario's own**, and it has to be. `sweepOrphans` and
@@ -654,15 +658,15 @@ final class MasterScenarios: XCTestCase {
         // argv carries `ControlPath=<that directory>/sshdrive-`, in the directory they are
         // given - which is exactly the blast radius `agent stop` needs and exactly the one
         // a test must not have. `swift test` runs the swift-testing suites **concurrently**
-        // with XCTest in one process, and suite Q's `add` flow holds live `FakeSSH` masters
-        // on control paths under the real `$TMPDIR` with the same prefix: sweeping the
-        // shared directory kills them mid-`add`, and Q2/Q3/Q5/Q8/Q9 fail
+        // with XCTest in one process, and the `add` flow of `AddFlowScenarios` holds live
+        // `FakeSSH` masters on control paths under the real `$TMPDIR` with the same prefix:
+        // sweeping the shared directory kills them mid-`add`, and its scenarios fail
         // `badMessage`/`serverUnreachable`, a different subset every run.
         //
         // Everything the three routes assert is unchanged; only what they can reach is.
-        // The name is short because a `sockaddr_un` path holds 104 bytes (`SQ-085`).
+        // The name is short because a `sockaddr_un` path holds 104 bytes.
         let temporaryDirectory = (NSTemporaryDirectory() as NSString)
-            .appendingPathComponent("sd-k6-\(HostTools.shortID())")
+            .appendingPathComponent("sdmux-\(HostTools.shortID())")
         try FileManager.default.createDirectory(
             atPath: temporaryDirectory, withIntermediateDirectories: true)
         scratch.append(temporaryDirectory)
@@ -679,7 +683,7 @@ final class MasterScenarios: XCTestCase {
             extraEnvironment: ["SSHDRIVE_FAKESSH_MASTER": "wedged"])
         try await waitForSocket(alphaSocket)
 
-        // The second finds it in place and runs without one (SQ-043).
+        // The second finds it in place and runs without one.
         let alpha2 = try spawnMaster(stub, controlPath: alphaSocket)
         let alpha2Stderr = StderrCollector(fd: alpha2.stderrFD)
         var sentence = ""
@@ -690,8 +694,8 @@ final class MasterScenarios: XCTestCase {
         }
         XCTAssertTrue(
             sentence.contains("already exists, disabling multiplexing"),
-            "SQ-043: the second master says so and carries on with no socket")
-        XCTAssertTrue(isRunning(alpha2), "SQ-043: and it does carry on - it did not fail")
+            "the second master says so and carries on with no socket")
+        XCTAssertTrue(isRunning(alpha2), "and it does carry on - it did not fail")
 
         // Location B: one healthy master, and one whose socket has already gone.
         let betaSocket = ownSocketPath()
@@ -700,9 +704,9 @@ final class MasterScenarios: XCTestCase {
         let beta2Socket = ownSocketPath()
         let beta2 = try spawnMaster(stub, controlPath: beta2Socket)
         try await waitForSocket(beta2Socket)
-        ControlSocket.unlink(beta2Socket)   // SQ-044: as `SSHMaster.shutdown()` would
+        ControlSocket.unlink(beta2Socket)   // as `SSHMaster.shutdown()` would
         XCTAssertFalse(FileManager.default.fileExists(atPath: beta2Socket))
-        XCTAssertTrue(isRunning(beta2), "SQ-044: unlinking the socket does not end the master")
+        XCTAssertTrue(isRunning(beta2), "unlinking the socket does not end the master")
 
         let environment = self.environment()
 
@@ -719,7 +723,7 @@ final class MasterScenarios: XCTestCase {
         XCTAssertEqual(beta1Exit.status, 0)
         XCTAssertNil(beta1Exit.signal, "it left on request, not on a signal")
 
-        // SQ-044: and the same request cannot reach beta2 at all.
+        // And the same request cannot reach beta2 at all.
         let unreachable = SSHCommandBuilder.control("exit", controlPath: beta2Socket, host: "deb")
         let refused = try Spawn.capture(
             executable: unreachable.executable, argv: unreachable.argv,
@@ -727,7 +731,7 @@ final class MasterScenarios: XCTestCase {
         XCTAssertEqual(refused.exit.status, 255)
         XCTAssertTrue(
             String(decoding: refused.stderr, as: UTF8.self).contains("Control socket connect"),
-            "SQ-044: with the socket gone there is nothing left to ask")
+            "with the socket gone there is nothing left to ask")
         XCTAssertTrue(isRunning(beta2))
 
         // Route 2: the pid `-O check` prints. It is the only route from a socket to a
@@ -755,11 +759,11 @@ final class MasterScenarios: XCTestCase {
         let identity = "matching on \(ControlSocket.masterProcessName), \(live.count) live; "
             + identify("alpha2", alpha2.pid) + "; " + identify("beta2", beta2.pid)
         XCTAssertTrue(live.contains(alpha2.pid),
-                      "SQ-043: found by ControlPath= on its command line (\(identity))")
-        XCTAssertTrue(live.contains(beta2.pid), "SQ-044: and so is this one (\(identity))")
+                      "found by ControlPath= on its command line (\(identity))")
+        XCTAssertTrue(live.contains(beta2.pid), "and so is this one (\(identity))")
         XCTAssertFalse(
             live.contains(alpha1.pid),
-            "SQ-075: alpha1 was killed a moment ago and is not a master")
+            "alpha1 was killed a moment ago and is not a master")
         let strays = ControlSocket.killStrayMasters(in: temporaryDirectory)
         XCTAssertTrue(strays.contains(alpha2.pid))
         XCTAssertTrue(strays.contains(beta2.pid))
@@ -768,8 +772,8 @@ final class MasterScenarios: XCTestCase {
         XCTAssertTrue(alpha2Stopped, "route 3: found by its argv and killed by its pid")
         XCTAssertTrue(beta2Stopped)
 
-        // Every master is gone, and none is left a zombie for `pgrep` to count (`SQ-075`):
-        // `Spawn` reaps each child the moment it exits (docs/design/ssh.md).
+        // Every master is gone, and none is left a zombie for `pgrep` to count: `Spawn`
+        // reaps each child the moment it exits (docs/design/ssh.md).
         for process in [alpha1, alpha2, beta2] {
             let deadline = Date().addingTimeInterval(10)
             var gone = false
@@ -782,13 +786,13 @@ final class MasterScenarios: XCTestCase {
                 XCTAssertNil(processState(of: process.pid), "not even as `Z` in `/proc`")
             #endif
             XCTAssertFalse(ControlSocket.isLiveSSH(process.pid),
-                           "SQ-075: and a master that is gone is not a live master")
+                           "and a master that is gone is not a live master")
         }
         let secondPass = ControlSocket.killStrayMasters(in: temporaryDirectory)
         for process in [alpha1, alpha2, beta2] {
             XCTAssertFalse(
                 secondPass.contains(process.pid),
-                "SQ-075: a second pass reports no kill it already made, so the answer is stable")
+                "a second pass reports no kill it already made, so the answer is stable")
         }
 
         // And each of the three left on a **signal** - the TERM the stub catches, or the

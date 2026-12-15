@@ -11,11 +11,11 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The channel budget
 
-    /// **R9** - other sessions hold the server's `MaxSessions` while the reconnect's
-    /// channel probe runs, so the third channel is refused and the connection runs at a
-    /// budget of two (no helper). The sessions are freed, and the next reconnect - a
-    /// network blink a minute later - probes again and finds the true budget.
-    @Test func r9AFullServerDuringTheChannelProbeIsReprobedOnTheNextConnect() async throws {
+    /// Other sessions hold the server's `MaxSessions` while the reconnect's channel
+    /// probe runs, so the third channel is refused and the connection runs at a budget
+    /// of two (no helper). The sessions are freed, and the next reconnect - a network
+    /// blink a minute later - probes again and finds the true budget.
+    @Test func aFullServerDuringTheChannelProbeIsReprobedOnTheNextConnect() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.extraSessionsHeld = 1
@@ -31,10 +31,11 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R9** with no reconnect after the sessions are freed: the connection that measured
-    /// two channels stays up for half an hour. The location is expected back at the helper
-    /// tier within that half hour, without waiting for a network blink to re-probe.
-    @Test func r9AFullServerDuringTheChannelProbeOnALongLivedConnection() async throws {
+    /// Other sessions hold the server's limit during the channel probe, with no reconnect
+    /// after the sessions are freed: the connection that measured two channels stays up
+    /// for half an hour. The location is expected back at the helper tier within that half
+    /// hour, without waiting for a network blink to re-probe.
+    @Test func aFullServerDuringTheChannelProbeOnALongLivedConnectionConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.extraSessionsHeld = 1
@@ -48,15 +49,16 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R14** - the channel probe's third channel opens and its SFTP handshake never
-    /// answers. The connection may run on two channels, but nothing about that moment may
-    /// be cached; the next connect probes again and finds three.
-    @Test func r14AStalledThirdProbeChannelIsNotCached() async throws {
+    /// The channel probe's third channel opens and its SFTP handshake never answers. The
+    /// connection may run on two channels, but nothing about that moment may be cached;
+    /// the next connect probes again and finds three.
+    @Test func aStalledThirdProbeChannelIsNotCached() async throws {
         await Self.stalledProbeChannel(ordinal: 3)
     }
 
-    /// **R14** with the second channel - the bulk channel - stalling instead.
-    @Test func r14AStalledSecondProbeChannelIsNotCached() async throws {
+    /// The channel probe's second channel - the bulk channel - opens and its SFTP
+    /// handshake never answers. Nothing about that moment may be cached.
+    @Test func aStalledSecondProbeChannelIsNotCached() async throws {
         await Self.stalledProbeChannel(ordinal: 2)
     }
 
@@ -96,11 +98,11 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The server probe
 
-    /// **R13** - the reconnect's server probe (`id`, `uname`, the cache directory) opens
-    /// and never answers, so it misses its 25 s deadline. A probe that did not answer is
-    /// not "no shell": nothing is cached from it, it is retried on the live connection,
-    /// and the ladder climbs back.
-    @Test func r13AStalledServerProbeIsRetriedNotCached() async throws {
+    /// The reconnect's server probe (`id`, `uname`, the cache directory) opens and never
+    /// answers, so it misses its 25 s deadline. A probe that did not answer is not "no
+    /// shell": nothing is cached from it, it is retried on the live connection, and the
+    /// ladder climbs back.
+    @Test func aStalledServerProbeIsRetriedNotCached() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.stallScript(.probe, count: 1)
@@ -145,14 +147,15 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The helper
 
-    /// **R10** - the helper's first walk of the root set takes 40 s (a large pinned tree)
-    /// before it says `ready`. A slow `ready` is waited for, not read as a failure.
-    @Test func r10ASlowReadyIsWaitedFor() async throws {
+    /// The helper's first walk of the root set takes 40 s (a large pinned tree) before it
+    /// says `ready`. A slow `ready` is waited for, not read as a failure.
+    @Test func aSlowReadyIsWaitedFor() async throws {
         await Self.slowReady(seconds: 40)
     }
 
-    /// **R10** at 110 s, just inside the two minutes a `ready` is to be waited for.
-    @Test func r10AVerySlowReadyIsWaitedFor() async throws {
+    /// The helper's first walk takes 110 s before it says `ready`, just inside the
+    /// two minutes a `ready` is to be waited for.
+    @Test func aVerySlowReadyIsWaitedFor() async throws {
         await Self.slowReady(seconds: 110)
     }
 
@@ -167,9 +170,9 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R10** - a helper that starts and never says `ready`, for five minutes; then the
-    /// server is fine again. A `ready` that never comes is transient.
-    @Test func r10AHelperThatNeverSaysReadyIsTransient() async throws {
+    /// A helper that starts and never says `ready`, for five minutes; then the server is
+    /// fine again. A `ready` that never comes is transient.
+    @Test func aHelperThatNeverSaysReadyIsTransient() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.helperNeverReady = true
@@ -184,8 +187,8 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R11** - the helper is killed on the server while the connection stays up.
-    @Test func r11AKilledHelperIsRestarted() async throws {
+    /// The helper is killed on the server while the connection stays up.
+    @Test func aKilledHelperIsRestarted() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.killHelpers()
@@ -195,12 +198,12 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R42** - a helper stream installed after the root set changed is sent the new set.
-    /// The stream starts with the set as it is then, and the helper takes 60 s to say
-    /// `ready`. Meanwhile a folder is opened, and with the loop paused no cycle sends it:
-    /// the folder reaches the helper when the stream is installed, not at the next cycle,
+    /// A helper stream installed after the root set changed is sent the new set. The
+    /// stream starts with the set as it is then, and the helper takes 60 s to say `ready`.
+    /// Meanwhile a folder is opened, and with the loop paused no cycle sends it: the
+    /// folder reaches the helper when the stream is installed, not at the next cycle,
     /// which can be ten minutes away.
-    @Test func r42AStreamInstalledAfterTheRootsChangedIsSentThem() async throws {
+    @Test func aStreamInstalledAfterTheRootsChangedIsSentThem() async throws {
         await Self.scenario { harness in
             let host = harness.host
             let detector = try #require(
@@ -226,10 +229,10 @@ extension AgentScenarios.ResilienceScenarios {
 
             let sent = try await harness.run(
                 until: { Self.helperWasSent("docs", host) }, within: 90)
-            #expect(sent, "R42: the stream was sent the folder when it was installed")
+            #expect(sent, "the stream was sent the folder when it was installed")
             #expect(
                 await detector.status()["cycles"] as? Int == cycles,
-                "R42: and no cycle ran to send it")
+                "and no cycle ran to send it")
             await detector.setPaused(false)
         }
     }
@@ -253,9 +256,9 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R12** - the connection drops in the middle of the helper's upload (after a
-    /// reboot emptied `~/.cache`), leaving a temp file in the cache directory.
-    @Test func r12ADropMidHelperUpload() async throws {
+    /// The connection drops in the middle of the helper's upload (after a reboot
+    /// emptied `~/.cache`), leaving a temp file in the cache directory.
+    @Test func aDropMidHelperUploadConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.wipeHelperCache()
@@ -267,9 +270,9 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R26** - the server's disk is full when the helper has to be uploaded again;
-    /// two minutes later space is freed.
-    @Test func r26ADiskFullDuringTheHelperUpload() async throws {
+    /// The server's disk is full when the helper has to be uploaded again; two
+    /// minutes later space is freed.
+    @Test func aDiskFullDuringTheHelperUploadConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.wipeHelperCache()
@@ -285,10 +288,10 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The sweep
 
-    /// **R15** - the reconnect's full sweep hangs in `find` (an NFS mount under the root
+    /// The reconnect's full sweep hangs in `find` (an NFS mount under the root
     /// stopped answering) and the filesystem comes back a minute later, so the stuck
     /// `find` completes.
-    @Test func r15AHungSweepThatCompletes() async throws {
+    @Test func aHungSweepThatCompletesConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.stallScript(.sweep, count: 1)
@@ -303,10 +306,10 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R15** - the hung sweep never completes and runs into its own deadline (900 s for a
-    /// full sweep). A sweep timeout is transient and never costs the helper tier, and the
-    /// helper keeps delivering while the sweep is stuck.
-    @Test func r15AHungSweepThatTimesOut() async throws {
+    /// The hung sweep never completes and runs into its own deadline (900 s for a full
+    /// sweep). A sweep timeout is transient and never costs the helper tier, and the helper
+    /// keeps delivering while the sweep is stuck.
+    @Test func aHungSweepThatTimesOutConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.stallScript(.sweep, count: 1)

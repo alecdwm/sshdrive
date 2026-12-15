@@ -7,9 +7,9 @@ import ServerModel
 import Testing
 
 /// The resilience suite: one location on a `FakeRemoteHost`, driven through an adverse
-/// sequence in virtual time, then held to the convergence checks C1-C8 once the fault is
-/// lifted (docs/design/testing.md, docs/design/offline.md,
-/// docs/design/change-detection.md).
+/// sequence in virtual time, then held to the convergence checks of
+/// `ResilienceHarness.converged()` once the fault is lifted (docs/design/testing.md,
+/// docs/design/offline.md, docs/design/change-detection.md).
 ///
 /// Every scenario ends with `converged()` returning no violations: back at the best tier
 /// the server supports, the helper's stream delivering, the index agreeing with the
@@ -26,7 +26,8 @@ extension AgentScenarios {
         // MARK: Quiet periods
 
         /// Ordinary outages: the reconnect loop's backoff (60 s cap, +20 % jitter) and the
-        /// ladder's (60 s cap) both fit with room for the full sweep and the C3 probe.
+        /// ladder's (60 s cap) both fit with room for the full sweep and the helper
+        /// check's probe.
         static let quiet: Double = 180
         /// Authentication recovery: the first slow-timer retry is due 5 minutes (+/-20 %)
         /// after the refusal, which can itself come up to `masterWatchSeconds` after the
@@ -37,8 +38,8 @@ extension AgentScenarios {
 
         // MARK: Changing the server
 
-        /// One of each kind of change, in the watched root, for C4 to find in the index:
-        /// a new file, an edit that keeps the size, and a deletion.
+        /// One of each kind of change, in the watched root, for the index check to find
+        /// in the index: a new file, an edit that keeps the size, and a deletion.
         static func changeTheServer(_ harness: ResilienceHarness) {
             harness.host.writeFile("during-outage.txt", text: "written during the fault\n")
             harness.host.writeFile("notes.txt", text: "final draft\n")
@@ -167,19 +168,19 @@ extension AgentScenarios {
 
         // MARK: The baseline
 
-        /// **R0** - the baseline every other scenario is measured against: a location
-        /// added on a healthy server reaches the helper tier and stays converged.
-        @Test func r0AHealthyLocationConverges() async throws {
+        /// The baseline every other scenario is measured against: a location added on
+        /// a healthy server reaches the helper tier and stays converged.
+        @Test func aHealthyLocationConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 60)
                 await Self.expectConverged(harness)
             }
         }
 
-        /// **R0** on every server shape the suite fuzzes against, so a fuzzer failure on
-        /// one of them is about the faults and not about the server.
+        /// The healthy baseline on every server shape the suite fuzzes against, so a
+        /// fuzzer failure on one of them is about the faults and not about the server.
         @Test(arguments: ["alpine", "ts-ssh", "synology-dsm", "freebsd", "deb-maxsessions"])
-        func r0EveryServerShapeConverges(_ name: String) async throws {
+        func everyServerShapeConverges(_ name: String) async throws {
             let profile = ResilienceScenarios.profile(named: name)
             await Self.scenario(profile: profile) { harness in
                 try await harness.run(for: 60)
@@ -200,10 +201,10 @@ extension AgentScenarios {
 
         // MARK: The network path and the link
 
-        /// **R1** (short) - the network path goes away for five seconds and comes back.
-        /// The agent drops the master when the path goes, reconnects when it returns, and
-        /// catches the change made in between with the reconnect's full sweep.
-        @Test func r1AShortPathLossConverges() async throws {
+        /// The network path goes away for five seconds and comes back. The agent drops
+        /// the master when the path goes, reconnects when it returns, and catches the
+        /// change made in between with the reconnect's full sweep.
+        @Test func aShortPathLossConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.setLink(.unreachable)
@@ -217,8 +218,8 @@ extension AgentScenarios {
             }
         }
 
-        /// **R1** (long) - two hours with no network path at all, then it returns.
-        @Test func r1ALongPathLossConverges() async throws {
+        /// Two hours with no network path at all, then it returns.
+        @Test func aLongPathLossConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.setLink(.unreachable)
@@ -232,11 +233,11 @@ extension AgentScenarios {
             }
         }
 
-        /// **R2** - the link dies with the path still up, so nothing tells the agent: the
-        /// master is half-open until `ServerAliveInterval` gives up on it, and every
-        /// connect after that fails at once with `Network is unreachable`. Five minutes
-        /// later the link is back.
-        @Test func r2AnUnreachableLinkWithNoPathChange() async throws {
+        /// The link dies with the path still up, so nothing tells the agent: the master
+        /// is half-open until `ServerAliveInterval` gives up on it, and every connect
+        /// after that fails at once with `Network is unreachable`. Five minutes later the
+        /// link is back.
+        @Test func anUnreachableLinkWithNoPathChangeConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.setLink(.unreachable)
@@ -248,8 +249,9 @@ extension AgentScenarios {
             }
         }
 
-        /// **R2** with a black hole: every connect times out after `ConnectTimeout`.
-        @Test func r2ABlackholedLinkWithNoPathChange() async throws {
+        /// The link dies with the path still up, as a black hole: every connect times
+        /// out after `ConnectTimeout`. Five minutes later the link is back.
+        @Test func aBlackholedLinkWithNoPathChangeConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.setLink(.blackhole)
@@ -261,10 +263,10 @@ extension AgentScenarios {
             }
         }
 
-        /// **R3** (short) - the live connection goes half-open for 20 s, inside
+        /// The live connection goes half-open for 20 s, inside
         /// `ServerAliveInterval`'s 45 s: calls and the helper's output stall and then
         /// resume on the same master.
-        @Test func r3AShortHalfOpenStall() async throws {
+        @Test func aShortHalfOpenStallConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.setLink(.blackhole)
@@ -276,10 +278,10 @@ extension AgentScenarios {
             }
         }
 
-        /// **R3** (long) - half-open for two minutes: `ServerAliveInterval` kills the
-        /// master at 45 s and the server's wrapper kills the helper at 60 s without a
-        /// heartbeat.
-        @Test func r3ALongHalfOpenStall() async throws {
+        /// The live connection goes half-open for two minutes: `ServerAliveInterval`
+        /// kills the master at 45 s and the server's wrapper kills the helper at 60 s
+        /// without a heartbeat.
+        @Test func aLongHalfOpenStallConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.setLink(.blackhole)
@@ -291,10 +293,10 @@ extension AgentScenarios {
             }
         }
 
-        /// **R4** - the master is killed abruptly, with nothing on the agent's side telling
-        /// it so. Three virtual minutes later the location is back at the helper tier, with
-        /// a change made on the server while it was down in the index.
-        @Test func r4AKilledMasterIsReplaced() async throws {
+        /// The master is killed abruptly, with nothing on the agent's side telling it so.
+        /// Three virtual minutes later the location is back at the helper tier, with a
+        /// change made on the server while it was down in the index.
+        @Test func aKilledMasterIsReplaced() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.severConnections()
@@ -304,10 +306,11 @@ extension AgentScenarios {
             }
         }
 
-        /// **R4** on a location nobody has touched for eleven minutes, so its poll cadence
-        /// is the idle ten minutes. The master dying is still noticed and replaced within the
-        /// ordinary quiet period: the stream ending is the evidence, not the next cycle.
-        @Test func r4AKilledMasterOnAnIdleLocation() async throws {
+        /// The master is killed abruptly on a location nobody has touched for eleven
+        /// minutes, so its poll cadence is the idle ten minutes. The master dying is still
+        /// noticed and replaced within the ordinary quiet period: the stream ending is the
+        /// evidence, not the next cycle.
+        @Test func aKilledMasterOnAnIdleLocationIsReplaced() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 11 * 60)
                 harness.host.severConnections()
@@ -317,11 +320,11 @@ extension AgentScenarios {
             }
         }
 
-        /// **R7** on an idle location, with three requests holding the dead connection:
-        /// the first one to fail starts a reconnect, which `sshd` refuses, and the others'
-        /// failures arrive while the breaker is backing off. The reconnect loop survives
-        /// them; nothing else will retry for ten minutes.
-        @Test func r7ConcurrentCallsOnADeadMasterKeepTheReconnectLoop() async throws {
+        /// `sshd` restarts on an idle location, with three requests holding the dead
+        /// connection: the first one to fail starts a reconnect, which `sshd` refuses, and
+        /// the others' failures arrive while the breaker is backing off. The reconnect
+        /// loop survives them; nothing else will retry for ten minutes.
+        @Test func concurrentCallsOnADeadMasterKeepTheReconnectLoop() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 11 * 60)
                 harness.host.severConnections()
@@ -339,18 +342,19 @@ extension AgentScenarios {
 
         // MARK: Sleep and wake
 
-        /// **R5** - the Mac sleeps with the will-sleep message, the Wi-Fi is off when it
-        /// wakes, and the path comes back ten seconds later.
-        @Test func r5ASleepWithWillSleepAndALatePath() async throws {
+        /// The Mac sleeps with the will-sleep message, the Wi-Fi is off when it wakes,
+        /// and the path comes back ten seconds later.
+        @Test func aSleepWithWillSleepAndALatePathConverges() async throws {
             await Self.scenario { harness in
                 try await Self.sleepAndWakeOntoALatePath(harness, dnsFailures: 0)
                 await Self.expectConverged(harness)
             }
         }
 
-        /// **R5** with the resolver not ready either: the first two connects after the path
+        /// A sleep with the will-sleep message and a wake onto a path that comes back late,
+        /// with the resolver not ready either: the first two connects after the path
         /// returns fail `Could not resolve hostname`.
-        @Test func r5ASleepWithALatePathAndALateResolver() async throws {
+        @Test func aSleepWithALatePathAndALateResolverConverges() async throws {
             await Self.scenario { harness in
                 try await Self.sleepAndWakeOntoALatePath(harness, dnsFailures: 2)
                 await Self.expectConverged(harness)
@@ -374,9 +378,9 @@ extension AgentScenarios {
             try await harness.run(for: Self.quiet)
         }
 
-        /// **R6** - the lid closes and no will-sleep message arrives: the master is left
-        /// behind half-open, and the server forgets it while the Mac sleeps.
-        @Test func r6ASleepWithNoWillSleep() async throws {
+        /// The lid closes and no will-sleep message arrives: the master is left behind
+        /// half-open, and the server forgets it while the Mac sleeps.
+        @Test func aSleepWithNoWillSleepConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 try await harness.sleepMac(willSleep: false)
@@ -388,10 +392,11 @@ extension AgentScenarios {
             }
         }
 
-        /// **R6** with no wake message either: no power message tells the agent the Mac was
-        /// away, and its look at its clocks is what finds the sleep and runs the wake path,
-        /// which checks the dead master and replaces it (R29).
-        @Test func r6ASleepWithNoPowerMessagesAtAll() async throws {
+        /// The lid closes with no will-sleep message and the Mac wakes with no wake message
+        /// either: no power message tells the agent the Mac was away, and its look at its
+        /// clocks is what finds the sleep and runs the wake path, which checks the dead
+        /// master and replaces it.
+        @Test func aSleepWithNoPowerMessagesAtAllConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 try await harness.sleepMac(willSleep: false)
@@ -404,8 +409,8 @@ extension AgentScenarios {
 
         // MARK: The server restarts
 
-        /// **R7** - `sshd` restarts: the master dies and connects are refused for 10 s.
-        @Test func r7AnSSHDRestart() async throws {
+        /// `sshd` restarts: the master dies and connects are refused for 10 s.
+        @Test func anSSHDRestartConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.severConnections()
@@ -417,10 +422,10 @@ extension AgentScenarios {
             }
         }
 
-        /// **R8** - the server reboots: `sshd` is down for two minutes, the reboot empties
+        /// The server reboots: `sshd` is down for two minutes, the reboot empties
         /// `~/.cache` so the helper has to be uploaded again, and the location's root is
         /// missing for the first 30 s after `sshd` comes up (a dataset still mounting).
-        @Test func r8AServerReboot() async throws {
+        @Test func aServerRebootConverges() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
                 harness.host.severConnections()
@@ -440,24 +445,24 @@ extension AgentScenarios {
         // MARK: The harness checks itself
 
         /// The checks are not vacuous: a server that stops running the helper is reported,
-        /// whatever the agent makes of it. C7 is not part of this: the agent holds the
-        /// helper's exec channel for as long as it waits for `ready`, which is the session
-        /// count C7 expects at the helper tier.
+        /// whatever the agent makes of it. The sessions check is not part of this: the
+        /// agent holds the helper's exec channel for as long as it waits for `ready`,
+        /// which is the session count the sessions check expects at the helper tier.
         @Test func theHarnessReportsAHelperThatNeverReturns() async throws {
             await Self.scenario { harness in
                 harness.host.helperNeverReady = true
                 harness.host.killHelpers()
                 try await harness.run(for: 120)
                 let violations = await harness.converged()
-                #expect(violations.contains { $0.hasPrefix("C3:") }, "\(violations)")
+                #expect(violations.contains { $0.hasPrefix("helper:") }, "\(violations)")
             }
         }
 
         /// The server's side of a connection the agent gave up on over a dead link: the
         /// `-O exit` never arrives, so the helper runs on until its wrapper has heard no
         /// heartbeat for 60 s, beside the one the next connection starts. That overlap is
-        /// the server's, and C7 holds the agent to one helper per connection, not one per
-        /// server.
+        /// the server's, and the sessions check holds the agent to one helper per
+        /// connection, not one per server.
         @Test func aHelperLeftBehindOnAHalfOpenConnectionRunsOutItsWrapper() async throws {
             await Self.scenario { harness in
                 try await harness.run(for: 10)
@@ -479,27 +484,27 @@ extension AgentScenarios {
             }
         }
 
-        /// A change the agent was never told about is reported by C4, and the helper that
-        /// did not report it by C3.
+        /// A change the agent was never told about is reported by the index check, and
+        /// the helper that did not report it by the helper check.
         @Test func theHarnessReportsAChangeTheAgentMissed() async throws {
             await Self.scenario { harness in
                 harness.host.sftp.onChange = nil
                 harness.host.writeFile("unseen.txt", text: "never announced\n")
                 try await harness.run(for: 5)
                 let violations = await harness.converged()
-                #expect(violations.contains { $0.hasPrefix("C4: unseen.txt") }, "\(violations)")
-                #expect(violations.contains { $0.hasPrefix("C3:") }, "\(violations)")
+                #expect(violations.contains { $0.hasPrefix("index: unseen.txt") }, "\(violations)")
+                #expect(violations.contains { $0.hasPrefix("helper:") }, "\(violations)")
             }
         }
 
-        /// A helper that goes silent is reported by C3 while the agent keeps it: the
-        /// frozen-helper fault is visible to the checks.
+        /// A helper that goes silent is reported by the helper check while the agent
+        /// keeps it: the frozen-helper fault is visible to the checks.
         @Test func theHarnessReportsAFrozenHelper() async throws {
             await Self.scenario { harness in
                 harness.host.freezeHelpers()
                 try await harness.run(for: 5)
                 let violations = await harness.converged()
-                #expect(violations.contains { $0.hasPrefix("C3:") }, "\(violations)")
+                #expect(violations.contains { $0.hasPrefix("helper:") }, "\(violations)")
             }
         }
     }

@@ -72,7 +72,8 @@ final class EvictionPlanTests: XCTestCase {
     }
 
     func testTheBoundaryIsStrictlyGreater() {
-        // The TTL rule's step 3 (docs/design/eviction.md): "if now - lastUse > TTL".
+        // The TTL rule evicts only past the TTL (docs/design/eviction.md): "if now -
+        // lastUse > TTL".
         let exactly = candidate("edge", lastFetch: now - 900, mtime: 0, atime: nil)
         XCTAssertFalse(decision(exactly, ttl: 900).evict)
         let justPast = candidate("edge", lastFetch: now - 901, mtime: 0, atime: nil)

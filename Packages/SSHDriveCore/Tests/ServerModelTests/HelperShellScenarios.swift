@@ -7,8 +7,9 @@ import SFTP
 import SSHProcess
 @testable import ServerModel
 
-/// Suite J's tier 2 half: the helper binary on the server, and what an exec channel's
-/// death looks like from here (`docs/design/testing.md`).
+/// The tier 2 half of the remote-execution scenarios: the helper binary on the
+/// server, and what an exec channel's death looks like from here
+/// (`docs/design/testing.md`).
 ///
 /// Three of these run the **real** `sshdrive-helper` - the Rust crate in `helper/`, which
 /// `cargo` builds on this box - because the claims are about what that binary does with
@@ -74,10 +75,10 @@ final class HelperShellScenarios: XCTestCase {
     /// A built `sshdrive-helper` this box can actually execute, or nil.
     ///
     /// The static musl build is preferred where the architecture matches, because that is
-    /// the shape the app ships and the one `SQ-066` is about: **one static binary that
-    /// runs on both a glibc and a musl userland**, reporting the same self-computed digest
-    /// on each. Running it here, on a glibc box, is one half of that row; the Alpine half
-    /// was measured on `alp` and cannot be staged on this machine.
+    /// the shape the app ships and the one measured on `deb` and `alp`: **one static
+    /// binary that runs on both a glibc and a musl userland**, reporting the same
+    /// self-computed digest on each. Running it here, on a glibc box, is one half of that
+    /// row; the Alpine half was measured on `alp` and cannot be staged on this machine.
     private static func helperBinary() -> URL? {
         var relative: [String] = []
         #if os(Linux) && arch(x86_64)
@@ -117,8 +118,8 @@ final class HelperShellScenarios: XCTestCase {
 
     /// Flips one byte **in place**, leaving the size and the inode exactly as they were:
     /// what a corrupted binary on a server really looks like, and the case a size check
-    /// cannot see (`SQ-067`). The last byte is chosen because an ELF's tail is section
-    /// names and debug data, so the file still runs and can still be asked what it is.
+    /// cannot see. The last byte is chosen because an ELF's tail is section names and
+    /// debug data, so the file still runs and can still be asked what it is.
     @discardableResult
     private func corruptInPlace(_ url: URL) throws -> (size: Int64, inode: UInt64) {
         let before = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -132,7 +133,7 @@ final class HelperShellScenarios: XCTestCase {
         try handle.close()
         let after = try FileManager.default.attributesOfItem(atPath: url.path)
         XCTAssertEqual((after[.size] as? NSNumber)?.int64Value, size,
-                       "SQ-067: the corruption is the same size - that is the whole point")
+                       "the corruption is the same size - that is the whole point")
         XCTAssertEqual(after[.systemFileNumber] as? NSNumber,
                        before[.systemFileNumber] as? NSNumber,
                        "the same inode: written *in place*, not replaced")
@@ -164,13 +165,13 @@ final class HelperShellScenarios: XCTestCase {
         return Verification(versionLine: out[0], sha256: out[1], hasAChecksumTool: out[2] == "yes")
     }
 
-    // MARK: - J9: `--version` digests its own executable
+    // MARK: - `--version` digests its own executable
 
     /// The check as it would be if docs/design/change-detection.md's fallback were read as
     /// "size" and not as "size **plus running it with `--version`**". A copy lives here
     /// and nowhere in `Sources/`, exactly as `HeartbeatScenarios` keeps a copy of the
-    /// legacy wrapper (gotcha 100): a rule is only worth something if the reading it
-    /// rules out really does fail (`SQ-067`).
+    /// legacy wrapper: a rule is only worth something if the reading it rules out really
+    /// does fail.
     private func legacyVerdictBySizeAlone(
         binary: HelperManifest.Binary, evidence: HelperDeployment.RemoteEvidence
     ) -> HelperDeployment.Verdict {
@@ -178,17 +179,16 @@ final class HelperShellScenarios: XCTestCase {
         return size == binary.size ? .keep : .upload(reason: "wrong size")
     }
 
-    /// **J9** (`SQ-066`, `SQ-067`): the helper prints the SHA-256 of **its own executable**
-    /// for `--version`, computed at startup - because a hash the build embedded in the
-    /// file could not be the hash of that file. So a binary corrupted **in place**, at
-    /// exactly the same size, is caught by the `--version` path just as it is by
-    /// `sha256sum`, which is what makes the checksum-less server's fallback the good
-    /// path's check rather than a weaker one (docs/design/change-detection.md tier 2,
-    /// docs/design/security.md).
+    /// The helper prints the SHA-256 of **its own executable** for `--version`, computed at
+    /// startup - because a hash the build embedded in the file could not be the hash of
+    /// that file. So a binary corrupted **in place**, at exactly the same size, is caught
+    /// by the `--version` path just as it is by `sha256sum`, which is what makes the
+    /// checksum-less server's fallback the good path's check rather than a weaker one
+    /// (docs/design/change-detection.md tier 2, docs/design/security.md).
     ///
     /// Run against the real Rust helper through a real shell: the digest is the binary's
     /// own claim about its own bytes, and no stub can make that claim.
-    func testJ9_theVersionLineDigestsItsOwnExecutableAndCatchesASameSizeCorruption() async throws {
+    func testTheVersionLineDigestsItsOwnExecutableAndCatchesASameSizeCorruption() async throws {
         let source = try helperBinaryOrSkip()
         let server = try sshd(.debian)
         let emptyPATH = try server.emptyToolDirectory()
@@ -218,14 +218,14 @@ final class HelperShellScenarios: XCTestCase {
         let good = try await verify(server, binary: deployed.path, withoutTools: emptyPATH)
         let goodLine = try XCTUnwrap(
             HelperDeployment.parseVersionLine(good.versionLine),
-            "SQ-067: `--version` must be one parseable line: \(good.versionLine)")
+            "`--version` must be one parseable line: \(good.versionLine)")
         XCTAssertEqual(
             goodLine.digest, good.sha256,
-            "SQ-067: the binary's own digest is the same claim `sha256sum` makes about it")
+            "the binary's own digest is the same claim `sha256sum` makes about it")
         XCTAssertEqual(good.sha256.count, 64, "the ordinary PATH has a checksum tool")
         XCTAssertFalse(
             good.hasAChecksumTool,
-            "SQ-067: with no tools on `PATH` the server has neither `sha256sum` nor "
+            "with no tools on `PATH` the server has neither `sha256sum` nor "
                 + "`shasum`, which is the world the `--version` fallback exists for")
         let manifest = HelperManifest(
             version: goodLine.version,
@@ -233,14 +233,14 @@ final class HelperShellScenarios: XCTestCase {
                              sha256: good.sha256, size: size)])
         let binary = try XCTUnwrap(manifest.binaries.first)
 
-        // SQ-066: `uname -sm` carries no libc, and the manifest has no libc column - one
-        // entry answers a glibc server and a musl one, which is the whole row. This
-        // static build is running on a glibc box right now.
+        // `uname -sm` carries no libc, and the manifest has no libc column - one entry
+        // answers a glibc server and a musl one, which is the whole row. This static
+        // build is running on a glibc box right now.
         XCTAssertEqual(manifest.binary(forUname: "Linux \(goodLine.target.arch)")?.sha256,
                        binary.sha256)
         XCTAssertEqual(manifest.binary(forUname: "Linux x86_64")?.file,
                        manifest.binary(forUname: "Linux amd64")?.file,
-                       "SQ-066: the same file whatever the userland spells it")
+                       "the same file whatever the userland spells it")
 
         // Nothing is wrong yet: both routes say keep.
         XCTAssertEqual(
@@ -252,7 +252,7 @@ final class HelperShellScenarios: XCTestCase {
                 for: binary,
                 evidence: .init(size: size, reportedDigest: goodLine.digest,
                                 reportedVersion: goodLine.version)),
-            .keep, "SQ-067: and so does the fallback, on its own")
+            .keep, "and so does the fallback, on its own")
 
         // The corruption: one byte, in place, same size, same inode.
         let corrupted = try corruptInPlace(deployed)
@@ -260,13 +260,13 @@ final class HelperShellScenarios: XCTestCase {
         let bad = try await verify(server, binary: deployed.path, withoutTools: emptyPATH)
         let badLine = try XCTUnwrap(
             HelperDeployment.parseVersionLine(bad.versionLine),
-            "SQ-067: the corrupted binary still runs and still answers: \(bad.versionLine)")
+            "the corrupted binary still runs and still answers: \(bad.versionLine)")
 
         XCTAssertNotEqual(bad.sha256, good.sha256, "sha256sum sees it")
         XCTAssertNotEqual(badLine.digest, goodLine.digest,
-                          "SQ-067: and so does the binary's own `--version`")
+                          "and so does the binary's own `--version`")
         XCTAssertEqual(badLine.digest, bad.sha256,
-                       "SQ-067: the two agree about the corrupted bytes as well")
+                       "the two agree about the corrupted bytes as well")
         XCTAssertEqual(
             HelperDeployment.verdict(
                 for: binary, evidence: .init(size: size, sha256: bad.sha256)),
@@ -275,7 +275,7 @@ final class HelperShellScenarios: XCTestCase {
             HelperDeployment.verdict(
                 for: binary, evidence: .init(size: size, reportedDigest: badLine.digest)),
             .upload(reason: "the copy on the server does not match this build"),
-            "SQ-067: the checksum-less server catches it too, which is the whole point")
+            "the checksum-less server catches it too, which is the whole point")
 
         // A server with neither tool and a binary that will not answer: size is all there
         // is, and docs/design/change-detection.md replaces rather than runs it.
@@ -287,12 +287,13 @@ final class HelperShellScenarios: XCTestCase {
         XCTAssertEqual(
             legacyVerdictBySizeAlone(binary: binary, evidence: .init(size: size)),
             .keep,
-            "SQ-067: a size check cannot see a same-size corruption - which is why the "
+            "a size check cannot see a same-size corruption - which is why the "
                 + "fallback runs the binary rather than measuring it")
 
-        // And the second bite-proof, for the other half of SQ-067: a `--version` that
-        // prints a digest the *build* baked in says exactly the same thing after the
-        // corruption as before it, so the fallback would keep a corrupted helper.
+        // And the second bite-proof, for the other half of why `--version` digests
+        // its own executable: a `--version` that prints a digest the *build* baked in
+        // says exactly the same thing after the corruption as before it, so the
+        // fallback would keep a corrupted helper.
         let staleTeller = server.directory.appendingPathComponent("baked-in-version")
         // The padding is the last line, so the byte flipped in place lands in a comment:
         // the file changes, the program does not.
@@ -312,7 +313,7 @@ final class HelperShellScenarios: XCTestCase {
             server, binary: staleTeller.path, withoutTools: emptyPATH)
         XCTAssertEqual(
             bakedAfter.versionLine, bakedBefore.versionLine,
-            "SQ-067: a baked-in hash still names the bytes the build had, not the bytes there now")
+            "a baked-in hash still names the bytes the build had, not the bytes there now")
         XCTAssertNotEqual(bakedAfter.sha256, bakedBefore.sha256, "the file really did change")
         XCTAssertEqual(
             HelperDeployment.verdict(
@@ -323,27 +324,27 @@ final class HelperShellScenarios: XCTestCase {
                     reportedDigest: try XCTUnwrap(
                         HelperDeployment.parseVersionLine(bakedAfter.versionLine)).digest)),
             .keep,
-            "SQ-067: which a verification would have believed - the digest has to be "
+            "which a verification would have believed - the digest has to be "
                 + "computed by the binary at startup, and the real helper's is")
     }
 
-    // MARK: - J10: writing over a running helper
+    // MARK: - Writing over a running helper
 
-    /// **J10** (`SQ-032`, `SQ-028`): a write over a **running** executable fails
-    /// `ETXTBSY`, so an upload never writes over the file it is replacing. It goes to a
-    /// temp name and is renamed into place (docs/design/writes.md's protocol,
-    /// docs/design/change-detection.md's rule),
+    /// A write over a **running** executable fails `ETXTBSY`, so an upload never writes
+    /// over the file it is replacing. It goes to a temp name and is renamed into place
+    /// (docs/design/writes.md's protocol, docs/design/change-detection.md's rule),
     /// which the kernel allows while the old inode stays with the process still running
     /// from it.
     ///
     /// Both halves are run for real: the kernel's refusal on this box's own filesystem,
     /// with the real helper running from the file; and the same refusal over the SFTP
     /// wire, where `ETXTBSY` has no status code of its own and arrives as the bare
-    /// `FAILURE` of `SQ-028` - which is exactly why the client cannot handle it by
-    /// recognising it, and must not produce it in the first place.
-    func testJ10_writingOverARunningHelperIsETXTBSYAndTheTempNameRenameGetsPastIt() async throws {
+    /// `FAILURE` that every errno without a status code becomes - which is exactly why
+    /// the client cannot handle it by recognising it, and must not produce it in the
+    /// first place.
+    func testWritingOverARunningHelperIsETXTBSYAndTheTempNameRenameGetsPastIt() async throws {
         let directory = URL(fileURLWithPath: NSTemporaryDirectory())
-            .appendingPathComponent("sshdrive-j10-\(UUID().uuidString)")
+            .appendingPathComponent("sd-etxtbsy-\(UUID().uuidString)")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         defer { try? FileManager.default.removeItem(at: directory) }
 
@@ -429,10 +430,10 @@ final class HelperShellScenarios: XCTestCase {
         XCTAssertTrue(temporary.lastPathComponent.hasPrefix(".sshdrive-upload-"),
                       "the same ignore rule as every other half-written upload (docs/design/writes.md)")
         XCTAssertEqual(rename(temporary.path, installed.path), 0,
-                       "SQ-032: the rename is what the kernel allows: errno \(errno)")
+                       "the rename is what the kernel allows: errno \(errno)")
         XCTAssertEqual(try Data(contentsOf: installed), replacement)
         XCTAssertNil(Spawn.poll(pid: running.pid),
-                     "SQ-032: the old inode stays with the process still running from it")
+                     "the old inode stays with the process still running from it")
 
         // The same refusal over the wire, where it has no code of its own.
         let sftpServer = FakeSFTPServer(profile: .debian)
@@ -445,11 +446,11 @@ final class HelperShellScenarios: XCTestCase {
             stream: sftpServer.makeStream(), root: sftpServer.root)
         do {
             _ = try await transport.open(try RelativePath(string: remote), flags: [.write, .truncate])
-            XCTFail("SQ-032: the server must refuse a write over the running helper")
+            XCTFail("the server must refuse a write over the running helper")
         } catch let error as SFTPError {
             XCTAssertEqual(
                 error, .failure("Failure"),
-                "SQ-028: ETXTBSY has no status code of its own - the client cannot even name it")
+                "ETXTBSY has no status code of its own - the client cannot even name it")
         }
         XCTAssertEqual(sftpServer.contents(of: remote), Data("old".utf8))
 
@@ -459,10 +460,10 @@ final class HelperShellScenarios: XCTestCase {
         try await transport.posixRename(try RelativePath(string: remoteTemporary),
                                         to: try RelativePath(string: remote))
         XCTAssertEqual(sftpServer.contents(of: remote), Data("new".utf8),
-                       "SQ-032: temp name and rename is the only upload there is")
+                       "temp name and rename is the only upload there is")
     }
 
-    // MARK: - J13: the exec channel dies 255 with no stderr
+    // MARK: - The exec channel dies 255 with no stderr
 
     /// The classifier as it would be if the channel's own history were not an input: any
     /// 255 from a mux client is the mux client's error. A copy lives here and nowhere in
@@ -498,17 +499,17 @@ final class HelperShellScenarios: XCTestCase {
         return master
     }
 
-    /// **J13** (`SQ-011`, `SQ-035`): a remote command killed by a signal makes `ssh` exit
-    /// **255 with nothing on stderr** - the same exit code a mux client that could not get
-    /// a channel produces, and the same one a dead master produces. The two mean opposite
-    /// things: one is the wrapper on the server dying with a healthy connection under it,
-    /// the other is the connection itself. What tells them apart is that this channel had
-    /// **opened**, and nothing else can.
+    /// A remote command killed by a signal makes `ssh` exit **255 with nothing on
+    /// stderr** - the same exit code a mux client that could not get a channel produces,
+    /// and the same one a dead master produces. The two mean opposite things: one is the
+    /// wrapper on the server dying with a healthy connection under it, the other is the
+    /// connection itself. What tells them apart is that this channel had **opened**, and
+    /// nothing else can.
     ///
     /// Run end to end: `SSHMaster` spawns the stub exactly as it spawns `/usr/bin/ssh`, a
     /// real shell on the far end kills itself with a signal, and the exit is read and
     /// classified by the shipping code.
-    func testJ13_aSignalKilledRemoteCommandIs255WithNoStderrAndIsTheWrappersDeath() async throws {
+    func testASignalKilledRemoteCommandIs255WithNoStderrAndIsTheWrappersDeath() async throws {
         let stub = try fakeSSH(.tailscaleSSH)
         let master = self.master(.tailscaleSSH, stub: stub)
         try await master.connect()
@@ -523,11 +524,11 @@ final class HelperShellScenarios: XCTestCase {
         //
         // Every *other* signal is unusable for a different reason: the stub's own shell
         // would write a job report - `Killed`, `Terminated` - onto the channel's stderr,
-        // an artifact of this harness and a byte no sshd sends. That is suppressed at
-        // its source (`SQ-084`, `FakeSSH.run_session`), so the signal can be chosen for
-        // what it proves rather than for what it does not print. What the row is about is
-        // what `ssh` then makes of the death, and that is the same for any signal: 255,
-        // and nothing on stderr.
+        // an artifact of this harness and a byte no sshd sends. That is suppressed at its
+        // source (`FakeSSH.run_session`), so the signal can be chosen for what it proves
+        // rather than for what it does not print. What the row is about is what `ssh`
+        // then makes of the death, and that is the same for any signal: 255, and nothing
+        // on stderr.
         let script = RemoteScript(body: "printf '%s\\000' ready; kill -KILL $$")
         let channel = try await master.openExecChannel(script: script, readinessDeadline: 20)
         defer { channel.close() }
@@ -547,19 +548,19 @@ final class HelperShellScenarios: XCTestCase {
 
         let exit = try XCTUnwrap(death.exit, "the mux client must have exited")
         XCTAssertEqual(exit.status, 255,
-                       "SQ-011: a signal-killed remote command comes back as ssh's own 255")
-        XCTAssertNil(exit.signal, "SQ-011: `ssh` itself was not signalled; it exited")
+                       "a signal-killed remote command comes back as ssh's own 255")
+        XCTAssertNil(exit.signal, "`ssh` itself was not signalled; it exited")
         XCTAssertEqual(
             death.stderr.trimmingCharacters(in: .whitespacesAndNewlines), "",
-            "SQ-011: and it printed nothing at all, which is what makes it indistinguishable "
+            "and it printed nothing at all, which is what makes it indistinguishable "
                 + "from a mux-client error by the exit code alone")
 
         XCTAssertTrue(death.isSignalKilledRemoteCommand,
-                      "SQ-011: 255, no signal on `ssh`, nothing on stderr")
+                      "255, no signal on `ssh`, nothing on stderr")
         XCTAssertEqual(death.classification, .transient,
-                       "SQ-011: the wrapper died; the connection under it did not")
+                       "the wrapper died; the connection under it did not")
         XCTAssertNotEqual(death.classification, .masterLost,
-                          "SQ-011: and this is never read as the mux client's own failure")
+                          "and this is never read as the mux client's own failure")
         XCTAssertFalse(death.classification.stopsReconnection)
         XCTAssertTrue(death.summary.contains("the channel exited 255"),
                       "the status is in the line: \(death.summary)")
@@ -572,22 +573,22 @@ final class HelperShellScenarios: XCTestCase {
         XCTAssertEqual(
             legacyClassifyIgnoringWhetherTheChannelOpened(exitStatus: 255, stderr: ""),
             .masterLost,
-            "SQ-011: which is what the channel-opened input is worth")
+            "which is what the channel-opened input is worth")
         // And the reading that *is* right for a channel that never opened, unchanged.
         XCTAssertEqual(
             SSHExitClassifier.classify(
                 role: .muxClient, exitStatus: 255,
                 stderr: "Control socket connect(/x): No such file or directory\r\n",
                 channelOpened: false),
-            .masterLost, "SQ-079: a channel that never opened is still master lost")
+            .masterLost, "a channel that never opened is still master lost")
     }
 
-    /// **J13** (`SQ-011`): the other half of the same rule - a remote command that dies
-    /// **with** something to say. The exit status and the stderr both reach the log,
-    /// because "an outage that is silently swallowed" is the failure this defends
-    /// against: a helper that dies with no status, no signal and no stderr leaves only
-    /// one sentence in the log and no way to say why.
-    func testJ13_theDeathIsReportedWithItsExitStatusAndItsStderrInTheLine() async throws {
+    /// The other half of the same rule - a remote command that dies **with** something
+    /// to say. The exit status and the stderr both reach the log, because "an outage
+    /// that is silently swallowed" is the failure this defends against: a helper that
+    /// dies with no status, no signal and no stderr leaves only one sentence in the log
+    /// and no way to say why.
+    func testTheDeathIsReportedWithItsExitStatusAndItsStderrInTheLine() async throws {
         let stub = try fakeSSH(.debian)
         let master = self.master(.debian, stub: stub)
         try await master.connect()
@@ -608,14 +609,14 @@ final class HelperShellScenarios: XCTestCase {
         XCTAssertEqual(try XCTUnwrap(death.exit).status, 3,
                        "the remote command's own status travels through ssh")
         XCTAssertFalse(death.isSignalKilledRemoteCommand,
-                       "SQ-011 is the *silent* shape; this one spoke")
+                       "a signal-killed remote command is the *silent* shape; this one spoke")
         XCTAssertTrue(death.summary.contains("the channel exited 3"), death.summary)
         XCTAssertTrue(death.summary.contains("inotify_add_watch"),
                       "the stderr is in the line, which is the whole point: \(death.summary)")
         XCTAssertEqual(death.classification, .transient)
     }
 
-    // MARK: - J19: the wrapper's end, as the mux client reports it
+    // MARK: - The wrapper's end, as the mux client reports it
 
     /// Shuts down every master and then uninstalls every stub, in `tearDown`'s order, so a
     /// row's master is never sent `-O exit` through another row's stub or through the
@@ -627,16 +628,17 @@ final class HelperShellScenarios: XCTestCase {
         stubs = []
     }
 
-    /// **J19** (`SQ-089`, `SQ-011`): the end of the heartbeat wrapper, read where the
-    /// agent reads it - the exit status and stderr of the mux client, through `SSHMaster`
-    /// and the stub `ssh`. Where the session leads a process group of its own and the
-    /// login shell replaced itself with `sh -s`, the wrapper's last `kill -KILL -$$`
-    /// takes it down and the channel exits **255 with nothing on stderr**, the shape
-    /// `J13` reads as the remote command's death. A login shell that forks `sh -s`, and
-    /// Tailscale SSH's shared group, leave the wrapper its `exit 0`. The channel had
-    /// opened either way, so neither is the master's failure, and the agent decides
-    /// nothing on the number: it is only in the log line.
-    func testJ19_theWrappersEndIs255WhereItLeadsItsGroupAndZeroWhereItDoesNot() async throws {
+    /// The end of the heartbeat wrapper, read where the agent reads it - the exit status
+    /// and stderr of the mux client, through `SSHMaster` and the stub `ssh`. Where the
+    /// session leads a process group of its own and the login shell replaced itself with
+    /// `sh -s`, the wrapper's last `kill -KILL -$$` takes it down and the channel exits
+    /// **255 with nothing on stderr**, the shape
+    /// `testASignalKilledRemoteCommandIs255WithNoStderrAndIsTheWrappersDeath` reads as
+    /// the remote command's death. A login shell that forks `sh -s`, and Tailscale SSH's
+    /// shared group, leave the wrapper its `exit 0`. The channel had opened either way,
+    /// so neither is the master's failure, and the agent decides nothing on the number:
+    /// it is only in the log line.
+    func testTheWrappersEndIs255WhereItLeadsItsGroupAndZeroWhereItDoesNot() async throws {
         let settings = RemoteScript.HeartbeatSettings(intervalSeconds: 2, timeoutSeconds: 6)
         var ran: [String] = []
         for profile in [
@@ -645,13 +647,14 @@ final class HelperShellScenarios: XCTestCase {
             .tailscaleSSH,
         ] {
             if let reason = FakeSSHD.unavailabilityReason(for: profile) {
-                print("J19 skipped row (not faked): \(profile.name): \(reason)")
+                print("the wrapper's end, skipped row (not faked): \(profile.name): \(reason)")
                 continue
             }
             let stub = try fakeSSH(profile)
             if !profile.sessionGrouping.isShared, !stub.sessionsLeadTheirGroup {
                 print(
-                    "J19 skipped row (not faked): \(profile.name): there is no /usr/bin/perl "
+                    "the wrapper's end, skipped row (not faked): \(profile.name): "
+                        + "there is no /usr/bin/perl "
                         + "to make the session the leader of a group of its own")
                 await endRow()
                 continue
@@ -673,12 +676,13 @@ final class HelperShellScenarios: XCTestCase {
             channel.close()
             await endRow()
 
-            print("J19 \(profile.name): \(death.summary)")
+            print("the wrapper's end, \(profile.name): \(death.summary)")
             let exit = try XCTUnwrap(death.exit, "\(profile.name): the mux client exited")
             XCTAssertNil(exit.signal, "\(profile.name): `ssh` exits; nothing signals it")
             XCTAssertEqual(
                 exit.status, profile.wrapperEndStatus,
-                "\(profile.name): SQ-089, as the profile says")
+                "\(profile.name): 255 where the wrapper leads its group, 0 where it does not, "
+                    + "as the profile says")
             XCTAssertEqual(
                 death.stderr.trimmingCharacters(in: .whitespacesAndNewlines), "",
                 "\(profile.name): nothing on stderr either way")
@@ -687,7 +691,7 @@ final class HelperShellScenarios: XCTestCase {
                 death.summary)
             XCTAssertEqual(
                 death.isSignalKilledRemoteCommand, profile.wrapperLeadsItsProcessGroup,
-                "\(profile.name): 255 and silence is SQ-011's shape")
+                "\(profile.name): 255 and silence is a signal-killed remote command's shape")
             XCTAssertEqual(
                 death.classification, profile.wrapperLeadsItsProcessGroup ? .transient : .clean,
                 "\(profile.name): the channel had opened, so it is never master lost")
@@ -699,18 +703,18 @@ final class HelperShellScenarios: XCTestCase {
             "bash and dash are on this box and the OpenSSH row must have run")
     }
 
-    /// The log assertion both `J13` rows share.
+    /// The log assertion both exec-channel-death scenarios share.
     ///
     /// On Darwin `Log.*` is `os.Logger` and its lines go to the unified log, which no
     /// capture can read back in process - `sshdrive logs`' predicates must keep matching,
     /// so the product does not log through the portable backend there. The row says so and
     /// skips the assertion rather than pretending; Linux is the gate, exactly as it is for
-    /// `J1`'s bite-proof.
+    /// the bite-proof of the Tailscale `kill -TERM 0` regression in `HeartbeatScenarios`.
     private static func assertTheLogCarriesTheDeath(
         _ capture: LogCapture, containing needles: [String]
     ) {
         #if canImport(os)
-            print("J13: the log assertion is Linux-only - `Log.ssh` is os.Logger here and "
+            print("the log assertion is Linux-only - `Log.ssh` is os.Logger here and "
                 + "writes to the unified log, which a LogCapture cannot read back")
         #else
             let lines = capture.messages(subsystem: Log.subsystem,

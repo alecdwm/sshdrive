@@ -31,9 +31,9 @@ public struct ReachableSecrets: Sendable, Equatable {
                 if !unexpandedIdentityFiles.contains(file) { unexpandedIdentityFiles.append(file) }
                 continue
             }
-            // The prompt prints the path through `%.100s` (SQ-048), and the broker maps
-            // what arrives back onto this same list, so a long path is keyed in full
-            // only where its first 100 bytes name one file.
+            // The prompt prints the path through `%.100s`, and the broker maps what
+            // arrives back onto this same list, so a long path is keyed in full only
+            // where its first 100 bytes name one file.
             let prompted = AskpassBroker.identityPath(
                 matching: Self.promptText(file), in: resolution)
             keys.insert(.passphrase(path: prompted))

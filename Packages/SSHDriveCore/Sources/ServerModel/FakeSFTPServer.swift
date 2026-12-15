@@ -12,21 +12,25 @@ import SSHProcess
 /// It is not `SFTP.FakeTransport`, which sits *above* the protocol and stays the fast
 /// double for tests that do not care about the wire.
 ///
-/// The rules it applies, each from `docs/quirks/servers.md`:
+/// The rules it applies, each a measured row of `docs/quirks/servers.md`:
 ///
-/// - `SQ-024`/`SQ-025`/`SQ-026` the advertised extension list, in the profile's order.
-/// - `SQ-027` `limits@openssh.com` sizes the request, not the window.
-/// - `SQ-028` nine status codes and no errno: `ENOSPC`, `EEXIST`, `ENOTEMPTY` and
-///   `EXDEV` all arrive as a bare `FAILURE` with the literal message "Failure".
-/// - `SQ-029` `SSH2_FXP_SYMLINK` takes target first, then link path.
-/// - `SQ-030` `opendir` **follows a symlink**.
-/// - `SQ-031` `readdir` carries attributes but no link target.
-/// - `SQ-032` a write over a running executable is `ETXTBSY`, which on the wire is a bare
-///   `FAILURE`.
-/// - `SQ-033` `mkdir`'s attributes go through the server's umask.
-/// - `SQ-034` a plain `rename` overwrites or refuses, by profile.
-/// - `SQ-091` a directory without read permission cannot be opened, and one without
-///   search permission lists empty and refuses every path beneath it.
+/// - The advertised extension list, in the profile's order: Go `pkg/sftp`'s three
+///   (`ts-ssh`), OpenSSH `sftp-server`'s full list (`deb`), and `internal-sftp`'s, which
+///   matches the external server's (`alp`).
+/// - `limits@openssh.com` sizes the request, not the window (`deb`).
+/// - Nine status codes and no errno: `ENOSPC`, `EEXIST`, `ENOTEMPTY` and `EXDEV` all
+///   arrive as a bare `FAILURE` with the literal message "Failure".
+/// - OpenSSH's `SSH2_FXP_SYMLINK` takes target first, then link path, the opposite of
+///   the draft.
+/// - `opendir` **follows a symlink** (`deb`).
+/// - `readdir` carries attributes but no link target (`deb`).
+/// - A write over a running executable is `ETXTBSY` on Linux, which on the wire is a bare
+///   `FAILURE` (`deb`).
+/// - `mkdir`'s attributes go through the server's umask (`deb`).
+/// - A plain `rename` overwrites or refuses, by profile (`alp` refuses).
+/// - A directory without read permission cannot be opened, and one without search
+///   permission lists empty and refuses every path beneath it (OpenSSH
+///   9.6p1 `sftp-server`).
 public final class FakeSFTPServer: @unchecked Sendable {
 
     public struct Node: Sendable, Equatable {
@@ -98,14 +102,14 @@ public final class FakeSFTPServer: @unchecked Sendable {
     private var requestLog: [String] = []
     private var readdirRequestCount = 0
 
-    /// Paths a write must fail on with `ETXTBSY` - a bare `FAILURE` on the wire
-    /// (`SQ-032`). The temp-name-and-rename path is what gets past it.
+    /// Paths a write must fail on with `ETXTBSY` - a bare `FAILURE` on the wire. The
+    /// temp-name-and-rename path is what gets past it.
     public var runningExecutables: Set<String> = []
     /// Paths the account may not read or traverse, so `PERMISSION_DENIED` is reachable
-    /// without a real uid. A directory's mode is enforced as well (`SQ-091`).
+    /// without a real uid. A directory's mode is enforced as well.
     public var denied: Set<String> = []
     /// Zero means a full filesystem, which the wire reports as a bare `FAILURE` on write
-    /// and only `statvfs` can explain (`SQ-028`).
+    /// and only `statvfs` can explain.
     public var availableBlocks: UInt64 = 100_000
     public var readdirPageSize = 100
     /// Serve short reads, to exercise the client's "ask for the rest" path.
@@ -179,10 +183,10 @@ public final class FakeSFTPServer: @unchecked Sendable {
 
     /// A **directory** whose own name need not be valid UTF-8, and the names it holds.
     ///
-    /// `SQ-055`: this is the shape tier 1 cannot reach at all - `set --` is a String
-    /// pipeline, so such a root has no spelling that survives the trip to `find` - and
-    /// tier 0's `readdir` must, in the same cycle. Nothing else in the model can build
-    /// one, because `absolute(_:)` starts from a `String`.
+    /// This is the shape tier 1 cannot reach at all - `set --` is a String pipeline,
+    /// so such a root has no spelling that survives the trip to `find` - and tier 0's
+    /// `readdir` must, in the same cycle. Nothing else in the model can build one,
+    /// because `absolute(_:)` starts from a `String`.
     public func putRawDirectory(
         _ name: Data, in directory: String = "", containing children: [String] = [],
         mode: UInt32 = 0o755
@@ -236,7 +240,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
 
     /// Every request the client has made, as `"opendir /home/alec/x"` lines. The order
     /// matters to the containment rule: a listing must `lstat` its own directory *before*
-    /// it `opendir`s it (`SQ-030`).
+    /// it `opendir`s it.
     public var requests: [String] { lock.withLock { requestLog } }
 
     public func clearRequestLog() { lock.withLock { requestLog.removeAll() } }
@@ -260,17 +264,17 @@ public final class FakeSFTPServer: @unchecked Sendable {
     /// Answers one framed packet, returning the bytes to send back.
     ///
     /// One `FakeSFTPServer` serves as many `FakeSFTPStream`s as a scenario makes - two
-    /// locations on one host are two clients (`Q2`), and the metadata and bulk channels
-    /// are two more - so this is reached on whichever thread each client's `write` was
-    /// called from. The state those calls share is behind the lock `handle` takes, and it
-    /// is taken **there** rather than here: the `.initialize` branch below reads only the
+    /// locations on one host are two clients, and the metadata and bulk channels are two
+    /// more - so this is reached on whichever thread each client's `write` was called
+    /// from. The state those calls share is behind the lock `handle` takes, and it is
+    /// taken **there** rather than here: the `.initialize` branch below reads only the
     /// immutable profile, and wrapping this method as well would take a non-recursive
     /// `NSLock` twice on one thread and wedge the channel.
     func answer(_ packet: SFTPWire.Packet) -> Data {
         guard let type = packet.packetType else { return Data() }
         if type == .initialize {
             // The extension list, in the profile's own order: `status` reads it and the
-            // fingerprint is what identifies the server (`SQ-024`, `SQ-025`).
+            // fingerprint is what identifies the server.
             var writer = SFTPWire.Writer(.version)
             writer.writeUInt32(3)
             for name in profile.extensions {
@@ -571,7 +575,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
         var writer = SFTPWire.Writer(.status, requestID: id)
         writer.writeUInt32(status.rawValue)
         // The literal message OpenSSH sends. "Failure" for everything from ENOSPC to
-        // EXDEV, which is the whole of `SQ-028`.
+        // EXDEV: SFTP v3 carries nine status codes and no errno.
         writer.writeString(status.message)
         writer.writeString("")
         return writer.finish()
@@ -672,9 +676,9 @@ public final class FakeSFTPServer: @unchecked Sendable {
         return node.mode & bits == bits
     }
 
-    /// `SQ-091`: OpenSSH's `sftp-server` makes the system calls a shell would, so a
-    /// directory's mode, read for the account (`allows`), decides what the account can do
-    /// in it. Without search permission on a directory, every path beneath it fails
+    /// OpenSSH's `sftp-server` makes the system calls a shell would, so a directory's
+    /// mode, read for the account (`allows`), decides what the account can do in it.
+    /// Without search permission on a directory, every path beneath it fails
     /// `PERMISSION_DENIED`; the directory's own `lstat` still works.
     private func searchable(_ path: Data) -> Bool {
         var current = parent(path)
@@ -716,9 +720,9 @@ public final class FakeSFTPServer: @unchecked Sendable {
         writer.writeUInt32(UInt32(truncatingIfNeeded: node.mtime))
     }
 
-    /// `SQ-030`: `opendir` follows a symlink. A directory swapped on the server for a link
-    /// to `/etc` is read straight through, which is why every listing has to re-`lstat`
-    /// its own directory before `readdir` (docs/design/security.md).
+    /// `opendir` follows a symlink. A directory swapped on the server for a link to `/etc`
+    /// is read straight through, which is why every listing has to re-`lstat` its own
+    /// directory before `readdir` (docs/design/security.md).
     private func resolvingForOpendir(_ path: Data) -> Data {
         var current = path
         var hops = 0
@@ -838,8 +842,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
             if type == .setstat { try requireSearch(target) }
             let resolved = key(target)
             guard var node = nodes[resolved] else { throw SFTPWire.Status.noSuchFile }
-            // A `setstat` is *not* filtered by the umask; that is `mkdir`'s rule alone
-            // (`SQ-033`), and is exactly why the deployment asserts 0700 afterwards.
+            // A `setstat` is *not* filtered by the umask; that is `mkdir`'s rule
+            // alone, and is exactly why the deployment asserts 0700 afterwards.
             if let permissions = attributes.permissions { node.mode = permissions & 0o7777 }
             if let mtime = attributes.mtime { node.mtime = Int64(mtime) }
             if let size = attributes.size {
@@ -862,8 +866,9 @@ public final class FakeSFTPServer: @unchecked Sendable {
             if denied.contains(text(path)) { throw SFTPWire.Status.permissionDenied }
             try requireSearch(path)
             let wants = flags & (SFTPWire.OpenFlags.write | SFTPWire.OpenFlags.truncate)
-            // `SQ-032`: writing over a *running* executable is ETXTBSY, and ETXTBSY has
-            // no code of its own on the wire - it is the bare FAILURE of `SQ-028`.
+            // Writing over a *running* executable is ETXTBSY, and ETXTBSY has no code
+            // of its own on the wire - it is a bare FAILURE, like every errno SFTP v3
+            // has no status code for.
             if wants != 0, runningExecutables.contains(text(path)) {
                 throw SFTPWire.Status.failure
             }
@@ -875,14 +880,13 @@ public final class FakeSFTPServer: @unchecked Sendable {
                 guard nodes[parent(resolved)]?.type == .directory else {
                     throw SFTPWire.Status.noSuchFile
                 }
-                // `SQ-033`: a **create**'s attributes go through the server's umask too,
-                // exactly as `mkdir`'s do, which is why an upload sets the mode back with
-                // a `setstat` after the rename rather than trusting the `open`
-                // (docs/design/writes.md).
+                // A **create**'s attributes go through the server's umask too, exactly as
+                // `mkdir`'s do, which is why an upload sets the mode back with a `setstat`
+                // after the rename rather than trusting the `open` (docs/design/writes.md).
                 // Confidence: the umask itself is measured (`deb`, 2026-09-05, on `mkdir`);
-                // that `open(O_CREAT)` takes the same filter is POSIX and is what the
-                // write protocol already assumes ("the server's umask still applies"), not
-                // a separate measurement.
+                // that `open(O_CREAT)` takes the same filter is POSIX and is what the write
+                // protocol already assumes ("the server's umask still applies"), not a
+                // separate measurement.
                 nodes[resolved] = Node(
                     type: .file,
                     mode: ((attributes.permissions ?? 0o644) & ~profile.umask) & 0o7777,
@@ -890,7 +894,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
                 record(.create, resolved)
             } else if flags & SFTPWire.OpenFlags.exclusive != 0,
                       flags & SFTPWire.OpenFlags.create != 0 {
-                // EEXIST, which is also a bare FAILURE (`SQ-028`).
+                // EEXIST, which is also a bare FAILURE.
                 throw SFTPWire.Status.failure
             } else if flags & SFTPWire.OpenFlags.truncate != 0 {
                 nodes[resolved]?.contents = Data()
@@ -907,16 +911,17 @@ public final class FakeSFTPServer: @unchecked Sendable {
             log("opendir \(text(path))")
             if denied.contains(text(path)) { throw SFTPWire.Status.permissionDenied }
             try requireSearch(path)
-            // The whole of `SQ-030` is this one line: the link is resolved, not refused.
+            // `opendir` following a symlink is this one line: the link is resolved,
+            // not refused.
             let resolved = resolvingForOpendir(path)
             try requireSearch(resolved)
             guard let directory = lookup(resolved), directory.type == .directory else {
                 throw SFTPWire.Status.noSuchFile
             }
-            // `SQ-091`: `opendir(3)` needs read permission. Search permission it does not
-            // need, but the server `lstat`s every name `readdir(3)` gives it and leaves out
-            // each one that fails, `.` and `..` with them, so a directory the account
-            // cannot search lists as one with nothing in it.
+            // `opendir(3)` needs read permission. Search permission it does not need, but
+            // the server `lstat`s every name `readdir(3)` gives it and leaves out each one
+            // that fails, `.` and `..` with them, so a directory the account cannot search
+            // lists as one with nothing in it.
             guard allows(directory, .read) else { throw SFTPWire.Status.permissionDenied }
             let handle = makeHandle()
             handles[handle] = key(resolved)
@@ -966,8 +971,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
                 case .socket: kind = "s"
                 case .file: kind = "-"
                 }
-                // `SQ-031`: attributes, but **no link target**. Every symlink a listing
-                // reports therefore costs a `readlink` before its row can be built.
+                // Attributes, but **no link target**. Every symlink a listing reports
+                // therefore costs a `readlink` before its row can be built.
                 writer.writeString(Data("\(kind)rw-r--r-- 1 alec alec".utf8))
                 writeAttributes(node, into: &writer)
             }
@@ -1004,7 +1009,7 @@ public final class FakeSFTPServer: @unchecked Sendable {
                 throw SFTPWire.Status.failure
             }
             // ENOSPC. A bare FAILURE, so only a second question - `statvfs` - can say
-            // that the disk is what is wrong (`SQ-028`).
+            // that the disk is what is wrong.
             guard availableBlocks > 0 else { throw SFTPWire.Status.failure }
             if node.contents.count < offset + payload.count {
                 node.contents.append(
@@ -1022,8 +1027,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
             try requireSearch(path)
             guard nodes[key(path)] == nil else { throw SFTPWire.Status.failure }
             guard nodes[parent(path)]?.type == .directory else { throw SFTPWire.Status.noSuchFile }
-            // `SQ-033`: the attributes go through the server's **umask**, so an asked-for
-            // 0700 lands 0755 on a 022 server and the mode has to be asserted with a
+            // The attributes go through the server's **umask**, so an asked-for 0700
+            // lands 0755 on a 022 server and the mode has to be asserted with a
             // `setstat` afterwards.
             let asked = attributes.permissions ?? 0o777
             nodes[path] = Node(
@@ -1062,8 +1067,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
             try requireSearch(destination)
             let from = key(source)
             guard nodes[from] != nil else { throw SFTPWire.Status.noSuchFile }
-            // `SQ-034`: some servers refuse an existing name and some overwrite it, and
-            // the probe is what decides. busybox + internal-sftp refuses.
+            // Some servers refuse an existing name and some overwrite it, and the probe
+            // is what decides. busybox + internal-sftp refuses.
             if nodes[key(destination)] != nil, !profile.renameOverwrites {
                 throw SFTPWire.Status.failure
             }
@@ -1085,8 +1090,8 @@ public final class FakeSFTPServer: @unchecked Sendable {
             return writer.finish()
 
         case .symlink:
-            // `SQ-029`: OpenSSH takes its two paths in the **opposite order from the
-            // draft** - target first, then the link path.
+            // OpenSSH takes its two paths in the **opposite order from the draft** -
+            // target first, then the link path.
             let target = try reader.readString()
             let linkPath = try reader.readString()
             log("symlink \(text(linkPath)) -> \(text(target))")
@@ -1100,14 +1105,14 @@ public final class FakeSFTPServer: @unchecked Sendable {
             let name = try reader.readText()
             log("extended \(name)")
             // An extension the profile does not advertise is refused, which is how a
-            // client that ignored the fingerprint would be caught (`SQ-024`).
+            // client that ignored the fingerprint would be caught.
             guard profile.extensions.contains(name) else {
                 throw SFTPWire.Status.operationUnsupported
             }
             switch name {
             case "limits@openssh.com":
-                // `SQ-027`, measured on `deb`: it sizes the *request*, and says nothing
-                // about how many may be outstanding.
+                // Measured on `deb`: it sizes the *request*, and says nothing about how
+                // many may be outstanding.
                 var writer = SFTPWire.Writer(.extendedReply, requestID: id)
                 writer.writeUInt64(262_144)   // maxPacketLength
                 writer.writeUInt64(261_120)   // maxReadLength
@@ -1190,13 +1195,13 @@ public final class FakeSFTPStream: ByteStream, @unchecked Sendable {
     private var scratch: [UInt8] = []
     private var closed = false
     /// Set to drop the connection mid-flight, which is what a dying master looks like to
-    /// the client (`SQ-079`).
+    /// the client.
     public var refusesWrites = false
     /// When set, `SSH_FXP_READDIR` replies are held until this many are waiting and then
     /// sent together, so a client that pipelines a window of this size has all of it in
     /// the air when the first page reaches it. Otherwise each reply goes back inside the
     /// client's own `write`, and how much of a window is outstanding at once is up to
-    /// the scheduler (`SQ-051`).
+    /// the scheduler.
     ///
     /// A window that has not filled within `readdirWindowPatience` is sent as it stands
     /// and the stream holds nothing after that, so a client with a smaller window is

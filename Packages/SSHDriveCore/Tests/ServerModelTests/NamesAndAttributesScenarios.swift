@@ -7,9 +7,9 @@ import ProviderCore
 import SFTP
 @testable import ServerModel
 
-/// Suite L over the SFTP **wire** (`docs/design/testing.md`): the two name
-/// and attribute rules whose ground truth is what the server really has in a directory and
-/// what its `lstat` really says.
+/// The path, name and attribute scenarios over the SFTP **wire**
+/// (`docs/design/testing.md`): the two name and attribute rules whose ground truth is what
+/// the server really has in a directory and what its `lstat` really says.
 ///
 /// `FakeSFTPServer` speaks SFTP v3, so `SFTPClient`, `RealSFTPTransport`, `NameVisibility`,
 /// `RemoteWriter` and `ItemDerivation` all run here unmodified, with no network and no
@@ -26,23 +26,23 @@ final class NamesAndAttributesScenarios: XCTestCase {
         return (server, transport)
     }
 
-    // MARK: - L7: a case collision is hidden
+    // MARK: - A case collision is hidden
 
-    /// **L7** (`MQ-015`, `MQ-016`, `SQ-028`) - `Makefile` and `makefile` in one directory.
+    /// `Makefile` and `makefile` in one directory.
     ///
     /// The server is byte-exact and case-sensitive; the replica is neither. A collision
     /// arriving from the server is renamed by the system **on its replica only**, silently,
-    /// with no `modifyItem` back to us (`MQ-016`), so the user would see a name the server
-    /// does not have and a write to it would land somewhere else. The rule
+    /// with no `modifyItem` back to us, so the user would see a name the server does not
+    /// have and a write to it would land somewhere else. The rule
     /// (docs/design/names-and-attributes.md) is therefore that one name is shown and the
     /// other is recorded `hidden = 2` with a reason: the one already visible in the index
-    /// keeps its slot, and among newcomers the
-    /// byte-wise lowest wins, because `readdir` order is not stable across polls and the
-    /// visible name must not flip from one cycle to the next.
+    /// keeps its slot, and among newcomers the byte-wise lowest wins, because `readdir`
+    /// order is not stable across polls and the visible name must not flip from one cycle
+    /// to the next.
     ///
     /// A real collision made *inside* Finder never reaches us at all - Finder resolves it
-    /// itself (`MQ-015`) - so the only collisions the provider ever sees are these.
-    func testL7_theByteOrderIncumbentWinsAndTheOtherIsHidden() async throws {
+    /// itself - so the only collisions the provider ever sees are these.
+    func testTheByteOrderIncumbentWinsAndTheOtherIsHidden() async throws {
         let (_, deb) = try await transport(.debian) { server in
             server.put("Makefile", contents: Data("all:\n\ttrue\n".utf8))
             server.put("makefile", contents: Data("# the other one\n".utf8))
@@ -71,22 +71,22 @@ final class NamesAndAttributesScenarios: XCTestCase {
             entries: entries, visibleNames: [Data("makefile".utf8)])
         let stillShown = incumbent.entries.filter { $0.hidden == 0 }
             .map { String(decoding: $0.entry.name, as: UTF8.self) }.sorted()
-        XCTAssertEqual(stillShown, ["README.md", "makefile"], "L7: the incumbent keeps its slot")
+        XCTAssertEqual(stillShown, ["README.md", "makefile"], "the incumbent keeps its slot")
         XCTAssertEqual(
             incumbent.hiddenEntries.map { String(decoding: $0.entry.name, as: UTF8.self) },
             ["Makefile"])
     }
 
-    /// **L7** (`SQ-028`) - a create onto the hidden name is a `.filenameCollision`, and the
-    /// wire is what makes that a *second question* rather than a status code.
+    /// A create onto the hidden name is a `.filenameCollision`, and the wire is what makes
+    /// that a *second question* rather than a status code.
     ///
     /// A hidden name holds its slot: the file is really there, so a create onto it must
     /// fail rather than succeed on the server and be hidden again at the next listing,
     /// which reads to the user as a file that saved and then vanished. The wire cannot say
     /// which failure it was - `EEXIST`, `ENOSPC`, `ENOTEMPTY` and `EXDEV` all arrive as a
-    /// bare `FAILURE` with the literal message "Failure" (`SQ-028`) - so the agent asks an
-    /// `lstat` of the destination before it reports a collision.
-    func testL7_aCreateOntoTheHiddenNameIsAFilenameCollision() async throws {
+    /// bare `FAILURE` with the literal message "Failure" - so the agent asks an `lstat` of
+    /// the destination before it reports a collision.
+    func testACreateOntoTheHiddenNameIsAFilenameCollision() async throws {
         let (server, deb) = try await transport(.debian) { server in
             server.put("Makefile", contents: Data("all:\n\ttrue\n".utf8))
             server.put("makefile", contents: Data("# the other one\n".utf8))
@@ -98,11 +98,11 @@ final class NamesAndAttributesScenarios: XCTestCase {
         do {
             try await deb.rename(
                 try RelativePath(string: ".probe"), to: try RelativePath(string: "makefile"))
-            XCTFail("SQ-034: this server's plain rename refuses an existing name")
+            XCTFail("this server's plain rename refuses an existing name")
         } catch let error as SFTPError {
             XCTAssertEqual(
                 error, .failure("Failure"),
-                "SQ-028: nine status codes and no errno; EEXIST looks like everything else")
+                "nine status codes and no errno; EEXIST looks like everything else")
         }
         try await deb.remove(try RelativePath(string: ".probe"))
 
@@ -117,7 +117,7 @@ final class NamesAndAttributesScenarios: XCTestCase {
                 mode: 0o644, modificationDate: nil, replacingExisting: false,
                 base: nil, currentGeneration: 0, window: 4,
                 source: { Data() }, progress: { _ in })
-            XCTFail("L7: a create onto a name the server already has must be refused")
+            XCTFail("a create onto a name the server already has must be refused")
         } catch let error as RemoteWriteError {
             XCTAssertEqual(error, .filenameCollision("makefile"))
         }
@@ -130,10 +130,10 @@ final class NamesAndAttributesScenarios: XCTestCase {
             "the refused upload took its temp file with it")
     }
 
-    // MARK: - L8: locked by derivation
+    // MARK: - Locked by derivation
 
-    /// **L8** (`MQ-047`) - a `0666` file inside a `0555` directory derives `caps 65` and
-    /// `fsFlags 2`, and the write never leaves the Mac.
+    /// A `0666` file inside a `0555` directory derives `caps 65` and `fsFlags 2`, and
+    /// the write never leaves the Mac.
     ///
     /// docs/design/writes.md: replacing a file's content goes through a temp file **in
     /// its directory**, so a file the account can write inside a directory it cannot is
@@ -149,11 +149,11 @@ final class NamesAndAttributesScenarios: XCTestCase {
     /// **Measured** here: the modes the server really reports over the wire, the derivation
     /// from them, and that nothing reaches the server. **Inferred**, and only a VM can
     /// measure it: that macOS's own kernel is what refuses the `open` for write, from the
-    /// `userWritable` flag alone. The nearest measurement there is is `MQ-047` - a `chmod
-    /// +x` on a file that is already 755 produces no provider call at all, because the only
-    /// bits the replica carries are the owner's - which says the served flags really are
-    /// what the local filesystem answers from.
-    func testL8_a0666FileInA0555DirectoryIsLockedByDerivation() async throws {
+    /// `userWritable` flag alone. The nearest measurement there is (macOS 26.4) - a
+    /// `chmod +x` on a file that is already 755 produces no provider call at all, because
+    /// the only bits the replica carries are the owner's - which says the served flags
+    /// really are what the local filesystem answers from.
+    func testA0666FileInA0555DirectoryIsLockedByDerivation() async throws {
         let (server, deb) = try await transport(.debian) { server in
             server.putDirectory("readonly", mode: 0o555)
             server.put("readonly/notes.txt", contents: Data("read me".utf8), mode: 0o666)
@@ -167,11 +167,11 @@ final class NamesAndAttributesScenarios: XCTestCase {
         XCTAssertEqual(locked.parentMode, 0o555, "and its directory's")
         XCTAssertEqual(
             locked.capabilities.rawValue, 65,
-            "L8: allowsReading | allowsEvicting - no writing, renaming, deleting or reparenting")
+            "allowsReading | allowsEvicting - no writing, renaming, deleting or reparenting")
         XCTAssertEqual(
             locked.capabilities, [.allowsReading, .allowsEvicting],
             "docs/design/writes.md: a temp file in the directory is what a save needs")
-        XCTAssertEqual(locked.flags.rawValue, 2, "L8: userReadable and nothing else")
+        XCTAssertEqual(locked.flags.rawValue, 2, "userReadable and nothing else")
         XCTAssertFalse(locked.flags.contains(.userWritable))
         XCTAssertFalse(
             locked.flags.contains(.userExecutable), "0666 carries no execute bit for anybody")
@@ -186,10 +186,10 @@ final class NamesAndAttributesScenarios: XCTestCase {
         server.clearRequestLog()
         XCTAssertFalse(
             Self.kernelAllowsWriting(locked.flags),
-            "L8: the flags we served are what the local filesystem answers from")
+            "the flags we served are what the local filesystem answers from")
         XCTAssertTrue(
             server.requests.isEmpty,
-            "L8: a write refused from the served flags never becomes a provider call, so the "
+            "a write refused from the served flags never becomes a provider call, so the "
                 + "server is never asked and never has to refuse")
     }
 
@@ -225,7 +225,8 @@ final class NamesAndAttributesScenarios: XCTestCase {
     /// The one line this box cannot measure, written down rather than pretended: an item
     /// served without `userWritable` is not opened for writing on the Mac, so no
     /// `modifyItem` is ever made and nothing reaches the agent. The VM runbook is where the
-    /// kernel's half of `L8` is proved; here it is a statement of what the derivation means.
+    /// kernel's half of "locked by derivation" is proved; here it is a statement of what
+    /// the derivation means.
     private static func kernelAllowsWriting(_ flags: ProviderFileSystemFlags) -> Bool {
         flags.contains(.userWritable)
     }

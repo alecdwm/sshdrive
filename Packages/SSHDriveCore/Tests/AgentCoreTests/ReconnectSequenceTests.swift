@@ -31,7 +31,8 @@ final class ReconnectSequenceTests: XCTestCase {
     }
 
     /// A disconnected domain's requests are answered by the system and never reach the
-    /// extension, so the domain is reconnected before either signal is sent (`MQ-091`).
+    /// extension (measured on macOS 27.2, 2026-12-09), so the domain is reconnected
+    /// before either signal is sent.
     func testTheDomainIsReconnectedBeforeTheSignals() {
         XCTAssertLessThan(
             ReconnectSequence.indexOf(.applyConnection),

@@ -7,11 +7,11 @@ import SFTP
 ///
 /// The system sends the option for every item it finds on disk after
 /// `reimportItems(below:)`, and for the children of two directories it merges. A taken
-/// name answered `.filenameCollision` is retried for ever (`MQ-014`), and the error that
-/// carries the server's item makes the system rename the server's item (`MQ-093`), so
-/// here the server's item is the answer wherever the disk's could be a copy of it, and an
-/// item on disk that could be the user's own goes beside it as a conflict copy first.
-/// Nothing the disk holds is dropped unless it is dataless.
+/// name answered `.filenameCollision` is retried for ever, and the error that carries the
+/// server's item makes the system rename the server's item (measured on macOS 27.2,
+/// 2026-12-09), so here the server's item is the answer wherever the disk's could be a
+/// copy of it, and an item on disk that could be the user's own goes beside it as a
+/// conflict copy first. Nothing the disk holds is dropped unless it is dataless.
 public enum ReimportMatch: Equatable, Sendable {
     /// Nothing is at the path on the server: the ordinary create.
     case create

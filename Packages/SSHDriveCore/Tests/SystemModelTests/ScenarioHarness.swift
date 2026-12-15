@@ -23,12 +23,14 @@ final class ScenarioHarness {
     let system: FileProviderD
     private(set) var domain: ModelDomain!
 
-    /// Set before `addDomain()` to give fileproviderd a working-set enumerator other than
-    /// the shipping one - which is how `A2` proves it bites.
+    /// Set before `addDomain()` to give fileproviderd a working-set enumerator other
+    /// than the shipping one - which is how the `.serverUnreachable` storm scenario
+    /// proves it bites.
     var workingSetEnumeratorOverride: ((ProviderService) -> ProviderEnumerating)?
 
     /// Set before `addDomain()` to answer the trash question the way version 0.1.0 did,
-    /// which is how `B1` proves the `.Trash` hang bites.
+    /// which is how `testAnsweringNoSuchItemHangsTheMountForEver` proves the `.Trash`
+    /// hang bites.
     var trashAnswerOverride: ProviderFailure?
 
     init(macOS version: MacOSVersion = .v26_4, displayName: String = "nas") throws {
@@ -53,11 +55,12 @@ final class ScenarioHarness {
     /// `add(domain)`: the system creates the domain, launches an instance and asks the
     /// working-set enumerator where to start.
     ///
-    /// The bundle is installed and launched first, because `MQ-061` makes the plugin
-    /// registration the precondition for a domain existing at all.
+    /// The bundle is installed and launched first, because LaunchServices registers
+    /// no plugin of a quarantined bundle nobody has launched, and the plugin
+    /// registration is the precondition for a domain existing at all.
     @discardableResult
     func addDomain(nickname: String? = nil, supportsSyncingTrash: Bool? = nil) throws -> ModelDomain {
-        // A scenario that stages its own install - `P3`'s quarantined bundle - keeps it.
+        // A scenario that stages its own install - a quarantined bundle - keeps it.
         if system.launchd.bundleGeneration == 0 {
             system.launchd.installBundle(quarantined: false)
             system.launchd.launchApp()
@@ -109,7 +112,8 @@ final class ScenarioHarness {
     }
 
     /// The row for the location root, which the index carries permanently and which the
-    /// working set delivers like any other (`MQ-030`'s pin on `/` needs it).
+    /// working set delivers like any other (a pin on `/`, which downloads the whole
+    /// location, needs it).
     func touchRootRow() throws {
         _ = try writer.appendAnchor(identifier: IndexWriter.rootIdentifier, kind: .modified)
     }
@@ -117,15 +121,16 @@ final class ScenarioHarness {
     func id(_ raw: String) -> ProviderItemIdentifier { ProviderItemIdentifier(raw) }
 
     /// A row that has stopped carrying the user's tags
-    /// (docs/design/names-and-attributes.md). `L4`'s bite-proof needs an item that
-    /// returns no `tagData`.
+    /// (docs/design/names-and-attributes.md).
+    /// `testAnItemThatReturnsNoTagDataLosesTheUsersTags` needs an item that returns
+    /// no `tagData`.
     func forgetStoredTags(of identifier: String) throws {
         guard var row = try writer.item(identifier: identifier) else { return }
         row.xattrs = nil
         try writer.upsert(row)
     }
 
-    // MARK: The server, as far as suite A cares
+    // MARK: The server, as far as the working-set scenarios care
 
     /// A file appearing on the server and reaching the agent's index - which is where the
     /// 0.1.2 failure left everything: `debug index dump` listed the rows and Finder never
@@ -141,16 +146,16 @@ final class ScenarioHarness {
         try agent.removeIndexRow(identifier: identifier)
     }
 
-    /// What Finder shows in a folder: the replica's listing, answered without the
-    /// extension (`MQ-039`).
+    /// What Finder shows in a folder: the replica's listing, answered without
+    /// the extension.
     func finderListing(of container: ProviderItemIdentifier = .rootContainer) -> [String] {
         domain.replica.listing(of: container)
     }
 }
 
 /// The working-set enumerator **as version 0.1.2 shipped it**, kept here and only here so
-/// `A2` can prove that it fails against this code and passes against the shipping
-/// enumerator (docs/design/testing.md).
+/// the `.serverUnreachable` storm scenario can prove that it fails against this code and
+/// passes against the shipping enumerator (docs/design/testing.md).
 ///
 /// Two lines are the whole defect and both are reproduced:
 ///

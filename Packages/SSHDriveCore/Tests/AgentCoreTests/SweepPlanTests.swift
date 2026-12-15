@@ -163,7 +163,7 @@ final class SweepPlanTests: XCTestCase {
         }
     }
 
-    // MARK: What a sweep cannot read (`SQ-093`)
+    // MARK: What a sweep cannot read
 
     /// The second walk names the directories a recursive batch's `find` could not read,
     /// and costs nothing where that `find` met none: it is joined to the `find` by `||`,
@@ -198,7 +198,7 @@ final class SweepPlanTests: XCTestCase {
         ] {
             XCTAssertEqual(body.components(separatedBy: test).count - 1, 2, test)
         }
-        // The tag and the root, each NUL printed on its own (gotcha 34).
+        // The tag and the root, each NUL printed on its own.
         XCTAssertEqual(
             body.components(separatedBy: #"printf '%s' "$__sd_t"; printf '\000'"#).count - 1, 2)
         let loop = body.range(of: "for __sd_r in")!

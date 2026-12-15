@@ -121,10 +121,10 @@ public final class AskpassBridge: @unchecked Sendable {
         public var token: String
         public var promptText: String
         /// `SSH_ASKPASS_PROMPT`, or "" where `ssh` set none - which is the host-key
-        /// question's shape (`SQ-047`).
+        /// question's shape.
         public var hint: String
         /// The argv of the asking `ssh`, which is how a `ProxyJump` hop is told apart
-        /// from the master whose token it inherited (`SQ-063`).
+        /// from the master whose token it inherited.
         public var parentArguments: [String]
         public var callerPID: Int32
         public var reply: AskpassReply
@@ -135,7 +135,8 @@ public final class AskpassBridge: @unchecked Sendable {
         public var callerWasADescendant: Bool
         /// The live token as the broker described it at the moment it answered. It is
         /// captured here because `add` forgets the token when the connection ends, and
-        /// `K10`'s deadline is only observable while it exists.
+        /// the authentication deadline it carries (300 s for the collect connection)
+        /// is only observable while it exists.
         public var session: AskpassSessionInfo?
     }
 
@@ -291,13 +292,13 @@ public final class AskpassBridge: @unchecked Sendable {
             REQ=$(mktemp "$D/askXXXXXX")
 
             # `ssh` sets SSH_ASKPASS_PROMPT only for its own permission questions and its
-            # notifications; a secret - and the host-key question (SQ-047) - arrives with
+            # notifications; a secret - and the host-key question - arrives with
             # it unset, which is the empty string here.
             {
               printf 'token\\t%s\\n' "$SSHDRIVE_ASKPASS_TOKEN"
               printf 'hint\\t%s\\n' "$SSH_ASKPASS_PROMPT"
               printf 'pid\\t%s\\n' "$$"
-              # The asking `ssh`'s own argv (`SQ-063`). `ServerModel.FakeSSH` hands it
+              # The asking `ssh`'s own argv. `ServerModel.FakeSSH` hands it
               # over in a file, because macOS has no `/proc` and no shell route to
               # `sysctl KERN_PROCARGS2`; `/proc/<ppid>/cmdline` is the fallback, and the
               # two agree on this box. The *product* asks the kernel either way -

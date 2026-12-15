@@ -34,7 +34,7 @@ public struct ProviderItemPage: Equatable, Sendable {
 /// An agent that cannot be reached at all answers `.serverUnreachable` - and that is the
 /// only thing that may: a reader that is merely not ready has the agent to fall back on,
 /// and answering the system otherwise is what took a real domain's event stream to a
-/// 47-minute retry (`MQ-005`).
+/// 47-minute retry.
 public protocol AgentChannel: AnyObject {
 
     // MARK: Handshake

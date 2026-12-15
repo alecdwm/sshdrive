@@ -383,9 +383,9 @@ public final class IndexWriter {
         try connection.transaction(body)
     }
 
-    /// The test seam of `SQLiteConnection.statementObserver`, which is how `E2` asserts
-    /// that a listing is one transaction and that the transaction holds the writes alone.
-    /// Nil in the shipping agent.
+    /// The test seam of `SQLiteConnection.statementObserver`, which is how
+    /// `theTransactionHoldsTheWritesAlone` asserts that a listing is one transaction and
+    /// that the transaction holds the writes alone. Nil in the shipping agent.
     public func observeStatements(_ observer: (@Sendable (_ sql: String, _ depth: Int) -> Void)?) {
         connection.statementObserver = observer
     }
@@ -709,7 +709,7 @@ public final class IndexWriter {
     /// `INSERT` that is atomic by itself - 4,000 of them in a 2,000-entry listing - and
     /// would buy nothing: a savepoint's only effect is to let an error inside it be caught
     /// and undone on its own, nothing catches one here, and a throw fails the whole batch
-    /// either way (gotcha 45).
+    /// either way.
     @discardableResult
     public func appendAnchor(identifier: String, kind: IndexAnchorEntry.Kind) throws -> Int64 {
         if connection.isInTransaction {
@@ -773,7 +773,7 @@ public final class IndexWriter {
     /// number above every anchor pruned before it: in a table that age had emptied, any
     /// anchor the system holds would be answered with an empty change set rather than
     /// `.syncAnchorExpired` (`IndexChangeStream`), and the system would take itself to be
-    /// up to date with every change it had not read (`MQ-004`).
+    /// up to date with every change it had not read.
     @discardableResult
     public func pruneAnchors(
         maximumRows: Int64 = anchorRowCap, maximumAge: TimeInterval = 30 * 86400
@@ -1238,9 +1238,9 @@ public final class IndexWriter {
 
     // MARK: unreadable
 
-    /// One directory a sweep could not read or search (`SQ-093`,
-    /// docs/design/change-detection.md). It stays until a sweep no longer names it and the
-    /// agent has listed what is below it, across agent restarts.
+    /// One directory a sweep could not read or search, so `find` left out everything below
+    /// it (docs/design/change-detection.md). It stays until a sweep no longer names it and
+    /// the agent has listed what is below it, across agent restarts.
     public struct UnreadableRow: Equatable, Sendable {
         public var path: Data
         /// When a sweep first named it.

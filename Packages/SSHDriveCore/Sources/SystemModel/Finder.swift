@@ -16,16 +16,17 @@ public final class Finder {
 
     // MARK: Looking
 
-    /// Showing a folder. `MQ-001`: the first view is one `enumerateItems`; every later
-    /// view is served from the replica and reaches the extension not at all.
+    /// Showing a folder. A folder is enumerated once, ever: the first view is one
+    /// `enumerateItems`; every later view is served from the replica and reaches the
+    /// extension not at all (measured on macOS 26.4, 2026-09-04).
     public func open(_ container: ProviderItemIdentifier = .rootContainer) {
         domain.openFolder(container)
     }
 
-    /// `MQ-039`: a `readdir`/`lstat` walk of the mount is answered from the replica and
-    /// **reaches the extension not at all** - `ls -R` returns the whole tree with exit 0
-    /// while every provider call is failing. Nothing here touches the provider, which is
-    /// the assertion.
+    /// A `readdir`/`lstat` walk of the mount is answered from the replica and **reaches
+    /// the extension not at all** (measured on macOS 26.4, 2026-09-04) - `ls -R` returns
+    /// the whole tree with exit 0 while every provider call is failing. Nothing here
+    /// touches the provider, which is the assertion.
     public func walk(_ container: ProviderItemIdentifier = .rootContainer) -> [String] {
         domain.replica.descendants(of: container).compactMap { domain.replica.path(of: $0.identifier) }
             .sorted()
@@ -36,7 +37,7 @@ public final class Finder {
         domain.fetchContents(identifier, foreground: true)
     }
 
-    /// `MQ-032`: eight files opened at once from a shell arrive as eight **simultaneous**
+    /// Eight files opened at once from a shell arrive as eight **simultaneous**
     /// foreground calls. The six-fetch ceiling bounds an eager subtree, not this.
     public func openAtOnce(_ identifiers: [ProviderItemIdentifier]) {
         for identifier in identifiers { domain.fetchContents(identifier, foreground: true) }
@@ -48,8 +49,8 @@ public final class Finder {
     /// provider afterwards, which is why an offline write just queues
     /// (docs/design/offline.md).
     ///
-    /// `MQ-046`: a `.DS_Store` is kept by the system and **never reaches the extension** -
-    /// no `createItem`, no row, and nobody is ever asked to upload it.
+    /// A `.DS_Store` is kept by the system and **never reaches the extension** - no
+    /// `createItem`, no row, and nobody is ever asked to upload it.
     @discardableResult
     public func create(
         _ filename: String, in parent: ProviderItemIdentifier = .rootContainer,
@@ -76,8 +77,8 @@ public final class Finder {
     }
 
     /// `ln -s`. It reaches `createItem` with the target **intact**, the system makes a
-    /// real symlink under CloudStorage (`MQ-076`), and a refusal comes back as the item's
-    /// `uploadingError` and nowhere else (`MQ-078`) - `ln -s` itself exits 0.
+    /// real symlink under CloudStorage, and a refusal comes back as the item's
+    /// `uploadingError` and nowhere else - `ln -s` itself exits 0.
     @discardableResult
     public func symlink(
         _ filename: String, target: String, in parent: ProviderItemIdentifier = .rootContainer
@@ -97,9 +98,10 @@ public final class Finder {
         return identifier
     }
 
-    /// Finder's own duplicate. `MQ-015`: a real name collision inside Finder **never
-    /// reaches the provider** - Finder resolves it itself, `run.sh` becoming
-    /// `run copy.sh` - so a `.filenameCollision` is not what a duplicate produces.
+    /// Finder's own duplicate. A real name collision inside Finder **never reaches
+    /// the provider** (measured on macOS 26.4, 2026-09-04) - Finder resolves it
+    /// itself, `run.sh` becoming `run copy.sh` - so a `.filenameCollision` is not
+    /// what a duplicate produces.
     @discardableResult
     public func duplicate(_ identifier: ProviderItemIdentifier) -> ProviderItemIdentifier? {
         guard let item = domain.replica.item(identifier) else { return nil }
@@ -124,8 +126,8 @@ public final class Finder {
 
     /// An atomic save - TextEdit's, and the shell's write-a-temp-and-`mv`.
     ///
-    /// `MQ-049`: both arrive as **one `modifyItem` on the original item** (`0x289` and
-    /// `0xc1`), with no `createItem` and no `deleteItem`. With no tombstones in the index
+    /// Both arrive as **one `modifyItem` on the original item** (`0x289` and `0xc1`),
+    /// with no `createItem` and no `deleteItem`. With no tombstones in the index
     /// (docs/design/item-index.md) the other shape would lose a pin or a tag placed on
     /// that one file, which is why this is a measurement and not a detail.
     @discardableResult
@@ -143,11 +145,11 @@ public final class Finder {
                 changes: ItemChanges(newModificationDate: domain.clock.now())))
     }
 
-    /// The exact mask an atomic save carried (`MQ-049`): contents, last-used date,
-    /// modification date and extended attributes.
+    /// The exact mask an atomic save carried: contents, last-used date, modification
+    /// date and extended attributes.
     public static let atomicSaveFields = ProviderItemFields(rawValue: 0x289)
 
-    /// `MQ-048`: a Finder rename is one `modifyItem` with `changedFields = 0x2`.
+    /// A Finder rename is one `modifyItem` with `changedFields = 0x2`.
     @discardableResult
     public func rename(_ identifier: ProviderItemIdentifier, to newName: String) -> Int {
         domain.replica.mutate(identifier) { $0.filename = newName }
@@ -157,9 +159,9 @@ public final class Finder {
                 changedFields: .filename, changes: ItemChanges(newFilename: newName)))
     }
 
-    /// `MQ-047`: `chmod` arrives as `changedFields = 0x100`, and a `chmod +x` on a file
-    /// that is **already** executable produces no call at all, because the only bit the
-    /// replica carries is owner-execute.
+    /// `chmod` arrives as `changedFields = 0x100`, and a `chmod +x` on a file that is
+    /// **already** executable produces no call at all, because the only bit the replica
+    /// carries is owner-execute.
     @discardableResult
     public func chmod(_ identifier: ProviderItemIdentifier, executable: Bool) -> Int? {
         guard let item = domain.replica.item(identifier) else { return nil }
@@ -183,10 +185,10 @@ public final class Finder {
     /// replica-side flag, not an xattr the extension is ever told about.
     static let executableMarker = "model.owner-execute"
 
-    /// A Finder tag. `MQ-042`: it arrives as the item's **`tagData` and nothing else** -
-    /// one `modifyItem` with `changedFields = 0x10` and an **empty** `extendedAttributes`
-    /// dictionary, carrying an `NSKeyedArchiver` archive rather than the
-    /// `_kMDItemUserTags` property list.
+    /// A Finder tag. It arrives as the item's **`tagData` and nothing else** (measured on
+    /// macOS 26.4, 2026-09-04) - one `modifyItem` with `changedFields = 0x10` and an
+    /// **empty** `extendedAttributes` dictionary, carrying an `NSKeyedArchiver` archive
+    /// rather than the `_kMDItemUserTags` property list.
     @discardableResult
     public func tag(_ identifier: ProviderItemIdentifier, _ tagData: Data) -> Int {
         domain.replica.mutate(identifier) { item in
@@ -202,10 +204,10 @@ public final class Finder {
 
     /// `xattr -w` through the mount.
     ///
-    /// `MQ-044`: **the system decides which xattrs the extension is ever told about.** Of
-    /// three written, only the one whose name carried `XATTR_FLAG_SYNCABLE` - the `#S`
-    /// suffix - reached `changedFields.extendedAttributes`; an ordinary name lives in the
-    /// replica and the extension is never told. `com.apple.metadata:_kMDItemUserTags` and
+    /// **The system decides which xattrs the extension is ever told about.** Of three
+    /// written, only the one whose name carried `XATTR_FLAG_SYNCABLE` - the `#S` suffix -
+    /// reached `changedFields.extendedAttributes`; an ordinary name lives in the replica
+    /// and the extension is never told. `com.apple.metadata:_kMDItemUserTags` and
     /// `com.apple.FinderInfo` are excluded deliberately.
     @discardableResult
     public func setExtendedAttribute(
@@ -232,10 +234,9 @@ public final class Finder {
 
     // MARK: The contextual menu
 
-    /// Where a right-click landed. `MQ-054`: our entries are offered on an item and on the
-    /// **window background** - where the item they act on is the folder being shown - and
-    /// **never on the sidebar row**, which is why a whole location is pinned only from the
-    /// CLI.
+    /// Where a right-click landed. Our entries are offered on an item and on the **window
+    /// background** - where the item they act on is the folder being shown - and **never
+    /// on the sidebar row**, which is why a whole location is pinned only from the CLI.
     public enum Target: Equatable {
         case items([ProviderItemIdentifier])
         case windowBackground(ProviderItemIdentifier)
@@ -253,8 +254,8 @@ public final class Finder {
     /// The menu, as `fileproviderctl evaluate` would print it.
     ///
     /// Two independent halves (docs/design/pinning.md): Finder's own two entries follow
-    /// `isDownloaded` and nothing else (`MQ-053`), and ours are decided by the activation
-    /// rules of the declaration (`MQ-055`).
+    /// `isDownloaded` and nothing else, and ours are decided by the activation rules of
+    /// the declaration.
     public func contextMenu(
         _ target: Target, actions: [ActionDeclaration] = ActionDeclaration.shipped
     ) -> [MenuEntry] {
@@ -273,15 +274,16 @@ public final class Finder {
         }
         let items = selection.compactMap { domain.replica.item($0) }
         var entries: [MenuEntry] = []
-        // `MQ-053`: exactly two, in the third slot, chosen by `isDownloaded` and nothing
-        // else - and `Remove Download` is still offered on a kept item, where it fails.
+        // Finder's own entries: exactly two, in the third slot, chosen by `isDownloaded`
+        // and nothing else - and `Remove Download` is still offered on a kept item,
+        // where it fails.
         if items.count == 1, let item = items.first, !item.isDirectory {
             entries.append(
                 MenuEntry(
                     title: item.isDownloaded ? "Remove Download" : "Download Now",
                     actionIdentifier: nil, isTopLevel: false))
         }
-        // `MQ-054`: ours are at the very bottom, at the top level, and exactly one of the
+        // Our entries are at the very bottom, at the top level, and exactly one of the
         // pair appears - which is what the two "at least one" rules produce.
         for action in actions {
             guard ActivationRule.evaluate(action.activationRule, items: items) == true else {
@@ -321,9 +323,9 @@ public struct ActionDeclaration: Equatable, Sendable {
 
 /// The activation rule, evaluated the way `fileproviderctl evaluate` does.
 ///
-/// `MQ-055`: the bound key is **`fileproviderItems`, lower-case p**, and it is a key path
-/// on the evaluated object, not a `$` substitution variable. Either mistake drops the
-/// entry **silently**, with nothing in any log: `$fileProviderItems` raises out of
+/// The bound key is **`fileproviderItems`, lower-case p**, and it is a key path on the
+/// evaluated object, not a `$` substitution variable. Either mistake drops the entry
+/// **silently**, with nothing in any log: `$fileProviderItems` raises out of
 /// `NSVariableExpression` because the bindings dictionary is empty, and the capital-P
 /// spelling does not occur anywhere in the dyld shared cache. So a rule this parser
 /// cannot bind answers `nil` - dropped - rather than false.
@@ -351,13 +353,14 @@ public enum ActivationRule {
 
 /// Names the system keeps to itself.
 enum SSHDriveNames {
-    /// `MQ-046`: `.DS_Store` never reaches the extension. It is the only measured member
-    /// of this set.
+    /// `.DS_Store` never reaches the extension. It is the only measured member of
+    /// this set.
     static func isLocalOnly(_ filename: String) -> Bool { filename == ".DS_Store" }
 }
 
 extension ModelDomain {
-    /// `MQ-044`'s rule, as the catalogue holds it: only a name carrying
+    /// Which xattrs the system tells the extension about, as the catalogue holds it
+    /// (measured on macOS 26.4, 2026-09-04): only a name carrying
     /// `XATTR_FLAG_SYNCABLE` - written as the `#S` suffix - is passed on, and the two
     /// names the system excludes deliberately never are.
     func isSyncableXattrName(_ name: String) -> Bool {

@@ -292,17 +292,17 @@ extension AgentScenarios {
                 elapsed < 21, "two hours back on the wall clock held the handshake past its 20 s")
         }
 
-        /// **F17** - a read's deadline counts the time asleep. A read on a pipe nothing
-        /// writes to, with 60 s to wait: an hour forward on the wall clock and 30 s awake
-        /// leave it waiting, and a sleep of two minutes ends it at the wake, with no time
-        /// awake after it. A deadline on uptime would still owe its last 30 s, and a bound
+        /// A read's deadline counts the time asleep. A read on a pipe nothing writes to,
+        /// with 60 s to wait: an hour forward on the wall clock and 30 s awake leave it
+        /// waiting, and a sleep of two minutes ends it at the wake, with no time awake
+        /// after it. A deadline on uptime would still owe its last 30 s, and a bound
         /// counted on the clock that counts sleep - a sweep's, a probe's - would wait that
         /// long past its end for the read to come back.
-        @Test func f17AReadDeadlineCountsTheTimeAsleep() async throws {
+        @Test func aReadDeadlineCountsTheTimeAsleep() async throws {
             let clock = VirtualAgentClock()
             var fds: [Int32] = [0, 0]
             try #require(pipe(&fds) == 0)
-            let stream = PipeByteStream(readFD: fds[0], writeFD: -1, label: "f17")
+            let stream = PipeByteStream(readFD: fds[0], writeFD: -1, label: "asleep")
             defer {
                 close(fds[1])
                 stream.close()
@@ -322,7 +322,7 @@ extension AgentScenarios {
             clock.advance(30)
             // Real time for a timer the step or the time awake set off.
             try await Task.sleep(nanoseconds: 200_000_000)
-            #expect(!outcome.ended, "F17: the read gave up before its 60 s")
+            #expect(!outcome.ended, "the read gave up before its 60 s")
 
             clock.advanceAsleep(120)
             let wake = clock.uptime()
@@ -333,16 +333,17 @@ extension AgentScenarios {
             await read.value
             #expect(
                 outcome.error as? ByteStreamError == .readTimedOut,
-                "F17: the read did not give up at the wake: \(String(describing: outcome.error))")
-            #expect(clock.uptime() == wake, "F17: the read owed time awake after the wake")
+                "the read did not give up at the wake: \(String(describing: outcome.error))")
+            #expect(clock.uptime() == wake, "the read owed time awake after the wake")
         }
 
-        /// **F18** - a read that ends leaves no timer behind. `FakeSFTPStream`, the stream
-        /// `FakeSFTPServer` hands a client: a parked read with 60 s to wait arms one sleeper on
-        /// the driven clock, and the server's answer, or the end of the stream, takes it off
-        /// again at once, with the clock where it was. A timer left parked is one more deadline
-        /// for a harness to advance to and one more sleeper in a count a scenario waits on.
-        @Test func f18AReadThatEndsLeavesNoTimerBehind() async throws {
+        /// A read that ends leaves no timer behind. `FakeSFTPStream`, the stream
+        /// `FakeSFTPServer` hands a client: a parked read with 60 s to wait arms one
+        /// sleeper on the driven clock, and the server's answer, or the end of the stream,
+        /// takes it off again at once, with the clock where it was. A timer left parked is
+        /// one more deadline for a harness to advance to and one more sleeper in a count a
+        /// scenario waits on.
+        @Test func aReadThatEndsLeavesNoTimerBehind() async throws {
             let clock = VirtualAgentClock()
             let stream = FakeSFTPServer(profile: .debian).makeStream()
             let start = clock.uptime()
@@ -356,7 +357,7 @@ extension AgentScenarios {
             let version = try await answered.value
             #expect(version.count > 5 && version[4] == 2, "the server answered SSH_FXP_VERSION")
             let answeredCleared = await Self.becomes { clock.sleeperCount == 0 }
-            #expect(answeredCleared, "F18: the answered read's timer is still parked")
+            #expect(answeredCleared, "the answered read's timer is still parked")
 
             let ended = Task {
                 try await stream.read(upTo: 4096, deadline: clock.deadline(after: 60))
@@ -366,7 +367,7 @@ extension AgentScenarios {
             let eof = try await ended.value
             #expect(eof.isEmpty, "the end of the stream reads as EOF")
             let endedCleared = await Self.becomes { clock.sleeperCount == 0 }
-            #expect(endedCleared, "F18: the ended read's timer is still parked")
+            #expect(endedCleared, "the ended read's timer is still parked")
             #expect(clock.uptime() == start, "nothing advanced the clock")
         }
 

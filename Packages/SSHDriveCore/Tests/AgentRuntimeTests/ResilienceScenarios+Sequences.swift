@@ -15,9 +15,9 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The agent restarts
 
-    /// **R19** - the agent is restarted (`sshdrive agent restart`, or an upgrade) in the
-    /// middle of an outage; the outage ends a minute later.
-    @Test func r19AnAgentRestartMidOutage() async throws {
+    /// The agent is restarted (`sshdrive agent restart`, or an upgrade) in the middle of
+    /// an outage; the outage ends a minute later.
+    @Test func anAgentRestartMidOutageConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.setLink(.unreachable)
@@ -43,13 +43,13 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R40** - the agent restarts on an index that opens but fails its integrity check,
-    /// with no backup to restore. The file is emptied under its own inode, the agent's own
+    /// The agent restarts on an index that opens but fails its integrity check, with no
+    /// backup to restore. The file is emptied under its own inode, the agent's own
     /// connection closed before it is, and the walk builds the index again from the
     /// replica: the rows under the identifiers the system holds, and the folders it had
     /// listed back in the `viewed` set, since it will never list them again. A change on
     /// the server inside one then reaches the index.
-    @Test func r40AnIndexEmptiedWithNoBackupToRestore() async throws {
+    @Test func anIndexEmptiedWithNoBackupToRestore() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             let locationID = harness.location.id
@@ -67,21 +67,21 @@ extension AgentScenarios.ResilienceScenarios {
 
             let runtime = try await harness.currentRuntime()
             let report = await runtime.recoveryReport
-            #expect(report["state"] as? String == "rebuilt", "R40: the index was emptied")
+            #expect(report["state"] as? String == "rebuilt", "the index was emptied")
             #expect(
                 (report["errors"] as? [String] ?? []).isEmpty,
-                "R40: the emptied file opened at once: \(report)")
-            #expect(await runtime.isReconciling == false, "R40: the walk cleared the flag")
+                "the emptied file opened at once: \(report)")
+            #expect(await runtime.isReconciling == false, "the walk cleared the flag")
             for (name, identifier) in held.sorted(by: { $0.key < $1.key }) {
                 #expect(
                     await harness.indexRow(name)?.identifier == identifier,
-                    "R40: the walk wrote \(name) back under the identifier the system holds")
+                    "the walk wrote \(name) back under the identifier the system holds")
             }
             let viewed = try await runtime.currentRootSet().entries
                 .filter { $0.reasons.contains(.viewed) }.map(\.path)
             #expect(
                 viewed.contains(Data("docs".utf8)),
-                "R40: the folder the system listed is watched again: \(viewed)")
+                "the folder the system listed is watched again: \(viewed)")
 
             // The detector's first cycles after the walk, and the helper's stream, come first.
             try await harness.run(for: 60)
@@ -91,7 +91,7 @@ extension AgentScenarios.ResilienceScenarios {
             try await harness.run(for: Self.quiet)
             #expect(
                 await harness.indexRow("docs/a.txt")?.size == Int64(edit.utf8.count),
-                "R40: the edit inside the folder reached the index")
+                "the edit inside the folder reached the index")
             await Self.expectConverged(harness)
         }
     }
@@ -119,11 +119,11 @@ extension AgentScenarios.ResilienceScenarios {
         return held
     }
 
-    /// **R40**, a runtime a call still holds: the agent restarts while something holds the
-    /// old runtime, as a request in flight does. The shutdown closes its connection to the
-    /// index, so the new runtime empties the file without waiting on it, and the old
-    /// runtime's next call fails rather than read the emptied file.
-    @Test func r40ARuntimeACallStillHoldsDoesNotHoldUpTheRebuild() async throws {
+    /// An index rebuilt under a runtime a call still holds: the agent restarts while
+    /// something holds the old runtime, as a request in flight does. The shutdown closes
+    /// its connection to the index, so the new runtime empties the file without waiting on
+    /// it, and the old runtime's next call fails rather than read the emptied file.
+    @Test func aRuntimeACallStillHoldsDoesNotHoldUpTheRebuild() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             let locationID = harness.location.id
@@ -145,8 +145,8 @@ extension AgentScenarios.ResilienceScenarios {
             #expect(await runtime.recoveryReport["state"] as? String == "rebuilt")
             #expect(
                 await harness.indexRow("notes.txt")?.identifier == identifier,
-                "R40: the walk wrote the replica's file back")
-            await #expect(throws: (any Error).self, "R40: the old runtime's index is closed") {
+                "the walk wrote the replica's file back")
+            await #expect(throws: (any Error).self, "the old runtime's index is closed") {
                 _ = try await old.identifier(forPath: "notes.txt")
             }
             Self.changeTheServer(harness)
@@ -155,13 +155,14 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R40**, a start that cannot empty the index: the file will not open for writing at the
-    /// moment the recovery comes to truncate it. The location does not start and leaves no gate
-    /// behind, it reconnects the domain the extension disconnected while no agent answered, or
-    /// no request would reach it, and `status` says it did not start and why. The next request
-    /// from the extension starts it again, and runs the walk the launch would have run.
+    /// A start that cannot empty a damaged index: the file will not open for writing at
+    /// the moment the recovery comes to truncate it. The location does not start and
+    /// leaves no gate behind, it reconnects the domain the extension disconnected while
+    /// no agent answered, or no request would reach it, and `status` says it did not
+    /// start and why. The next request from the extension starts it again, and runs the
+    /// walk the launch would have run.
     @Test(.enabled(if: getuid() != 0, "root writes through the file's mode"))
-    func r40AStartThatCannotEmptyTheIndexIsTriedAgain() async throws {
+    func aStartThatCannotEmptyTheIndexIsTriedAgain() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             let locationID = harness.location.id
@@ -181,7 +182,7 @@ extension AgentScenarios.ResilienceScenarios {
                 locationID: locationID, reason: "SSH Drive's background agent is not running.")
             // The damage and the backup's removal wait for the agent to stop, which waits out
             // a backup being written.
-            await #expect(throws: (any Error).self, "R40: the location did not start") {
+            await #expect(throws: (any Error).self, "the location did not start") {
                 try await harness.restartAgent(whileStopped: {
                     try AgentScenarios.IndexUpkeepScenarios.damageTheSequence(indexURL)
                     try? FileManager.default.removeItem(at: backupURL)
@@ -193,45 +194,45 @@ extension AgentScenarios.ResilienceScenarios {
             #expect(await manager.startedRuntime(locationID: locationID) == nil)
             #expect(
                 await manager.gate(locationID: locationID) == nil,
-                "R40: the start that failed left no gate behind")
+                "the start that failed left no gate behind")
             #expect(
                 !harness.replica.isDisconnected(locationID: locationID),
-                "R40: the start that failed reconnected the domain")
+                "the start that failed reconnected the domain")
             let down = try await harness.statusRow()
             #expect(
                 down["state"] as? String == "not started",
-                "R40: status says the location did not start: \(down["state"] ?? "nothing")")
+                "status says the location did not start: \(down["state"] ?? "nothing")")
             #expect(
                 (down["lastError"] as? String)?.contains("cannot open this location's index")
                     == true,
-                "R40: and why: \(down["lastError"] ?? "nothing")")
+                "and why: \(down["lastError"] ?? "nothing")")
 
             let runtime = try await harness.perform("a request from the extension") {
                 try await manager.runtime(domainIdentifier: locationID)
             }
             let walked = try await harness.run(
                 until: { !(await runtime.isReconciling) }, within: 120)
-            #expect(walked, "R40: the walk ran after the request's start")
+            #expect(walked, "the walk ran after the request's start")
             #expect(
                 await harness.indexRow("notes.txt")?.identifier == identifier,
-                "R40: the walk wrote the replica's file back")
+                "the walk wrote the replica's file back")
             let report = await runtime.recoveryReport
             #expect(report["state"] as? String == "rebuilt")
             let up = try await harness.statusRow()
-            #expect(up["state"] as? String != "not started", "R40: the start succeeded")
+            #expect(up["state"] as? String != "not started", "the start succeeded")
             #expect(
                 (up["lastError"] as? String)?.contains("cannot open this location's index")
                     != true,
-                "R40: the failed start is no longer the last error")
+                "the failed start is no longer the last error")
         }
     }
 
-    /// **R40**, `sshdrive mount` over an index that owes the walk: the location is
+    /// `sshdrive mount` over an index that owes the reconcile walk: the location is
     /// unmounted, its index damaged while it is out of Finder, and mounted again. The start
     /// recovers the index and owes the walk, which reads the replica and so needs the
     /// domain, and every listing is refused until it has run: `mount` adds the domain first
     /// and the walk runs after it.
-    @Test func r40AMountOverAnIndexThatOwesTheWalk() async throws {
+    @Test func aMountOverAnIndexThatOwesTheWalk() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             let locationID = harness.location.id
@@ -255,7 +256,7 @@ extension AgentScenarios.ResilienceScenarios {
             let runtime = try await harness.currentRuntime()
             let walked = try await harness.run(
                 until: { !(await runtime.isReconciling) }, within: 120)
-            #expect(walked, "R40: the walk ran after the mount")
+            #expect(walked, "the walk ran after the mount")
             let calls = Array(harness.replica.calls.dropFirst(before))
             let added = calls.firstIndex {
                 if case .addDomain(let identifier, _, _) = $0 { return identifier == locationID }
@@ -269,11 +270,11 @@ extension AgentScenarios.ResilienceScenarios {
             }
             #expect(
                 added != nil && walk != nil && added! < walk!,
-                "R40: the domain went in before the walk asked for its root: \(calls)")
+                "the domain went in before the walk asked for its root: \(calls)")
             let report = await runtime.recoveryReport
             #expect(
                 ["restored", "rebuilt"].contains(report["state"] as? String ?? ""),
-                "R40: the start recovered the index: \(report)")
+                "the start recovered the index: \(report)")
             // Finder lists the root of a domain added again, as it lists a new mount's, so
             // the location has its root whether or not the restored backup held it.
             try await harness.perform("Finder lists the mounted root") {
@@ -288,26 +289,27 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R41** - the agent restarts on an index SQLite will not read: its header is not a
+    /// The agent restarts on an index SQLite will not read: its header is not a
     /// database's, so the open itself fails. The location starts all the same. Its
     /// runtime holds a writer that never opened, which the recovery reads as unopenable:
     /// the file is emptied under its own inode, the backup goes into it, and the walk
     /// puts back the rows the backup never had under the identifiers the system holds.
     /// The location then converges.
-    @Test func r41AnIndexSQLiteCannotOpenIsBuiltAgain() async throws {
+    @Test func anIndexSQLiteCannotOpenIsBuiltAgain() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             let locationID = harness.location.id
             let indexURL = try harness.base.environment.container.indexURL(locationID: locationID)
-            #expect(try await harness.currentRuntime().backupIndex(reason: "R41"))
-            harness.host.writeFile("r41.txt", text: "after the backup\n")
+            #expect(try await harness.currentRuntime().backupIndex(reason: "a test"))
+            harness.host.writeFile("recent.txt", text: "after the backup\n")
             let seen = try await harness.run(
-                until: { await harness.indexRow("r41.txt") != nil }, within: 120)
-            #expect(seen, "R41: the sweep found the new file")
+                until: { await harness.indexRow("recent.txt") != nil }, within: 120)
+            #expect(seen, "the sweep found the new file")
             var held = try await Self.openDocsAndPlaceTheReplica(harness)
-            let later = try #require(await harness.indexRow("r41.txt")).identifier
-            try harness.replica.placeInMount("r41.txt", identifier: later, locationID: locationID)
-            held["r41.txt"] = later
+            let later = try #require(await harness.indexRow("recent.txt")).identifier
+            try harness.replica.placeInMount(
+                "recent.txt", identifier: later, locationID: locationID)
+            held["recent.txt"] = later
             let inode = Self.inode(indexURL)
 
             try await harness.restartAgent(whileStopped: {
@@ -321,13 +323,13 @@ extension AgentScenarios.ResilienceScenarios {
             #expect(
                 report["state"] as? String == "rebuilt"
                     && report["restoredFromBackup"] as? Bool == true,
-                "R41: the file was emptied and the backup went into it: \(report)")
-            #expect(Self.inode(indexURL) == inode, "R41: under its own inode")
-            #expect(await runtime.isReconciling == false, "R41: the walk cleared the flag")
+                "the file was emptied and the backup went into it: \(report)")
+            #expect(Self.inode(indexURL) == inode, "under its own inode")
+            #expect(await runtime.isReconciling == false, "the walk cleared the flag")
             for (name, identifier) in held.sorted(by: { $0.key < $1.key }) {
                 #expect(
                     await harness.indexRow(name)?.identifier == identifier,
-                    "R41: \(name) is back under the identifier the system holds")
+                    "\(name) is back under the identifier the system holds")
             }
             Self.changeTheServer(harness)
             try await harness.run(for: Self.quiet)
@@ -342,11 +344,11 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: Flapping
 
-    /// **R20** - the Wi-Fi flaps: three seconds up, three seconds down, twenty times, with
-    /// the path following it. Each path that comes back is owed one attempt, and nothing
-    /// more: the busiest minute of the flapping holds no more attempts than path returns
-    /// plus one, and the quiet period after it the ordinary limit.
-    @Test func r20AFlappingNetworkPath() async throws {
+    /// The Wi-Fi flaps: three seconds up, three seconds down, twenty times, with the path
+    /// following it. Each path that comes back is owed one attempt, and nothing more: the
+    /// busiest minute of the flapping holds no more attempts than path returns plus one,
+    /// and the quiet period after it the ordinary limit.
+    @Test func aFlappingNetworkPathConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             let flapStart = harness.host.serverNow
@@ -389,9 +391,9 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: Connect hangs
 
-    /// **R21** - TCP is accepted and the SSH banner never arrives, for two minutes: every
-    /// connect waits out `ConnectTimeout`.
-    @Test func r21ABannerThatNeverArrives() async throws {
+    /// TCP is accepted and the SSH banner never arrives, for two minutes: every connect
+    /// waits out `ConnectTimeout`.
+    @Test func aBannerThatNeverArrivesConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.sshd = .bannerHang
@@ -406,9 +408,9 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The connection goes during the reconnect sequence
 
-    /// **R22** - the connection drops while the reconnect's server probe is running, and
-    /// the next connect is clean.
-    @Test func r22ADropDuringTheServerProbe() async throws {
+    /// The connection drops while the reconnect's server probe is running, and the next
+    /// connect is clean.
+    @Test func aDropDuringTheServerProbeConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.sever(when: .scriptOpened(.probe))
@@ -419,10 +421,10 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R22** - the connection drops while `LocationRuntime.applyConnection` is running
-    /// (its `statvfs` of the root), after the master, the channels and the probe were
+    /// The connection drops while `LocationRuntime.applyConnection` is running (its
+    /// `statvfs` of the root), after the master, the channels and the probe were
     /// all fine.
-    @Test func r22ADropDuringApplyConnection() async throws {
+    @Test func aDropDuringApplyConnectionConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.sever(when: .sftpExtended(name: "statvfs@openssh.com"))
@@ -433,9 +435,9 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R22** - the connection drops while the helper's deployment is interrogating the
-    /// binary on the server.
-    @Test func r22ADropDuringTheHelperDeployment() async throws {
+    /// The connection drops while the helper's deployment is interrogating the binary on
+    /// the server.
+    @Test func aDropDuringTheHelperDeploymentConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.sever(when: .scriptOpened(.interrogate))
@@ -510,14 +512,15 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: Clocks
 
-    /// **R23** - the Mac's wall clock jumps an hour forward after a wake (an NTP
-    /// correction); the server's does not move.
-    @Test func r23TheMacsClockJumpsForwardAfterAWake() async throws {
+    /// The Mac's wall clock jumps an hour forward after a wake (an NTP correction);
+    /// the server's does not move.
+    @Test func theMacsClockJumpsForwardAfterAWakeConverges() async throws {
         await Self.clockJump(by: 3600)
     }
 
-    /// **R23** - and an hour back.
-    @Test func r23TheMacsClockJumpsBackAfterAWake() async throws {
+    /// The Mac's wall clock jumps an hour back after a wake; the server's does
+    /// not move.
+    @Test func theMacsClockJumpsBackAfterAWakeConverges() async throws {
         await Self.clockJump(by: -3600)
     }
 
@@ -558,9 +561,9 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: Long sleeps
 
-    /// **R24** - twelve hours asleep while the server changes a lot: forty new files, an
-    /// edit, a deletion and a rename in the watched root.
-    @Test func r24ATwelveHourSleepWithManyChanges() async throws {
+    /// Twelve hours asleep while the server changes a lot: forty new files, an edit, a
+    /// deletion and a rename in the watched root.
+    @Test func aTwelveHourSleepWithManyChangesConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             try await harness.sleepMac(willSleep: true)
@@ -578,9 +581,9 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The root
 
-    /// **R25** - the root is missing when the location reconnects (an autofs mount not
-    /// there yet, a locked dataset), and appears a minute later.
-    @Test func r25ARootMissingAtReconnect() async throws {
+    /// The root is missing when the location reconnects (an autofs mount not there
+    /// yet, a locked dataset), and appears a minute later.
+    @Test func aRootMissingAtReconnectConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.hideRoot()
@@ -593,9 +596,9 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R25** - the root disappears under a live connection for a minute (the dataset is
-    /// unmounted and remounted) and nothing else happens.
-    @Test func r25ARootMissingUnderALiveConnection() async throws {
+    /// The root disappears under a live connection for a minute (the dataset is unmounted
+    /// and remounted) and nothing else happens.
+    @Test func aRootMissingUnderALiveConnectionConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.hideRoot()

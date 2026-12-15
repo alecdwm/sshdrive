@@ -59,12 +59,13 @@ public struct SweepWindow: Equatable, Sendable {
     /// One cycle's window, as the agent computes it: **elapsed time on our own clock,
     /// applied to the server's own stamp**.
     ///
-    /// This is the rule `H4` is about, and it is the whole reason `compute` takes two
-    /// server timestamps rather than one server timestamp and a `Date`. The stored stamp
-    /// is the server's `date +%s` from the last sweep whose results were applied; the only
-    /// thing our clock is used for is *how long ago that was*, which both clocks agree on
-    /// however far apart they are set. `serverNow` is therefore reconstructed as
-    /// `stored + elapsed` rather than read off either clock's absolute value, and
+    /// `testTheSweepWindowIsElapsedTimeAndNeitherClocksAbsoluteValueEnters` checks this
+    /// rule, and it is the whole reason `compute` takes two server timestamps rather than
+    /// one server timestamp and a `Date`. The stored stamp is the server's `date +%s` from
+    /// the last sweep whose results were applied; the only thing our clock is used for is
+    /// *how long ago that was*, which both clocks agree on however far apart they are set.
+    /// `serverNow` is therefore reconstructed as `stored + elapsed` rather than read off
+    /// either clock's absolute value, and
     ///
     ///     N = ceil((now - takenAt) / 60) + 1
     ///
@@ -84,8 +85,8 @@ public struct SweepWindow: Equatable, Sendable {
     ///
     /// Confidence: the ordinary path is measured, with real sweeps against `deb` and
     /// `alp`. What has never been measured against a real server is the skew itself -
-    /// Docker has no time namespace (`SQ-054`) - so a clock-skewed server is modelled and
-    /// will only ever be modelled.
+    /// Docker has no time namespace - so a clock-skewed server is modelled and will only
+    /// ever be modelled.
     public static func forCycle(
         lastAppliedServerTime: Int64?,
         takenAt: TimeInterval?,

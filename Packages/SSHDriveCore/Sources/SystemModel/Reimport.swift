@@ -3,24 +3,24 @@ import ProviderCore
 
 extension ModelDomain {
 
-    // MARK: `reimportItems(below:)` (`MQ-089`)
+    // MARK: `reimportItems(below:)`
 
     /// `NSFileProviderManager.reimportItems(below:)`.
     ///
-    /// `MQ-089`: the system offers the item and everything it holds on disk below it back
-    /// as `createItem`s with `mayAlreadyExist`, a parent before its children, and the reply
+    /// The system offers the item and everything it holds on disk below it back as
+    /// `createItem`s with `mayAlreadyExist`, a parent before its children, and the reply
     /// settles each one (`finish(created:)`). A file hands over its contents when its bytes
     /// are on disk, an empty file included, and none when it is dataless. An edit or a
     /// create waiting to upload in the subtree is not sent again as itself, because the
     /// reimport's create carries the bytes on disk, and what the subtree held after
-    /// `.cannotSynchronize` leaves the pending set with it (`MQ-087`). Once every item is
-    /// answered the system lists the root, the item and the directories below it again,
-    /// and calls nothing else.
+    /// `.cannotSynchronize` leaves the pending set with it. Once every item is answered the
+    /// system lists the root, the item and the directories below it again, and calls
+    /// nothing else.
     ///
     /// A child is offered once its parent's create has been answered with an item, so
-    /// nothing below a directory is offered while its create fails (`MQ-087`). An item
-    /// with a deletion waiting is not on disk and is not offered. confidence: measured on
-    /// 27.2 alone, and a waiting deletion not at all.
+    /// nothing below a directory is offered while its create fails. An item with a
+    /// deletion waiting is not on disk and is not offered. confidence: measured on macOS
+    /// 27.2 alone (2026-12-09), and a waiting deletion not at all.
     public func reimportItems(below identifier: ProviderItemIdentifier) {
         guard quirks.bool(.reimportOffersEachItemAsACreate) else { return }
         calls.append(.reimportItems(below: identifier.rawValue))

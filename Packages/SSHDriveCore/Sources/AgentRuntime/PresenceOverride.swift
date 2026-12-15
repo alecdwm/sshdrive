@@ -12,10 +12,10 @@ import Config
 /// which its presence seam is made with.
 ///
 /// The file is the one that works. `launchctl setenv` does **not** reach a launchd agent
-/// on macOS 26 (`MQ-067`, measured 2026-09-04): the value is set in the user's session but
-/// the job started from the bundle's `LaunchAgents` plist does not inherit it. The
-/// environment spelling is kept because it costs one line and is the right shape for a
-/// harness that spawns the agent itself.
+/// on macOS 26 (measured 2026-09-04): the value is set in the user's session but the job
+/// started from the bundle's `LaunchAgents` plist does not inherit it. The environment
+/// spelling is kept because it costs one line and is the right shape for a harness that
+/// spawns the agent itself.
 ///
 /// It is read on every call, so writing the file is enough - no restart.
 public enum PresenceOverride {

@@ -59,13 +59,12 @@ public actor SFTPClient {
         /// A ceiling on everything outstanding on this channel at once, whatever the
         /// callers ask for. Soft: it is a gate on new requests, not a hard reservation.
         public var maxOutstandingRequests = 64
-        /// How many `readdir` pages are asked for back to back: the same
-        /// sixteen-request window a transfer uses, because `limits@openssh.com` sizes the
-        /// *request* and says nothing at all about how many may be outstanding
-        /// (`SQ-027`), and a directory handle is no different from a file handle in that
-        /// respect. At the hundred names a page OpenSSH and `pkg/sftp` both send, a
-        /// 10,000-entry directory is 101 requests: seven round trips at this depth,
-        /// against fifty at a depth of two.
+        /// How many `readdir` pages are asked for back to back: the same sixteen-request
+        /// window a transfer uses, because `limits@openssh.com` sizes the *request* and
+        /// says nothing at all about how many may be outstanding, and a directory handle
+        /// is no different from a file handle in that respect. At the hundred names a
+        /// page OpenSSH and `pkg/sftp` both send, a 10,000-entry directory is 101
+        /// requests: seven round trips at this depth, against fifty at a depth of two.
         public var readdirPipelineDepth = 16
         /// How often the deadline sweeper looks. Small enough that a 20 s deadline is
         /// accurate, large enough that a 1 GB transfer does not spend its time here.

@@ -98,9 +98,9 @@ import XPCProtocols
                 NSFileProviderFileSystemFlags.pathExtensionHidden.rawValue)
         }
 
-        /// `changedFields` is the one mirrored mask whose *values* three measured quirks
-        /// name outright: a Finder rename is `0x2` (`MQ-048`), a tag change `0x10`
-        /// (`MQ-042`) and a `chmod` `0x100` (`MQ-047`).
+        /// `changedFields` is the one mirrored mask whose *values* three measured
+        /// quirks name outright: a Finder rename is `0x2`, a tag change `0x10` and a
+        /// `chmod` `0x100`.
         func testItemFieldBitsAreApples() {
             XCTAssertEqual(
                 ProviderItemFields.contents.rawValue, NSFileProviderItemFields.contents.rawValue)
@@ -133,10 +133,14 @@ import XPCProtocols
                 ProviderItemFields.typeAndCreator.rawValue,
                 NSFileProviderItemFields.typeAndCreator.rawValue)
 
-            // The three the quirk table states as numbers.
-            XCTAssertEqual(ProviderItemFields.filename.rawValue, 0x2, "MQ-048")
-            XCTAssertEqual(ProviderItemFields.tagData.rawValue, 0x10, "MQ-042")
-            XCTAssertEqual(ProviderItemFields.fileSystemFlags.rawValue, 0x100, "MQ-047")
+            // The three that docs/quirks/macos.md states as numbers.
+            XCTAssertEqual(
+                ProviderItemFields.filename.rawValue, 0x2,
+                "a Finder rename arrives as changedFields 0x2")
+            XCTAssertEqual(
+                ProviderItemFields.tagData.rawValue, 0x10, "a tag change arrives as 0x10")
+            XCTAssertEqual(
+                ProviderItemFields.fileSystemFlags.rawValue, 0x100, "a chmod arrives as 0x100")
         }
 
         // MARK: Error codes
@@ -175,10 +179,12 @@ import XPCProtocols
 
             // `NSFileProviderErrorNonEvictable` has no Swift symbol to compare against;
             // the number is the one `evictItem` returned on the VM for a pending upload
-            // and for a kept item alike (`MQ-018`, measured 2026-09-04).
-            XCTAssertEqual(ProviderFailure.nonEvictable.appleErrorCode, -2008, "MQ-018")
+            // and for a kept item alike (measured 2026-09-04).
+            XCTAssertEqual(
+                ProviderFailure.nonEvictable.appleErrorCode, -2008,
+                "evictItem refused a pending upload and a kept item with -2008")
 
-            // The trash refusal's domain and code (`MQ-010`).
+            // The trash refusal's domain and code.
             XCTAssertEqual(
                 ProviderFailure.featureUnsupported.appleErrorCode, NSFeatureUnsupportedError)
             XCTAssertEqual(ProviderFailure.featureUnsupported.appleErrorDomain, NSCocoaErrorDomain)
@@ -198,7 +204,8 @@ import XPCProtocols
 
         /// The content policy is mapped by symbol, not by number, in both directions -
         /// but the two enums have to agree case for case or a pinned item would be served
-        /// the wrong policy, and `MQ-024` says the policy is what refuses an eviction.
+        /// the wrong policy, and the effective policy, not `allowsEvicting`, is what
+        /// refuses an eviction.
         func testContentPolicyCasesLineUp() {
             XCTAssertEqual(
                 ProviderContentPolicy.inherited.rawValue, SSHDriveContentPolicy.inherited.rawValue)

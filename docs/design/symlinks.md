@@ -17,8 +17,10 @@ symlink in the mount. That is the only representation used.
 On the Mac the system creates a real symlink under `~/Library/CloudStorage/` whose `readlink` is
 the row's target. Finder lists every link with Kind "Alias" and the arrow badge (a badged folder
 icon for a link to a directory), and draws a dangling link exactly like a working one, with no
-broken-link marker (MQ-076, MQ-077, gotcha 54). That is why a link whose target may appear later
-is worth showing.
+broken-link marker (measured: [the link
+itself](../quirks/macos.md#system-makes-real-symlinks-under-cloud-storage), [a dangling
+one](../quirks/macos.md#a-dangling-symlink-presents-identically)). That is why a link whose
+target may appear later is worth showing.
 
 ## The inside-the-root check
 
@@ -73,7 +75,9 @@ extension serves it without repeating the check.
 ## Reading targets
 
 SFTP v3's `readdir` carries attributes but no target, so every link a listing reports costs a
-`readlink` before its row can be built (SQ-031). A directory of ordinary files pays nothing.
+`readlink` before its row can be built
+([measured](../quirks/servers.md#readdir-carries-no-link-target)). A directory of ordinary files
+pays nothing.
 
 The `readlink`s go through the SFTP client's window ([sftp](sftp.md#readdir)): independent
 requests, sixteen in flight on the one channel, one more issued for each answer that lands. A
@@ -121,7 +125,7 @@ must not silently replace it.
 ### Creating a link from the Mac
 
 `ln -s` inside the mount arrives as a `createItem` with `.symbolicLink` and the target intact
-(MQ-076).
+([measured](../quirks/macos.md#system-makes-real-symlinks-under-cloud-storage)).
 
 - A **relative target inside the share** is accepted, and the agent issues an SFTP `symlink` with
   the string unchanged.
@@ -134,7 +138,8 @@ must not silently replace it.
     `ln -s` itself succeeds: the system takes the item locally first, and the refusal comes back as
     the item's `uploadingError`, an `NSFileProviderErrorCannotSynchronize` with the system's own
     wording. The link sits in the replica with an error badge and the system keeps retrying it. Our
-    sentence reaches the user only through `sshdrive status`'s sync-error list (MQ-078, gotcha 55).
+    sentence reaches the user only through `sshdrive status`'s sync-error list
+    ([measured](../quirks/macos.md#a-refused-create-surfaces-as-uploading-error)).
 
 Finder cannot create symlinks; it creates alias files, which upload as regular files. Converting
 those into remote symlinks is [future work](future-work.md).

@@ -2,17 +2,21 @@ import Foundation
 
 /// The quirk table (docs/design/testing.md).
 ///
-/// Every rule `SystemModel` implements is keyed on an id from `docs/quirks/macos.md`, and
-/// every value it uses is resolved out of this table for the macOS version the scenario
-/// names. Adding macOS 27 is a new column here and no scenario change.
+/// Every rule `SystemModel` implements is keyed on a row of `docs/quirks/macos.md`, by
+/// the row's anchor, and every value it uses is resolved out of this table for the
+/// macOS version the scenario names. Adding macOS 27 is a new column here and no
+/// scenario change.
 ///
 /// The two columns that exist today are 26.4 and 26.6, and they are **identical unless a
 /// quirk says otherwise** - the catalog records which version each behaviour was measured
-/// on, and nothing measured so far differs between the two. `MQ-005` is the one row whose
-/// measurement came from 26.6; nothing about it suggests 26.4 behaves differently and 26.4
-/// is where the reproduction ran, so it covers both. `MQ-087`, `MQ-088` and `MQ-089` were
-/// measured on 27.2 alone, with 26.4 left empty in the catalogue; the model carries them on
-/// both columns, and each measurement's source says so with a `confidence:` note.
+/// on, and nothing measured so far differs between the two. The throttle on a failing
+/// change enumeration is the one row whose measurement came from 26.6; nothing about it
+/// suggests 26.4 behaves differently and 26.4 is where the reproduction ran, so it covers
+/// both. Three of the rows the model reads were measured on 27.2 alone, with 26.4 left
+/// empty in the catalogue: a `.cannotSynchronize` failure held until it is signalled, a
+/// held listing sitting in the pending set as a download, and `reimportItems(below:)`
+/// offering each item as a create. The model carries them on both columns, and each
+/// measurement's source says so with a `confidence:` note.
 public enum MacOSVersion: String, CaseIterable, Sendable, Hashable {
     case v26_4 = "26.4"
     case v26_6 = "26.6"
@@ -32,13 +36,15 @@ public enum QuirkValue: Equatable, Sendable {
     case int(Int)
     case duration(Double)
     case text(String)
-    /// A measured *schedule* - the retry intervals of `MQ-014` and `MQ-035`, which were
-    /// recorded one interval at a time and are the only shape of value that is a list.
+    /// A measured *schedule* - the retry intervals of a `.filenameCollision` create and
+    /// of a queued write, which were recorded one interval at a time and are the only
+    /// shape of value that is a list.
     case durations([Double])
 }
 
-/// One measurement of one quirk: which versions it covers, what was seen, and when it was
-/// measured. The row under the same id in `docs/quirks/macos.md` is the catalogue.
+/// One measurement of one quirk: which versions it covers, what was seen, and when it
+/// was measured. The row of `docs/quirks/macos.md` whose anchor is the quirk's id is
+/// the catalogue.
 public struct QuirkMeasurement: Sendable {
     public let versions: [MacOSVersion]
     public let value: QuirkValue
@@ -150,7 +156,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 29")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .workingSetIsChangeStreamOnly,
@@ -180,7 +186,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 78")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .changeEnumerationThrottleThreshold,
@@ -220,7 +226,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 58")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .cannotSynchronizeIsHeldUntilSignalled,
@@ -232,7 +238,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
                     source:
-                        "measured on macOS 27.2, 2026-12-08 and 2026-12-09; gotcha 117 "
+                        "measured on macOS 27.2, 2026-12-08 and 2026-12-09 "
                         + "(confidence: neither 26.4 nor 26.6 was measured, and the model "
                         + "carries the 27.2 reading on both)")
             ]),
@@ -246,7 +252,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
                     source:
-                        "measured on macOS 27.2, 2026-12-08; gotcha 122 (confidence: neither "
+                        "measured on macOS 27.2, 2026-12-08 (confidence: neither "
                         + "26.4 nor 26.6 was measured, and the model carries the 27.2 reading "
                         + "on both)")
             ]),
@@ -259,7 +265,8 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .duration(0.066),
                     source:
-                        "measured on macOS 27.2, 2026-12-08, and within 5 ms in MQ-087's run; "
+                        "measured on macOS 27.2, 2026-12-08, and within 5 ms in the run that measured how "
+                        + "a .cannotSynchronize failure is held; "
                         + "the model retries at the slowest (confidence: neither 26.4 nor 26.6 "
                         + "was measured)")
             ]),
@@ -281,7 +288,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .duration(60.19),
-                    source: "measured 2026-09-04; gotcha 60")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .believesReturnedVersions,
@@ -291,7 +298,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 30")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .killsIdleInstances,
@@ -307,21 +314,48 @@ extension QuirkTable {
 }
 
 extension QuirkID {
-    public static let enumerateOnceEver: QuirkID = "MQ-001"
-    public static let workingSetIsChangeStreamOnly: QuirkID = "MQ-002"
-    public static let freshInstancePerSignal: QuirkID = "MQ-003"
-    public static let emptyChangeSetMeansUpToDate: QuirkID = "MQ-004"
-    public static let changeEnumerationThrottleThreshold: QuirkID = "MQ-005"
-    /// Two more values off the same measurement, kept as ids of their own so the model
-    /// never carries a number that is not in the catalogue.
-    public static let changeEnumerationThrottleCeiling: QuirkID = "MQ-005.ceiling"
-    public static let changeEnumerationThrottleAtSevenErrors: QuirkID = "MQ-005.at7"
-    public static let syncAnchorExpiredIsReAsked: QuirkID = "MQ-006"
-    public static let noTimeoutOnEnumerateItems: QuirkID = "MQ-007"
-    public static let believesReturnedVersions: QuirkID = "MQ-013"
-    public static let signalErrorResolvedIsTheOnlyFlush: QuirkID = "MQ-037"
-    public static let killsIdleInstances: QuirkID = "MQ-073"
-    public static let cannotSynchronizeIsHeldUntilSignalled: QuirkID = "MQ-087"
-    public static let heldListingIsAPendingDownload: QuirkID = "MQ-088"
-    public static let cannotSynchronizeRetryDelay: QuirkID = "MQ-088.retry"
+    /// A folder is enumerated once, ever; revisiting it makes no enumerator call.
+    public static let enumerateOnceEver: QuirkID = "enumerate-once-ever"
+    /// The working set is only a change stream; a listing of it returns nothing.
+    public static let workingSetIsChangeStreamOnly: QuirkID = "working-set-is-change-stream-only"
+    /// Every working-set signal and queued-write retry starts a fresh
+    /// extension instance.
+    public static let freshInstancePerSignal: QuirkID = "fresh-instance-per-signal"
+    /// An empty change set at the held anchor tells the system it is up to date.
+    public static let emptyChangeSetMeansUpToDate: QuirkID = "empty-change-set-means-up-to-date"
+    /// A change enumeration that keeps failing is throttled: 27 errors to a
+    /// 47-minute retry.
+    public static let changeEnumerationThrottleThreshold: QuirkID =
+        "failing-change-enumeration-is-throttled"
+    /// The retry that throttle reached after 27 consecutive errors: 47 minutes. This
+    /// and the next are more values off the same measurement, kept as ids of their own
+    /// so the model never carries a number that is not in the catalogue.
+    public static let changeEnumerationThrottleCeiling: QuirkID =
+        "failing-change-enumeration-is-throttled.ceiling"
+    /// The same throttle after 7 consecutive errors: 1 min 34 s.
+    public static let changeEnumerationThrottleAtSevenErrors: QuirkID =
+        "failing-change-enumeration-is-throttled.at7"
+    /// `.syncAnchorExpired` makes the system re-ask from a fresh anchor.
+    public static let syncAnchorExpiredIsReAsked: QuirkID = "sync-anchor-expired-is-re-asked"
+    /// An `enumerateItems` held the full 60 s is not timed out.
+    public static let noTimeoutOnEnumerateItems: QuirkID = "no-timeout-on-enumerate-items"
+    /// The system believes whatever version a reply carries and never re-fetches it.
+    public static let believesReturnedVersions: QuirkID = "system-believes-returned-versions"
+    /// Only `signalErrorResolved(.serverUnreachable)` flushes a queued write.
+    public static let signalErrorResolvedIsTheOnlyFlush: QuirkID =
+        "signal-error-resolved-is-the-only-flush"
+    /// An idle extension instance is killed, and its XPC connection invalidates
+    /// with it.
+    public static let killsIdleInstances: QuirkID = "system-kills-idle-extension-instances"
+    /// A `.cannotSynchronize` failure is held until
+    /// `signalErrorResolved(.cannotSynchronize)`.
+    public static let cannotSynchronizeIsHeldUntilSignalled: QuirkID =
+        "cannot-synchronize-is-held-until-signalled"
+    /// A held listing is a pending download with no error; a held save, an upload
+    /// with its error.
+    public static let heldListingIsAPendingDownload: QuirkID = "held-listing-is-a-pending-download"
+    /// How long after `signalErrorResolved(.cannotSynchronize)` the held
+    /// operations retry.
+    public static let cannotSynchronizeRetryDelay: QuirkID =
+        "held-listing-is-a-pending-download.retry"
 }

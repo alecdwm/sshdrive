@@ -682,12 +682,13 @@ public actor DomainManager {
     /// Runs the locations concurrently, and each `-O exit` is bounded by `Spawn`'s own
     /// timeout, so a server that has stopped answering cannot hold the exit open.
     ///
-    /// - Returns: what it took down, so `P4` can assert from the agent's side that the
-    ///   shutdown reached **every** location and then ran the argv sweep - `SQ-043`'s
-    ///   second master, the one with no socket at all, is invisible to anything else, and
-    ///   `SQ-044`'s master whose socket was already unlinked cannot be reached by
-    ///   `-O exit`. Counting is all a caller may do with it: the kill itself is
-    ///   `ControlSocket`'s, and `K5`/`K6` are where it is defended.
+    /// - Returns: what it took down, so `terminationShutsEveryMasterAndExitsZero` can
+    ///   assert from the agent's side that the shutdown reached **every** location and then
+    ///   ran the argv sweep - the second master a restarted location can hold, the one with
+    ///   no socket at all, is invisible to anything else, and a master whose socket was
+    ///   already unlinked cannot be reached by `-O exit`. Counting is all a caller may do
+    ///   with it: the kill itself is `ControlSocket`'s, and the orphan-sweep and
+    ///   `agent stop` scenarios in Tests/ServerModelTests/MasterScenarios.swift defend it.
     @discardableResult
     public func shutdownAll() async -> ShutdownSummary {
         // A domain this agent disconnected is reconnected before it exits. Left as it is,
@@ -739,7 +740,7 @@ public actor DomainManager {
             evictors: evictors.count, straySweepRan: true, strayMastersKilled: strays.count)
     }
 
-    /// What one shutdown took down (`P4`).
+    /// What one shutdown took down.
     public struct ShutdownSummary: Sendable, Equatable {
         public var locations: Int
         public var gates: Int
@@ -747,8 +748,7 @@ public actor DomainManager {
         public var evictors: Int
         /// Whether the argv sweep for stray masters ran at all. It is unconditional and
         /// runs **after** every transport is down, which is the only place it is safe: a
-        /// master this agent still means to use looks exactly like a stray one
-        /// (`SQ-043`).
+        /// master this agent still means to use looks exactly like a stray one.
         public var straySweepRan: Bool
         public var strayMastersKilled: Int
     }
@@ -819,7 +819,7 @@ public actor DomainManager {
     }
 
     /// One look: a sleep long enough to matter runs the wake path, whether or not a power
-    /// message announced it. A dark wake delivers none (MQ-084).
+    /// message announced it. A dark wake delivers none (measured on macOS 27.2, 2026-12-04).
     private func lookAtTheClocks() async {
         guard var watch = wakeWatch else { return }
         let asleep = watch.look(at: clockReading())
@@ -905,9 +905,9 @@ public actor DomainManager {
 
     private func fileProviderRequestArrived(_ domainIdentifier: String) async {
         guard let gate = gates[domainIdentifier] else { return }
-        // A disconnected domain's requests are answered by the system and never reach us
-        // (`MQ-091`), so one that does says the domain is connected after all, and the
-        // system is asked again.
+        // A disconnected domain's requests are answered by the system and never reach
+        // us (measured on macOS 27.2, 2026-12-09), so one that does says the domain
+        // is connected after all, and the system is asked again.
         if disconnectReasons[domainIdentifier] != nil {
             await settleDomainConnection(locationID: domainIdentifier, askingTheSystem: true)
         }
@@ -1344,9 +1344,9 @@ public actor DomainManager {
     /// gate wants differs from what the agent last did. Each failed attempt asks the gate,
     /// and nothing more while the answer stays the same.
     ///
-    /// A domain disconnected with another sentence is reconnected first: Finder keeps
-    /// drawing the first sentence a domain was disconnected with until it is reconnected
-    /// (`MQ-091`).
+    /// A domain disconnected with another sentence is reconnected first: Finder
+    /// keeps drawing the first sentence a domain was disconnected with until it
+    /// is reconnected.
     public func settleDomainConnection(locationID: String, askingTheSystem: Bool = false) async {
         if settling.contains(locationID) {
             settleAgain[locationID] = (settleAgain[locationID] ?? false) || askingTheSystem
@@ -1435,9 +1435,9 @@ public actor DomainManager {
     ///
     /// The extension disconnects its domain when a call to the agent fails, and nothing
     /// else tells the agent: the system starts no extension for a disconnected domain, so
-    /// no request arrives (`MQ-091`), and a connection that never dropped runs no reconnect
-    /// sequence. Such a disconnect is lifted here while the location's gate has no stop
-    /// that disconnects; the agent's own is left as it is, and one of the agent's that the
+    /// no request arrives, and a connection that never dropped runs no reconnect sequence.
+    /// Such a disconnect is lifted here while the location's gate has no stop that
+    /// disconnects; the agent's own is left as it is, and one of the agent's that the
     /// system no longer holds is made again.
     public func lookAtTheDomains() async {
         let replica = environment.replica
@@ -1495,7 +1495,7 @@ public actor DomainManager {
         // The adapter also clears `supportsSyncingTrash`, which defaults to YES: with it
         // the system draws a `.Trash` in the mount, syncs it to the extension, and loops
         // on materializing a container we do not serve; anything that stats `.Trash`, such
-        // as `ls -la`, waits on that loop (`MQ-008`/`MQ-009`).
+        // as `ls -la`, waits on that loop.
         let domain = ReplicaDomain(identifier: location.id, displayName: location.displayName)
         let replica = environment.replica
         do {
@@ -1523,8 +1523,8 @@ public actor DomainManager {
         }
         Log.agent.notice(
             "added domain \(location.id, privacy: .public) as \(location.displayName, privacy: .public)")
-        // `add(domain)` lifts a disconnect (`MQ-091`), so a location that is still stopped
-        // is disconnected again.
+        // `add(domain)` lifts a disconnect, so a location that is still stopped is
+        // disconnected again.
         await settleDomainConnection(locationID: location.id, askingTheSystem: true)
     }
 

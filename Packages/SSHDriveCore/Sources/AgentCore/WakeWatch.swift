@@ -3,13 +3,13 @@ import SSHProcess
 /// The agent's own notice of a sleep, for the sleeps macOS does not announce
 /// (docs/design/offline.md, "A sleep with no power message").
 ///
-/// A dark wake, and the sleep that ends it, deliver no power message (MQ-084). Without
-/// one the wake path - the breaker's reset, the check of a connection that survived, the
-/// full sweep - would wait for the next full wake, and a connection brought up in one dark
-/// wake would be trusted, half-open, through the next. So the agent also looks at its two
-/// monotonic clocks every `lookSeconds`, on a timer that counts sleep and therefore goes
-/// off as soon as the Mac wakes, and a look that finds a sleep the heartbeat wrapper may
-/// not have survived runs the wake path itself.
+/// A dark wake, and the sleep that ends it, deliver no power message (measured on macOS
+/// 27.2, 2026-12-04). Without one the wake path - the breaker's reset, the check of a
+/// connection that survived, the full sweep - would wait for the next full wake, and a
+/// connection brought up in one dark wake would be trusted, half-open, through the next.
+/// So the agent also looks at its two monotonic clocks every `lookSeconds`, on a timer
+/// that counts sleep and therefore goes off as soon as the Mac wakes, and a look that
+/// finds a sleep the heartbeat wrapper may not have survived runs the wake path itself.
 ///
 /// One sleep can then be noticed twice: a full wake delivers the did-wake message, and the
 /// look goes off at the same wake, in either order. Each notice moves the reading the next

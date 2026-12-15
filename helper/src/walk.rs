@@ -21,9 +21,9 @@ use std::path::Path;
 use std::time::Duration;
 
 /// How often a watcher tries again each directory it could not watch, or could not read
-/// in full, for want of permission (`SQ-091`). The mode coming back raises nothing it can
-/// rely on: nothing watches a directory whose watch was refused, and a directory above a
-/// watched one regaining search permission raises no event on the watch below it.
+/// in full, for want of permission. The mode coming back raises nothing it can rely on:
+/// nothing watches a directory whose watch was refused, and a directory above a watched
+/// one regaining search permission raises no event on the watch below it.
 pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 
 /// Whether the directory at `absolute` can be read and searched now, which the agent's
@@ -31,7 +31,7 @@ pub const RETRY_INTERVAL: Duration = Duration::from_secs(15);
 /// when it has none, does not fail for want of permission. Both watchers ask this
 /// before reporting a directory they could not read as `rescan`, and ask the open and
 /// the lookup themselves rather than `access(2)`, which need not agree with what a
-/// sandbox policy, an LSM or a network filesystem refuses at the open (`SQ-094`).
+/// sandbox policy, an LSM or a network filesystem refuses at the open.
 pub fn can_list(absolute: &Path) -> bool {
     let Ok(mut entries) = std::fs::read_dir(absolute) else {
         return false;
@@ -66,10 +66,10 @@ impl<'a> SweepOptions<'a> {
 }
 
 /// One sweep, as a list of events ready to write, adding to `unreadable` every directory
-/// it could not read or search, under which it looked at nothing (`SQ-093`): a root
-/// behind a directory the account cannot search, a directory `readdir` refuses, and one
-/// whose entries all refuse `lstat`. The `sweep` subcommand wraps the events in
-/// `sweep_start` / `sweep_end`.
+/// it could not read or search, under which it looked at nothing: a root behind a
+/// directory the account cannot search, a directory `readdir` refuses, and one whose
+/// entries all refuse `lstat`. The `sweep` subcommand wraps the events in `sweep_start`
+/// / `sweep_end`.
 ///
 /// `tick` is called at every directory and every entry the sweep reads. A walk of a
 /// large tree can outlast the agent's 60 s silence limit, and the watcher runs its walks
@@ -562,9 +562,9 @@ mod tests {
     }
 
     /// The content sweep names every directory under which it looked at nothing: one
-    /// `readdir` refuses (`000`, `300`), one whose entries refuse `lstat` (`600`), and a
-    /// root behind a directory it cannot search. What is below each is unknown, never
-    /// unchanged (`SQ-093`).
+    /// `readdir` refuses (`000`, `300`), one whose entries refuse `lstat` (`600`), and
+    /// a root behind a directory it cannot search. What is below each is unknown,
+    /// never unchanged.
     #[test]
     fn the_sweep_names_every_directory_it_could_not_read() {
         use std::os::unix::fs::PermissionsExt;

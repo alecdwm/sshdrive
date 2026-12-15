@@ -7,8 +7,8 @@ import Foundation
 /// `Host key verification failed.`, and the slow retry only checks the same file again.
 /// `sshdrive auth` runs the collect connection under `ask`: an unknown key's fingerprint
 /// question reaches the terminal, `ssh` writes the answer to `known_hosts`, and the
-/// location reconnects at once. A changed key raises no question under `ask` either
-/// (`SQ-049`), so its old entry is removed with `ssh-keygen -R` first.
+/// location reconnects at once. A changed key raises no question under `ask` either, so
+/// its old entry is removed with `ssh-keygen -R` first.
 public struct HostKeyAdvice: Sendable, Equatable {
     /// The line printed above the commands.
     public var problem: String

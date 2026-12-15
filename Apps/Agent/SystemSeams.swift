@@ -282,7 +282,7 @@ final class DistributedScreenLockObserver: ScreenLockObserving, @unchecked Senda
 
 /// `SMAppService.agent(plistName:)`. Registration is idempotent and is done on every
 /// launch rather than checking `status` first; it is not self-repairing, which is why the
-/// `unregister` role exists (`MQ-062`, `MQ-063`).
+/// `unregister` role exists.
 struct SMAppServiceLoginItem: LoginItemControlling {
     private var service: SMAppService {
         SMAppService.agent(plistName: "\(SSHDriveIdentifiers.agentLabel).plist")
@@ -369,7 +369,7 @@ struct RunningBundle: BundleInspecting {
     /// Every path LaunchServices holds a record for under `bundleID`. `lsregister -dump`
     /// is the only way to ask it, and it prints every record on the machine - tens of
     /// thousands of lines - so the output is read to the end before the process is waited
-    /// on, and `LaunchServicesDump` picks the paths out of it (`MQ-081`).
+    /// on, and `LaunchServicesDump` picks the paths out of it.
     func launchServicesRecordPaths(bundleID: String) -> [String] {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: AgentLifecycle.lsregisterPath)
@@ -401,8 +401,8 @@ struct RunningBundle: BundleInspecting {
 
     /// `lsregister -f -R -trusted` on our own bundle: force, recursive, and trusting the
     /// signature already on disk. It rebuilds the bundle's LaunchServices record, which is
-    /// what makes PlugInKit discover the appex once the records answering for us are gone
-    /// (`MQ-081`). The binary is not on any PATH and is spelled absolutely.
+    /// what makes PlugInKit discover the appex once the records answering for us are gone.
+    /// The binary is not on any PATH and is spelled absolutely.
     func forceLaunchServicesRegistration() -> Bool {
         let process = Process()
         process.executableURL = URL(fileURLWithPath: AgentLifecycle.lsregisterPath)

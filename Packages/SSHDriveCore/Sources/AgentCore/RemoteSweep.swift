@@ -47,7 +47,7 @@ public enum RemoteSweep {
         /// spelled them (`SweepPlan.script()`). `find` prints nothing for them.
         public var goneRoots: [Data]
         /// The directories the sweep could not read or search, spelled the same way, a
-        /// directory named twice once (`SQ-093`). Nothing under them was printed.
+        /// directory named twice once. Nothing under them was printed.
         public var unreadable: [Data]
         public var duration: TimeInterval
         /// True when the closing sentinel never arrived: the output is a prefix of the
@@ -244,19 +244,19 @@ public enum RemoteSweep {
     /// Reads one sweep off a channel and turns it into an `Outcome`.
     ///
     /// Split out of `run` so that a scenario can drive it against a **real** exec channel
-    /// whose remote end really died mid-sweep (`H5`), rather than reproducing the read
-    /// loop - or, worse, hand-building an `Outcome` and asserting against the thing it
-    /// just wrote. Everything the rule depends on is here: the scan for the closing
-    /// sentinel, and `truncated`.
+    /// whose remote end really died mid-sweep, rather than reproducing the read loop -
+    /// or, worse, hand-building an `Outcome` and asserting against the thing it just
+    /// wrote. Everything the rule depends on is here: the scan for the closing sentinel,
+    /// and `truncated`.
     ///
     /// **The closing sentinel is the only end-of-sweep there is.** EOF is not one: an
-    /// account whose rc file leaves a background child holding stdout never sends it
-    /// (`SQ-016`), and a channel that died mid-walk sends it *early*. So the marker is the
-    /// signal, and its absence means the output is a prefix of a sweep - at which point
-    /// the server's stamp must not be stored, however plainly it arrived in the first
-    /// record. Storing it would move the window forward over changes this sweep never got
-    /// as far as reporting, and nothing would look at them again until the 30-minute
-    /// insurance pass (docs/design/change-detection.md).
+    /// account whose rc file leaves a background child holding stdout never sends it, and
+    /// a channel that died mid-walk sends it *early*. So the marker is the signal, and its
+    /// absence means the output is a prefix of a sweep - at which point the server's stamp
+    /// must not be stored, however plainly it arrived in the first record. Storing it
+    /// would move the window forward over changes this sweep never got as far as
+    /// reporting, and nothing would look at them again until the 30-minute insurance pass
+    /// (docs/design/change-detection.md).
     ///
     /// The closing sentinel is the only marker `collect` needs, and it can only find it
     /// because the channel's opening read leaves it in the stream: the opening and

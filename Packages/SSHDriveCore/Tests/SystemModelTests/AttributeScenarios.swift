@@ -5,21 +5,21 @@ import ProviderCore
 import SystemModel
 import XPCProtocols
 
-/// **Suite L - paths, names and attributes**, and `E3`, which is about the same blob
-/// (docs/design/testing.md).
+/// **Paths, names and attributes**, and the sorted keys of the attributes blob those
+/// scenarios rest on (docs/design/testing.md).
 ///
-/// The whole local-attribute design (docs/design/names-and-attributes.md) rests on three
-/// measurements that all cut the same way: the system decides what we are told
-/// (`MQ-044`), tags are not an xattr (`MQ-042`), and what we do not return we lose
-/// (`MQ-043`).
+/// The whole local-attribute design (docs/design/names-and-attributes.md) rests on
+/// three measurements that all cut the same way: the system decides what we are told,
+/// tags are not an xattr, and what we do not return we lose (all three measured on
+/// macOS 26.4, 2026-09-04).
 final class AttributeScenarios: XCTestCase {
 
-    // MARK: L3 - `displayName` is the bare nickname
+    // MARK: `displayName` is the bare nickname
 
-    /// `MQ-050`: the mount directory is `SSHDrive-<displayName, spaces removed>` and
-    /// Finder's label is `SSH Drive - <displayName>`, so a nickname that already contains
-    /// the app's name stutters in both. Nothing in the system trims it for us.
-    func testL3_TheMountDirectoryAndTheLabelAreDerivedFromTheBareNickname() throws {
+    /// The mount directory is `SSHDrive-<displayName, spaces removed>` and Finder's label
+    /// is `SSH Drive - <displayName>`, so a nickname that already contains the app's name
+    /// stutters in both. Nothing in the system trims it for us.
+    func testTheMountDirectoryAndTheLabelAreDerivedFromTheBareNickname() throws {
         let plain = try ScenarioHarness(displayName: "nas")
         let plainDomain = try plain.addDomain()
         XCTAssertEqual(plainDomain.mountDirectoryName, "SSHDrive-nas")
@@ -27,20 +27,22 @@ final class AttributeScenarios: XCTestCase {
 
         let stuttering = try ScenarioHarness(displayName: "SSH Drive - nas2")
         let stutteringDomain = try stuttering.addDomain()
-        XCTAssertEqual(stutteringDomain.mountDirectoryName, "SSHDrive-SSHDrive-nas2", "MQ-050")
+        XCTAssertEqual(
+            stutteringDomain.mountDirectoryName, "SSHDrive-SSHDrive-nas2",
+            "a nickname that repeats the app's name stutters")
         XCTAssertEqual(stutteringDomain.sidebarLabel, "SSH Drive - SSH Drive - nas2")
     }
 
-    // MARK: L4 - tags travel as `tagData`
+    // MARK: Tags travel as `tagData`
 
     /// A tagged file, evicted and re-downloaded.
     ///
-    /// `MQ-042`: the tag arrives as one `modifyItem` with `changedFields = 0x10` and an
-    /// **empty** `extendedAttributes` dictionary - it is never an xattr. The metadata
-    /// version moves, because the blob it hashes moved. `MQ-043`: the tag survives the
-    /// re-download **because the item returns it**; an item that returned nothing would
-    /// lose the user's tags, which is the loss this design exists to prevent.
-    func testL4_ATagIsTagDataAndSurvivesAReDownloadBecauseWeReturnIt() throws {
+    /// The tag arrives as one `modifyItem` with `changedFields = 0x10` and an **empty**
+    /// `extendedAttributes` dictionary - it is never an xattr. The metadata version
+    /// moves, because the blob it hashes moved. The tag survives the re-download
+    /// **because the item returns it**; an item that returned nothing would lose the
+    /// user's tags, which is the loss this design exists to prevent.
+    func testATagIsTagDataAndSurvivesAReDownloadBecauseWeReturnIt() throws {
         let harness = try ScenarioHarness()
         let file = try harness.serverCreates("tagged.txt")
         let domain = try harness.addDomain()
@@ -59,28 +61,29 @@ final class AttributeScenarios: XCTestCase {
         harness.finder.tag(harness.id(file), tagArchive)
         harness.system.advance(1)
 
-        XCTAssertEqual(seenFields, 0x10, "MQ-042: NSFileProviderItemTagData and nothing else")
-        XCTAssertNil(seenXattrs, "MQ-042: an empty extendedAttributes dictionary came with it")
+        XCTAssertEqual(seenFields, 0x10, "NSFileProviderItemTagData and nothing else")
+        XCTAssertNil(seenXattrs, "an empty extendedAttributes dictionary came with it")
         let tagged = try XCTUnwrap(domain.replica.item(harness.id(file)))
         XCTAssertNotEqual(tagged.metadataVersion, before, "the xattr hash moved the version")
 
         // Evict and re-download: the system rebuilds the tags xattr from what the item
-        // returns, which is why the row stores it. The eviction needs the retry of
-        // `MQ-017`, because it is being issued straight after a `modifyItem` reply.
+        // returns, which is why the row stores it. The eviction needs a retry, because
+        // one issued straight after a `modifyItem` reply is refused -2008.
         XCTAssertTrue(domain.evictWithBackoff(harness.id(file)).outcome.didEvict)
         harness.finder.read(harness.id(file))
         let restored = try XCTUnwrap(domain.replica.item(harness.id(file)))
-        XCTAssertEqual(restored.tagData, tagArchive, "MQ-043: because our item carried it")
+        XCTAssertEqual(
+            restored.tagData, tagArchive, "the tag survived because our item carried it")
         XCTAssertEqual(restored.extendedAttributes[ModelDomain.tagsXattrName], tagArchive)
     }
 
-    /// **The bite-proof for `MQ-043`.** The same round trip with an item that returns no
-    /// `tagData`: an item that does not return what it stored loses the tag on every
-    /// re-download.
+    /// **The bite-proof for tags wiped on a re-download.** The same round trip with an
+    /// item that returns no `tagData`: an item that does not return what it stored loses
+    /// the tag on every re-download.
     ///
     /// The tags xattr is gone after the re-download, and no error is raised anywhere: the
     /// user simply loses the colour on the next remote change.
-    func testL4_AnItemThatReturnsNoTagDataLosesTheUsersTags() throws {
+    func testAnItemThatReturnsNoTagDataLosesTheUsersTags() throws {
         let harness = try ScenarioHarness()
         let file = try harness.serverCreates("tagged.txt")
         let domain = try harness.addDomain()
@@ -96,17 +99,17 @@ final class AttributeScenarios: XCTestCase {
         harness.finder.read(harness.id(file))
 
         let restored = try XCTUnwrap(domain.replica.item(harness.id(file)))
-        XCTAssertNil(restored.tagData, "MQ-043: wiped on the next re-download")
+        XCTAssertNil(restored.tagData, "the tags are wiped on the next re-download")
         XCTAssertNil(restored.extendedAttributes[ModelDomain.tagsXattrName])
     }
 
-    /// `MQ-079`: the system asks **once**, and it asks once even when the reply carries the
-    /// metadata version the item already had. So the xattr hash is not what stops a retry
-    /// loop - there is no retry loop, for the same reason a returned version is believed at
-    /// all (`MQ-013`). What the hash is for is the other direction: it is the only thing
-    /// that moves an item's version when the **agent** changes the stored blob, which a
-    /// restore from the index backup does.
-    func testL4_AFrozenMetadataVersionStillEndsTheModify() throws {
+    /// The system asks **once**, and it asks once even when the reply carries the metadata
+    /// version the item already had. So the xattr hash is not what stops a retry loop -
+    /// there is no retry loop, for the same reason a returned version is believed at all.
+    /// What the hash is for is the other direction: it is the only thing that moves an
+    /// item's version when the **agent** changes the stored blob, which a restore from the
+    /// index backup does.
+    func testAFrozenMetadataVersionStillEndsTheModify() throws {
         let harness = try ScenarioHarness()
         let file = try harness.serverCreates("frozen.txt")
         let domain = try harness.addDomain()
@@ -126,22 +129,23 @@ final class AttributeScenarios: XCTestCase {
         let sequence = harness.finder.tag(harness.id(file), Data("bplistfake-Blue".utf8))
         harness.system.advance(60)
 
-        XCTAssertEqual(domain.offers(ofSequence: sequence).count, 1, "MQ-079: asked once")
+        XCTAssertEqual(
+            domain.offers(ofSequence: sequence).count, 1, "the tag change was offered once")
         XCTAssertEqual(
             domain.replica.item(harness.id(file))?.metadataVersion, frozen.metadataVersion,
-            "and the version it was given is the version it kept (MQ-013)")
+            "and the version it was given is the version it kept")
     }
 
-    // MARK: L5 - the system filters xattrs
+    // MARK: The system filters xattrs
 
     /// Three xattrs written through the mount, one of them carrying `XATTR_FLAG_SYNCABLE`.
     ///
-    /// `MQ-044`: only that one reaches `changedFields.extendedAttributes`; an ordinary
-    /// name lives in the replica and the extension is **never told**, and
+    /// Only that one reaches `changedFields.extendedAttributes`; an ordinary name lives
+    /// in the replica and the extension is **never told**, and
     /// `com.apple.metadata:_kMDItemUserTags` and `com.apple.FinderInfo` are excluded
-    /// deliberately. `MQ-045`: all three survive an eviction, because the system treats
-    /// extended attributes as metadata rather than content.
-    func testL5_OnlyASyncableNamedXattrReachesTheExtension() throws {
+    /// deliberately. All three survive an eviction, because the system treats extended
+    /// attributes as metadata rather than content.
+    func testOnlyASyncableNamedXattrReachesTheExtension() throws {
         let harness = try ScenarioHarness()
         let file = try harness.serverCreates("report.txt")
         let domain = try harness.addDomain()
@@ -163,11 +167,11 @@ final class AttributeScenarios: XCTestCase {
             harness.id(file), name: "com.apple.FinderInfo", value: Data([0, 1]))
         harness.system.advance(1)
 
-        XCTAssertEqual(delivered.count, 1, "MQ-044: one of the three")
+        XCTAssertEqual(delivered.count, 1, "one of the three xattrs reached the extension")
         XCTAssertEqual(delivered.first.map { Array($0.keys) }, ["org.sshdrive.testbed2#S"])
 
-        // MQ-045: and all three are still on the file after it goes dataless. The
-        // eviction takes the `MQ-017` retry, being issued straight after a reply.
+        // And all three are still on the file after it goes dataless. The eviction is
+        // refused once and retried, being issued straight after a reply.
         XCTAssertTrue(domain.evictWithBackoff(harness.id(file)).outcome.didEvict)
         let item = try XCTUnwrap(domain.replica.item(harness.id(file)))
         XCTAssertFalse(item.isDownloaded)
@@ -176,14 +180,14 @@ final class AttributeScenarios: XCTestCase {
             ["com.apple.FinderInfo", "org.sshdrive.testbed", "org.sshdrive.testbed2#S"])
     }
 
-    // MARK: L6 - `.DS_Store` never arrives
+    // MARK: `.DS_Store` never arrives
 
-    /// `MQ-046`: a `.DS_Store` written into the mount **never reaches the extension** - no
+    /// A `.DS_Store` written into the mount **never reaches the extension** - no
     /// `createItem`, no `modifyItem`, no row. The system keeps it in the replica, reports
     /// it with `isUploaded = 0` and never asks anyone to upload it, which is why the
     /// local-only row (docs/design/names-and-attributes.md) exists for a different writer
     /// and not for this one.
-    func testL6_ADSStoreIsKeptByTheSystemAndNeverOffered() throws {
+    func testADSStoreIsKeptByTheSystemAndNeverOffered() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
         domain.openFolder()
@@ -193,12 +197,12 @@ final class AttributeScenarios: XCTestCase {
 
         XCTAssertTrue(domain.replica.contains(identifier), "the system keeps it")
         XCTAssertTrue(try XCTUnwrap(domain.replica.item(identifier)).isLocalOnly)
-        XCTAssertTrue(domain.writeOffers.isEmpty, "MQ-046: nobody was ever asked")
+        XCTAssertTrue(domain.writeOffers.isEmpty, "nobody was ever asked to upload it")
         XCTAssertFalse(harness.agent.calls.contains { $0.hasPrefix("createItem") })
         XCTAssertNil(try harness.writer.item(path: Data(".DS_Store".utf8)), "and there is no row")
     }
 
-    // MARK: E3 - sorted keys in the attributes blob
+    // MARK: Sorted keys in the attributes blob
 
     /// A six-key `LocalAttributes`, encoded 200 times in one process.
     ///
@@ -207,7 +211,7 @@ final class AttributeScenarios: XCTestCase {
     /// attributes encode to two byte strings, the hash moves, and the system re-reads
     /// every item it holds for no reason. Without this guarantee the failure looks like
     /// flakiness, showing up about one run in three.
-    func testE3_TheAttributesBlobIsByteIdenticalEveryTime() throws {
+    func testTheAttributesBlobIsByteIdenticalEveryTime() throws {
         let attributes = LocalAttributes(
             xattrs: [
                 "org.sshdrive.a": Data("1".utf8), "org.sshdrive.b": Data("2".utf8),

@@ -280,14 +280,14 @@ public actor ConnectionGate {
     /// and it is doing remote work of its own - which is what anything that needs the
     /// agent to be *idle* has to be able to see.
     public private(set) var recoveriesInFlight = 0
-    /// The bound the last waiting call was held under (`F5`).
+    /// The bound the last waiting call was held under.
     ///
-    /// Admission rule 2: a call that arrives during an attempt waits for **that
-    /// attempt's own remaining deadline** - 60 s measured from the spawn of `ssh`, which
-    /// already contains the 15 s `ConnectTimeout` - and never for a fresh 60 s of its
-    /// own. The difference is invisible from the outside on a connect that succeeds, and
-    /// is the whole of the rule on one that does not, so the number is recorded rather
-    /// than inferred.
+    /// The circuit breaker's rule: a call that arrives during an attempt waits for
+    /// **that attempt's own remaining deadline** - 60 s measured from the spawn of
+    /// `ssh`, which already contains the 15 s `ConnectTimeout` - and never for a fresh
+    /// 60 s of its own. The difference is invisible from the outside on a connect that
+    /// succeeds, and is the whole of the rule on one that does not, so the number is
+    /// recorded rather than inferred.
     public private(set) var lastWaitBoundSeconds: Double?
 
     /// `sshdrive debug fault <name> --unreachable on`: every transport call and every
@@ -303,9 +303,9 @@ public actor ConnectionGate {
     /// what a network that has gone away but not been told about looks like.
     private var faultHangMilliseconds = 0
     /// `--connect-hang MS`: every connect **attempt** stalls this long, and nothing else
-    /// does. That is admission rule 3 on its own - a server that accepts the TCP
-    /// connection and then takes its time - so the bounded wait can be measured without
-    /// the call's own hang confusing the number.
+    /// does. That is the case `ConnectTimeout=15` bounds, on its own - a server that
+    /// accepts the TCP connection and then takes its time - so the bounded wait can be
+    /// measured without the call's own hang confusing the number.
     private var faultConnectHangMilliseconds = 0
 
     /// Called on the transition to connected. `DomainManager` puts the recovery sequence
@@ -517,8 +517,9 @@ public actor ConnectionGate {
             do {
                 if hang > 0 {
                     // A server that accepts the TCP connection and then says nothing: the
-                    // attempt stalls, and admission rule 3 is what everything waiting
-                    // on it is measured against.
+                    // attempt stalls, and the bound on that attempt (`ConnectTimeout=15`
+                    // inside the 60 s deadline) is what everything waiting on it is
+                    // measured against.
                     await clock.sleep(seconds: Double(hang) / 1000)
                 }
                 if unreachable {
@@ -1033,14 +1034,14 @@ public actor ConnectionGate {
     /// The last thing that happens to a gate: every schedule cancelled, the attempt in
     /// flight abandoned, and the master shut down.
     ///
-    /// **The connection is taken out of the actor before it is awaited**, exactly as
-    /// `drop` does it. `LiveConnection.shutdown()` is a nonisolated `async` call, so the
-    /// gate is released for the length of it, and the shutdown really does arrive twice:
+    /// **The connection is taken out of the actor before it is awaited**, exactly as `drop`
+    /// does it. `LiveConnection.shutdown()` is a nonisolated `async` call, so the gate is
+    /// released for the length of it, and the shutdown really does arrive twice:
     /// `DomainManager.shutdownAll` runs `gate.shutdown()` and `runtime.shutdownTransport()`
     /// in one task group and the runtime's is `gate.shutdown()` again. With `connection`
     /// still set across the await, the second caller would find it and run `-O exit` on the
     /// same master a second time - on a real master, a stray `ssh -O exit` against a socket
-    /// that has already gone (`P4`).
+    /// that has already gone.
     ///
     /// `shutdownRequested` is the other half: `startAttempt`'s task is not synchronously
     /// cancellable - `launcher.connect` spawns an `ssh` and only notices a cancel where it

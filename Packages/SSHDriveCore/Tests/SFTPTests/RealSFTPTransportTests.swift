@@ -177,7 +177,7 @@ final class RealSFTPTransportTests: XCTestCase {
         let server = InMemorySFTPServer()
         let transport = try await connected(server)
         // The in-memory server echoes realpath; the comparison with the root recorded for
-        // the location is the agent's (`RootCheck`, L9).
+        // the location is the agent's (`RootCheck`).
         let root = await transport.root
         XCTAssertEqual(root, String(decoding: server.root, as: UTF8.self))
         let resolved = try await transport.realpath(.root)

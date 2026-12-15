@@ -51,9 +51,9 @@ final class ReachableSecretsTests: XCTestCase {
             "and so is another port")
     }
 
-    /// SQ-048: the prompt prints the path through `%.100s`, and the broker maps it back
-    /// onto the identity list only when one file begins that way. Both outcomes are what
-    /// the rule has to predict.
+    /// The prompt prints the path through `%.100s`, and the broker maps it back onto the
+    /// identity list only when one file begins that way. Both outcomes are what the rule
+    /// has to predict.
     func testALongPathIsKeyedTheWayTheBrokerMapsItsTruncatedPrompt() {
         let directory = "/Users/alec/Library/Group Containers/" + String(repeating: "x", count: 70)
         let unique = SSHResolution(

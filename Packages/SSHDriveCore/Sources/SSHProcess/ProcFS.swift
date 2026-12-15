@@ -30,8 +30,8 @@
         /// the line ends it - splitting on whitespace from the left is the classic way to
         /// read the wrong field here.
         ///
-        /// `SQ-075`: `pgrep` and `kill(pid, 0)` both count a zombie, so "did I kill the
-        /// master?" is unanswerable without this.
+        /// `pgrep` and `kill(pid, 0)` both count a zombie, so "did I kill the master?"
+        /// is unanswerable without this.
         static func processState(of pid: pid_t) -> String? {
             guard let text = try? String(contentsOfFile: "\(root)/\(pid)/stat", encoding: .utf8),
                 let close = text.lastIndex(of: ")")

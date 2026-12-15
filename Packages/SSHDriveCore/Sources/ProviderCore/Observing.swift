@@ -12,11 +12,11 @@ public protocol EnumerationObserving: AnyObject {
 
 /// `NSFileProviderChangeObserver`, mirrored.
 ///
-/// The rule that governs every use of it: **never** `finishEnumeratingChanges` with an
-/// empty set at the anchor the system already holds. That tells the system it is up to
-/// date and the change is dropped until something else signals (`MQ-004`), which for a
-/// deletion means a file gone from both the server and the index sitting in Finder
-/// indefinitely.
+/// The rule that governs every use of it: **never** `finishEnumeratingChanges`
+/// with an empty set at the anchor the system already holds. That tells the system
+/// it is up to date and the change is dropped until something else signals, which
+/// for a deletion means a file gone from both the server and the index sitting in
+/// Finder indefinitely.
 public protocol ChangeObserving: AnyObject {
     func didUpdate(_ items: [ItemView])
     func didDeleteItems(_ identifiers: [ProviderItemIdentifier])
@@ -50,12 +50,13 @@ public final class SystemProviderClock: ProviderClock {
 ///
 /// `signalErrorResolved` is the one that matters and it is not decoration: a signalled
 /// enumerator is re-scheduled, not un-throttled, and only this call clears a
-/// `.serverUnreachable` backoff (`MQ-037`, and `MQ-005` for what the backoff costs).
+/// `.serverUnreachable` backoff, which fileproviderd was measured taking to a
+/// 47-minute retry after 27 consecutive errors (macOS 26.6, 2026-09-08).
 public protocol ProviderDomainSignalling: AnyObject {
     func signalErrorResolved(_ failure: ProviderFailure)
     /// `disconnect(reason:options: .temporary)`: the one case where the extension, not the
     /// agent, changes domain state (docs/design/components.md).
     func disconnect(reason: String)
-    /// Lifts the disconnect this instance made, once the agent answers again (`MQ-074`).
+    /// Lifts the disconnect this instance made, once the agent answers again.
     func reconnect()
 }

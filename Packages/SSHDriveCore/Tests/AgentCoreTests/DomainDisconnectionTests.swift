@@ -59,8 +59,8 @@ final class DomainDisconnectionTests: XCTestCase {
     }
 
     /// A refused key and a key agent that is not ready are retried, a deadline stop is
-    /// re-armed by a request that has to reach the extension (`MQ-038`), and everything else
-    /// is an outage: none of them disconnects.
+    /// re-armed by a request that has to reach the extension, and everything else is
+    /// an outage: none of them disconnects.
     func testEveryOtherStopLeavesTheDomainConnected() {
         for classification: SSHExitClassification in [
             .clean, .masterLost, .authenticationFailed, .authenticationDeadline,

@@ -43,17 +43,20 @@ Either way the refusal arrives as a bare `FAILURE` ([the SFTP client](sftp.md)).
 
 !!! warning "`.filenameCollision` does not settle a create"
     The system draws no alert for it, puts nothing in the pending set, and retries the create on a
-    doubling backoff for ever (`MQ-014`); once a listing shows the server's item it renames the
-    Mac's file on disk and goes on offering the create under the old name, which never uploads
-    (`MQ-093`). Used as a refusal it is the `.Trash` loop of
-    [names and attributes](names-and-attributes.md#no-trash) again. The collision error that
-    carries the server's item does settle it, by renaming the **server's** item (`MQ-093`).
+    doubling backoff for ever
+    ([measured](../quirks/macos.md#filename-collision-retried-for-ever)); once a listing shows the
+    server's item it renames the Mac's file on disk and goes on offering the create under the old
+    name, which never uploads
+    ([measured](../quirks/macos.md#create-collision-is-settled-by-a-rename)). Used as a refusal it
+    is the `.Trash` loop of [names and attributes](names-and-attributes.md#no-trash) again. The
+    collision error that carries the server's item does settle it, by renaming the **server's**
+    item ([measured](../quirks/macos.md#create-collision-is-settled-by-a-rename)).
 
 **Servers whose plain `rename` overwrites.** Servers that are not OpenSSH may overwrite. The probe
-tests this once, in the location root (`SQ-034`); where it overwrites, every create and rename gets
-an `lstat` preflight instead, and `status` shows the cost ([the CLI](cli.md)).
-`sshdrive set <name> create-check lstat` forces the preflight on a server the user does not trust
-on this point.
+tests this once, in the location root ([measured](../quirks/servers.md#rename-semantics-vary));
+where it overwrites, every create and rename gets an `lstat` preflight instead, and `status` shows
+the cost ([the CLI](cli.md)). `sshdrive set <name> create-check lstat` forces the preflight on a
+server the user does not trust on this point.
 
 ## Replacing
 
@@ -72,13 +75,14 @@ one round trip rather than the length of the upload.
   already shows such files locked.
 
 A content change comes with a contents URL, a file emptied to nothing as an empty file, and a
-change to metadata alone without one (MQ-092). So a change without contents is not an empty file:
-sent on as it stands, the upload would replace the server's file with nothing. The extension fails
-one whose URL it cannot open `.serverUnreachable` before the agent is asked, and the system offers
-it again, as it does a create whose URL will not open ([Reimported items](#reimported-items)). The
-agent refuses one that reaches it without contents all the same, one that came with no URL at all,
-in the same way and before anything reaches the server, a rename made with it included, so neither
-a file nor a link is replaced by an empty file.
+change to metadata alone without one
+([measured](../quirks/macos.md#content-change-comes-with-a-contents-url)). So a change without
+contents is not an empty file: sent on as it stands, the upload would replace the server's file
+with nothing. The extension fails one whose URL it cannot open `.serverUnreachable` before the
+agent is asked, and the system offers it again, as it does a create whose URL will not open
+([Reimported items](#reimported-items)). The agent refuses one that reaches it without contents
+all the same, one that came with no URL at all, in the same way and before anything reaches the
+server, a rename made with it included, so neither a file nor a link is replaced by an empty file.
 
 Writing in place was rejected. It would keep the inode, owner, ACLs and hard links, but leaves a
 truncated file if the connection drops mid-upload, and a partial-file window on every save.
@@ -114,8 +118,8 @@ The next poll, sweep or helper event for the path then finds a version the index
 records the fresh inode and ns-mtime, and reports nothing.
 
 The `lstat` is not optional for a second reason: the system believes whatever version a
-`modifyItem` reply carries (`MQ-013`). A version the agent invents is one the next sweep will not
-recognise, and nothing will correct it.
+`modifyItem` reply carries ([measured](../quirks/macos.md#system-believes-returned-versions)). A
+version the agent invents is one the next sweep will not recognise, and nothing will correct it.
 
 ### The in-flight set
 
@@ -136,8 +140,7 @@ A [conflict copy](#conflicts) is a name of ours as well. Its path joins the set 
 that places it and leaves once the copy's row is written. In between, the name is on the server
 with no row, and a listing that reached it - the one a helper event asks for within a second of
 the rename - would write a row of its own under a new identifier. The copy's row would then be a
-second row at that path, which the index refuses, and the save would fail `.cannotSynchronize`
-(`D23`).
+second row at that path, which the index refuses, and the save would fail `.cannotSynchronize`.
 
 ## Conflicts
 
@@ -166,13 +169,16 @@ On a conflict the agent:
 This mirrors Dropbox and OneDrive and never loses data. The last two steps are what make it work:
 
 - **Eviction:** the system takes a returned version at face value. It never re-fetches and never
-  re-offers the edit (`MQ-013`), so returning the remote item alone leaves the replica holding the
-  *local* bytes under the *remote* version for ever. An `evictItem` issued straight after the reply
-  is refused `NSFileProviderErrorNonEvictable` (-2008) while the system finishes the modification,
-  hence the retry; the first retry has always been enough (`MQ-017`).
+  re-offers the edit ([measured](../quirks/macos.md#system-believes-returned-versions)), so
+  returning the remote item alone leaves the replica holding the *local* bytes under the *remote*
+  version for ever. An `evictItem` issued straight after the reply is refused
+  `NSFileProviderErrorNonEvictable` (-2008) while the system finishes the modification, hence the
+  retry; the first retry has always been enough
+  ([measured](../quirks/macos.md#evict-after-a-modify-is-refused)).
 - **Signal:** the copy is a new sibling in a folder the system has already listed, and a folder is
-  enumerated once, ever ([the root set](root-set.md), `MQ-001`). Without the signal its anchor is
-  a row nobody asks for and Finder does not show it.
+  enumerated once, ever ([the root set](root-set.md),
+  [measured](../quirks/macos.md#enumerate-once-ever)). Without the signal its anchor is a row
+  nobody asks for and Finder does not show it.
 
 The check-then-rename is not atomic. A remote write landing in that one round trip is lost, as it
 would be between any two SFTP clients.
@@ -181,10 +187,10 @@ would be between any two SFTP clients.
 
 A create meets a taken name when something made the name on the server after the Mac last listed
 the folder, or when the server holds it with an item the Mac is not shown: a link out of the share,
-or a name only case or normalisation tells from another
-([names and attributes](names-and-attributes.md)). A create at a name the Mac's own item has just
-left is not one of them: the system sends that item's `deleteItem` or rename first, and the create
-once it has returned (`MQ-095`).
+or a name only case or normalisation tells from another ([names and
+attributes](names-and-attributes.md)). A create at a name the Mac's own item has just left is not
+one of them: the system sends that item's `deleteItem` or rename first, and the create once it has
+returned ([measured](../quirks/macos.md#create-follows-the-delete-of-the-same-name)).
 
 Neither collision error settles it ([creating](#creating)), so the agent answers the create itself.
 It `lstat`s the name, and `ReimportMatch` decides by the rules of a
@@ -192,7 +198,7 @@ It `lstat`s the name, and `ReimportMatch` decides by the rules of a
 
 | The Mac creates | The server holds | Answer |
 |---|---|---|
-| a directory | a directory | the server's item, and what the Mac creates in it lands there; what the server holds in it reaches the Mac with the next cycle of change detection (`MQ-093`) |
+| a directory | a directory | the server's item, and what the Mac creates in it lands there; what the server holds in it reaches the Mac with the next cycle of change detection ([measured](../quirks/macos.md#create-collision-is-settled-by-a-rename)) |
 | a file of the server's size and mtime | a file | the server's item |
 | any other file | a file | a conflict copy of the Mac's bytes, then the server's item with `shouldFetchContent` |
 | a link to the server link's target | a link | the server's item |
@@ -206,7 +212,8 @@ anchor as well, so Finder shows the two side by side.
 
 Where the server's item is the answer, the system keeps the Mac's item under the server's
 identifier and fetches the server's content in place of the Mac's. Where the copy is the answer,
-the system renames the Mac's item on disk to the copy's name (`MQ-093`), and what the Mac creates
+the system renames the Mac's item on disk to the copy's name
+([measured](../quirks/macos.md#create-collision-is-settled-by-a-rename)), and what the Mac creates
 in a directory answered that way lands in the copy. The server's item cannot be the answer there:
 one of another kind would have the system turn the Mac's item into it, and one the Mac is not
 shown is not the Mac's to see. A hidden name the server has given up is free: the create takes it,
@@ -218,11 +225,12 @@ settles it.
 
 ## Reimported items
 
-After `reimportItems(below:)`, or once the system has lost its synchronisation state (a restored
-backup, a migration), the system offers each item it holds on disk below the item, that item
-included unless it is the root container, back as a `createItem` with
-`NSFileProviderCreateItemMayAlreadyExist`, a parent before its children (`MQ-089`). Apple's
-contract for the option:
+After `reimportItems(below:)`, or once the system has lost its synchronisation state (a
+restored backup, a migration), the system offers each item it holds on disk below the item,
+that item included unless it is the root container, back as a `createItem` with
+`NSFileProviderCreateItemMayAlreadyExist`, a parent before its children
+([measured](../quirks/macos.md#reimport-offers-each-item-as-a-create)). Apple's contract for
+the option:
 
 - the extension matches the item on disk to one on the server where it can;
 - a field of the returned item that differs from the disk's is written to disk;
@@ -231,11 +239,12 @@ contract for the option:
 - the contents URL is nil for a file that is dataless on disk. A downloaded file comes with one,
   an empty file included.
 
-A taken name answered `.filenameCollision` would be retried for ever (`MQ-014`), and nothing below
-the directory is offered while its create fails. So the agent `lstat`s the path before anything is
-written, since a dataless file has nothing to write, and `ReimportMatch` decides by the rules of
-[a name the server already holds](#a-name-the-server-already-holds), with the row to compare as
-well:
+A taken name answered `.filenameCollision` would be retried for ever
+([measured](../quirks/macos.md#filename-collision-retried-for-ever)), and nothing below the
+directory is offered while its create fails. So the agent `lstat`s the path before anything is
+written, since a dataless file has nothing to write, and `ReimportMatch` decides by the rules
+of [a name the server already holds](#a-name-the-server-already-holds), with the row to compare
+as well:
 
 | On disk | On the server | Answer |
 |---|---|---|
@@ -263,16 +272,17 @@ metadata version moved. Size and whole-second mtime decide, as in a save's
 [conflict check](#conflicts): an unedited file on disk has the mtime the system was given.
 
 The reimport carries no base version: the template's `itemVersion` is empty, as an ordinary
-create's is (`MQ-089`). A file that matches neither the server nor the row may be an edit the
-server never saw, or an older copy the system had not replaced yet when change detection
-moved the row on, so the conflict copy keeps both. It is named and placed as a save's is, and the
-working set is signalled for it. A file with content and nothing on the server is created again:
-that brings back a file the server deleted before a listing saw it go, where refusing it would
-delete what may be the only copy. A directory with nothing on the server is created the same way,
-and its dataless children are then refused.
+create's is ([measured](../quirks/macos.md#reimport-offers-each-item-as-a-create)). A file that
+matches neither the server nor the row may be an edit the server never saw, or an older copy the
+system had not replaced yet when change detection moved the row on, so the conflict copy keeps
+both. It is named and placed as a save's is, and the working set is signalled for it. A file with
+content and nothing on the server is created again: that brings back a file the server deleted
+before a listing saw it go, where refusing it would delete what may be the only copy. A directory
+with nothing on the server is created the same way, and its dataless children are then refused.
 
 `shouldFetchContent` replaces the eviction a save's conflict copy needs: it is part of the reply,
-and the system fetched the item within 20 ms of it (`MQ-089`).
+and the system fetched the item within 20 ms of it
+([measured](../quirks/macos.md#reimport-offers-each-item-as-a-create)).
 
 An edit or a create still waiting to upload when the reimport starts is replaced by the reimport's
 create, which carries the bytes on disk. While the agent fails writes, those creates wait like any

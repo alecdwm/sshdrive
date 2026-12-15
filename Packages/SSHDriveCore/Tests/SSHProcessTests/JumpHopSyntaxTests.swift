@@ -2,10 +2,10 @@ import Foundation
 import XCTest
 @testable import SSHProcess
 
-/// Each hop of a `ProxyJump`, read as `ssh` reads it (SQ-090). `ssh -G` prints the last
-/// hop of a chain as `[user@]host[:port]` and every earlier one as it was written, so a
-/// hop in the `ssh://` form, or a plain one with an empty port, reaches the chain builder
-/// from any position but the last.
+/// Each hop of a `ProxyJump`, read as `ssh` reads it. `ssh -G` prints the last hop of a
+/// chain as `[user@]host[:port]` and every earlier one as it was written, so a hop in the
+/// `ssh://` form, or a plain one with an empty port, reaches the chain builder from any
+/// position but the last.
 final class JumpHopSyntaxTests: XCTestCase {
 
     func testAURIHopNamesItsUserPortAndHost() throws {

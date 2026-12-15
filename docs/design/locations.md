@@ -64,17 +64,20 @@ connection.
 ## Display name
 
 Display name = `nickname ?? host`, **never prefixed**: the system prepends the app name itself, to
-the mount directory and to the sidebar label (MQ-050, [platform facts](platform.md)).
+the mount directory and to the sidebar label
+([measured](../quirks/macos.md#display-name-is-the-bare-nickname), [platform facts](platform.md)).
 
 `add(domain)` with an identifier the system already holds and a new `displayName` renames the
-domain in place, mount directory included (MQ-051). The materialized set survives, nothing is
-re-fetched, and a pending upload stays pending and still flushes. So `set nickname` is neither
-refused nor cache-dropping ([the CLI](cli.md)).
+domain in place, mount directory included
+([measured](../quirks/macos.md#add-domain-renames-in-place)). The materialized set survives,
+nothing is re-fetched, and a pending upload stays pending and still flushes. So `set nickname`
+is neither refused nor cache-dropping ([the CLI](cli.md)).
 
 A manager made with `NSFileProviderManager(for:)` keeps the domain object it was given, and a
 `disconnect(reason:options:)` through it registers the domain again under that object's
 `displayName`: one made from the identifier alone renames the mount to `SSHDrive-<UUID>` until the
-next `add(domain)` (MQ-090). So the agent makes every manager from the system's own domain, out of
+next `add(domain)` ([measured](../quirks/macos.md#manager-keeps-its-domain-objects-display-name)).
+So the agent makes every manager from the system's own domain, out of
 `NSFileProviderManager.domains()`, which carries the nickname.
 
 ## Reusing `~/.ssh/config`

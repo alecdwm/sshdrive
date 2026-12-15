@@ -19,22 +19,21 @@
 //! when it is complete: every entry `readdir` returned, each with the `lstat` it answered,
 //! from the directory the watch is on. A directory that cannot be read in full - no read
 //! permission, no search permission, an error part-way through, no descriptor to spare -
-//! is reported as `rescan` and its last complete reading is kept (`SQ-091`): read as
-//! empty, it would report every entry in it deleted. Nothing tells a watch that a
-//! directory above it can be searched again, so a watch whose last reading was not
-//! complete is read again every `RETRY_INTERVAL`, as a directory whose watch was refused
-//! is tried again.
+//! is reported as `rescan` and its last complete reading is kept: read as empty, it would
+//! report every entry in it deleted. Nothing tells a watch that a directory above it can
+//! be searched again, so a watch whose last reading was not complete is read again every
+//! `RETRY_INTERVAL`, as a directory whose watch was refused is tried again.
 //!
 //! The content sweep has the same blind spot as the agent's `find` sweep: a directory it
 //! cannot read or search hides whatever is below it, and the sweep's window moves on past
 //! an in-place edit made there, which no directory watch reports. So the sweep keeps each
 //! such directory, and once the account can read it again it is reported as `rescan` with
-//! every watched directory under it (`SQ-093`).
+//! every watched directory under it.
 //!
 //! Every watch holds a descriptor, so the watch set is as large as the descriptor limit
-//! allows, less `RESERVE` (`SQ-092`). A directory past that is refused like one without
-//! read permission, and tried again as descriptors come free: a watched directory that
-//! is deleted closes its own.
+//! allows, less `RESERVE`. A directory past that is refused like one without read
+//! permission, and tried again as descriptors come free: a watched directory that is
+//! deleted closes its own.
 
 #![cfg(any(
     target_os = "freebsd",
@@ -121,10 +120,10 @@ pub struct Watcher {
     by_path: HashMap<Vec<u8>, RawFd>,
     /// Directories a watch was refused on for want of permission or of descriptors, each
     /// with whether the watch is recursive, tried again every `RETRY_INTERVAL` until the
-    /// root set changes (`SQ-091`, `SQ-092`).
+    /// root set changes.
     refused: BTreeMap<Vec<u8>, bool>,
     /// Directories the content sweep could not read or search, tried again every
-    /// `RETRY_INTERVAL` until the account can read them (`SQ-093`).
+    /// `RETRY_INTERVAL` until the account can read them.
     unswept: BTreeSet<Vec<u8>>,
     retry_at: Instant,
     /// How many descriptors the process may hold, and how many of them the watch set may.
@@ -490,13 +489,13 @@ impl Watcher {
         }
     }
 
-    /// Tries again every directory a watch was refused on (`SQ-091`, `SQ-092`). One that
-    /// can be watched now is, with everything under it a recursive watch reaches, and each
-    /// directory that gains a watch is reported as `rescan`: nothing saw what changed in
-    /// it while it had none. One that has gone is dropped, since the watch on the
-    /// directory it sat in reports that. The pass ends when the watch set has no
-    /// descriptor to spare, and a directory is walked only once its own watch is in place,
-    /// so a retry that cannot succeed costs next to nothing.
+    /// Tries again every directory a watch was refused on. One that can be watched now is,
+    /// with everything under it a recursive watch reaches, and each directory that gains a
+    /// watch is reported as `rescan`: nothing saw what changed in it while it had none.
+    /// One that has gone is dropped, since the watch on the directory it sat in reports
+    /// that. The pass ends when the watch set has no descriptor to spare, and a directory
+    /// is walked only once its own watch is in place, so a retry that cannot succeed costs
+    /// next to nothing.
     fn retry_refused(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         for (directory, recursive) in self.refused.clone() {
             if self.watches.len() >= self.budget {
@@ -526,12 +525,11 @@ impl Watcher {
         }
     }
 
-    /// Tries again every directory the content sweep could not read (`SQ-093`). The
-    /// sweep's window has moved past whatever was edited in place below one meanwhile,
-    /// and no watch reports an in-place edit, so one the account can read and search now
-    /// is reported as `rescan` with every watched directory under it, each of which the
-    /// agent lists. One that has gone, or that the root set no longer reaches, is
-    /// dropped.
+    /// Tries again every directory the content sweep could not read. The sweep's window
+    /// has moved past whatever was edited in place below one meanwhile, and no watch
+    /// reports an in-place edit, so one the account can read and search now is reported
+    /// as `rescan` with every watched directory under it, each of which the agent lists.
+    /// One that has gone, or that the root set no longer reaches, is dropped.
     fn retry_unswept(&mut self, out: &mut Coalescer) {
         for directory in std::mem::take(&mut self.unswept) {
             if !self.roots.is_root(&directory) && !self.roots.is_walked(&directory) {
@@ -599,8 +597,8 @@ impl Watcher {
 
 /// An `open` or `kevent` failure that can clear up while the directory stays where it
 /// is: `EACCES` is a directory without read permission, or one the account cannot reach
-/// for want of search permission above it (`SQ-091`); `EMFILE`, `ENFILE` and `ENOMEM`
-/// are descriptors or kernel memory running out (`SQ-092`).
+/// for want of search permission above it; `EMFILE`, `ENFILE` and `ENOMEM` are
+/// descriptors or kernel memory running out.
 fn is_worth_retrying(error: &std::io::Error) -> bool {
     matches!(error.raw_os_error(), Some(libc::EACCES | libc::EMFILE | libc::ENFILE | libc::ENOMEM))
 }
@@ -745,8 +743,7 @@ mod tests {
         (temp, watcher)
     }
 
-    // J20: a directory the helper cannot read is reported as `rescan`, never emptied
-    // (SQ-091).
+    // A directory the helper cannot read is reported as `rescan`, never emptied.
 
     #[test]
     fn a_directory_that_loses_read_permission_is_rescanned_not_emptied() {
@@ -882,8 +879,8 @@ mod tests {
         assert!(seen.contains(&pair("create", "docs/locked/deep/new.txt")), "{seen:?}");
     }
 
-    // SQ-092: past the descriptor budget a watch is refused, and tried again as
-    // descriptors come free.
+    // Past the descriptor budget a watch is refused, and tried again as descriptors
+    // come free.
 
     /// The watch set holds as many descriptors as the limit allows, less a reserve. A
     /// directory past that is refused, complained about once and tried again quietly. A
@@ -980,8 +977,8 @@ mod tests {
         assert!(!seen.contains(&pair("create", "docs/sub/deep/y.txt")), "{seen:?}");
     }
 
-    // J22: what the content sweep could not read is reported as `rescan` once it can be
-    // read (SQ-093).
+    // What the content sweep could not read is reported as `rescan` once it can
+    // be read.
 
     /// `docs/sub` loses every permission while `docs/sub/inner/e.txt` is held open, and
     /// the file is edited in place through that descriptor. No watch reports an in-place

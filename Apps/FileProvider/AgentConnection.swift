@@ -13,8 +13,8 @@ import XPCProtocols
 ///
 /// Nothing here decides anything: whether a failed call means the domain should be
 /// disconnected, and whether a reply means it should be reconnected, are
-/// `ProviderService`'s rules (`MQ-073`, `MQ-074`). This class owns the socket and calls
-/// those rules through `onUnreachable`.
+/// `ProviderService`'s rules. This class owns the socket and calls those rules through
+/// `onUnreachable`.
 final class AgentConnection: NSObject {
     private let callbacks: ExtensionCallbacks
     /// The domain this instance serves, which every line logged here starts with.
@@ -61,12 +61,12 @@ final class AgentConnection: NSObject {
         } as? SSHDriveAgentProtocol
     }
 
-    /// The connection dropped. That is *not* on its own a missing agent: the system kills
-    /// an idle extension instance (`MQ-073`), and our own teardown invalidates the
-    /// connection too. Calling `disconnect(reason:)` from here would leave the domain
-    /// disconnected for every later instance and answer every request
-    /// `.serverUnreachable` for good. Only a call that actually fails reports a missing
-    /// agent; the next call rebuilds the connection.
+    /// The connection dropped. That is *not* on its own a missing agent: the system
+    /// kills an idle extension instance, and our own teardown invalidates the connection
+    /// too. Calling `disconnect(reason:)` from here would leave the domain disconnected
+    /// for every later instance and answer every request `.serverUnreachable` for good.
+    /// Only a call that actually fails reports a missing agent; the next call rebuilds
+    /// the connection.
     private func connectionWentAway() {
         lock.lock()
         connection = nil
@@ -105,7 +105,7 @@ final class ManagerSignalling: ProviderDomainSignalling {
 
     /// `.temporary`, as the agent's own disconnect is. A missing agent is not a log-out,
     /// which a disconnect without it is for, and Finder draws a "Delete “SSH Drive”…"
-    /// button beside the reason of one without it (`MQ-091`).
+    /// button beside the reason of one without it (measured on macOS 27.2, 2026-12-09).
     func disconnect(reason: String) {
         guard let manager else { return }
         manager.disconnect(reason: reason, options: .temporary) {

@@ -9,19 +9,20 @@ import SFTP
 import Testing
 import XPCProtocols
 
-/// Suite G on the agent's side: the TTL loop against a driven clock, and the pinning
-/// inheritance rules of docs/design/pinning.md (`docs/design/testing.md`).
+/// Eviction and pinning on the agent's side: the TTL loop against a driven clock, and
+/// the pinning inheritance rules of docs/design/pinning.md
+/// (`docs/design/testing.md`).
 extension AgentScenarios {
 
     @Suite struct EvictionAndPinScenarios {
 
-        /// **G1** - atime is not in the TTL's `max`.
+        /// atime is not in the TTL's `max`.
         ///
-        /// A file fetched 280 s ago under a 60 s TTL, with the replica's atime advanced 23 s
-        /// ago by something that is not a read of ours (`MQ-022`), is evicted. The atime is
-        /// read **before** the eviction, because an eviction moves it (`MQ-021`), it is logged
-        /// beside the age the decision used, and it changes nothing.
-        @Test func g1AtimeIsReadBeforeEvictionAndDecidesNothing() async throws {
+        /// A file fetched 280 s ago under a 60 s TTL, with the replica's atime advanced 23
+        /// s ago by something that is not a read of ours, is evicted. The atime is read
+        /// **before** the eviction, because an eviction moves it, it is logged beside the
+        /// age the decision used, and it changes nothing.
+        @Test func atimeIsReadBeforeEvictionAndDecidesNothing() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(
                 nickname: "nas", backend: .fake, cacheTTL: .oneHour)
@@ -34,11 +35,11 @@ extension AgentScenarios {
 
             // One file, fetched, so the index has a `last_fetch` to measure from.
             let (identifier, _) = try await runtime.identifier(forPath: "README.txt")
-            let destination = harness.container.appendingPathComponent("g1.tmp")
+            let destination = harness.container.appendingPathComponent("atime-fetch.tmp")
             _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             _ = try await runtime.fetchContents(
-                identifier: identifier, into: handle, transferID: "g1", kind: .foreground)
+                identifier: identifier, into: handle, transferID: "atime-fetch", kind: .foreground)
             try? handle.close()
             let rows = try await runtime.evictionRows(identifiers: [identifier])
             let fetchedAt = try #require(rows.first?.lastFetch)
@@ -54,9 +55,9 @@ extension AgentScenarios {
                 locationID: location.id, runtime: runtime, ttl: .oneHour,
                 environment: harness.environment)
             await evictor.setTTLOverride(seconds: 60)
-            let pass = await evictor.runPass(reason: "g1", now: fetchedAt + 280)
+            let pass = await evictor.runPass(reason: "atime", now: fetchedAt + 280)
 
-            #expect(pass["evicted"] as? Int == 1, "G1: 280 s unused under a 60 s TTL is evicted")
+            #expect(pass["evicted"] as? Int == 1, "280 s unused under a 60 s TTL is evicted")
             #expect(harness.replica.evictedIdentifiers == [identifier])
 
             // The atime was read first: the `getUserVisibleURL` for this item comes before the
@@ -66,22 +67,22 @@ extension AgentScenarios {
                 calls.firstIndex { if case .userVisibleURL = $0 { return true } else { return false } })
             let evicted = try #require(
                 calls.firstIndex { if case .evict = $0 { return true } else { return false } })
-            #expect(lookedUp < evicted, "G1: an eviction moves atime, so it is read before")
+            #expect(lookedUp < evicted, "an eviction moves atime, so it is read before")
 
             // And the row's `last_fetch` is cleared, so the next pass does not trip over it.
             let after = try await runtime.evictionRows(identifiers: [identifier])
             #expect(after.first?.lastFetch == nil)
         }
 
-        /// **G4** - the policy refuses, not the capability.
+        /// The policy refuses, not the capability.
         ///
-        /// A pin on a directory makes every known descendant `kept` without writing a marker on
-        /// any of them: invariant 3 (docs/design/pinning.md) says the *smallest* marker change
-        /// that produces the asked-for effect is the one made. `evict <path>` on such a file is
-        /// refused with "unpin it first" rather than left to fail opaquely, because the eager
-        /// content policy would refuse it anyway and the code says nothing about why
-        /// (`MQ-018`, `MQ-024`).
-        @Test func g4APinIsInheritedByEveryDescendant() async throws {
+        /// A pin on a directory makes every known descendant `kept` without writing a
+        /// marker on any of them: the minimal-markers rule (docs/design/pinning.md)
+        /// says the *smallest* marker change that produces the asked-for effect is
+        /// the one made. `evict <path>` on such a file is refused with "unpin it
+        /// first" rather than left to fail opaquely, because the eager content policy
+        /// would refuse it anyway and the code says nothing about why.
+        @Test func aPinIsInheritedByEveryDescendant() async throws {
             let harness = try AgentHarness()
             let (location, runtime) = try await Self.tree(harness)
 
@@ -91,13 +92,13 @@ extension AgentScenarios {
             let markers = try await runtime.pinMarkers()
             #expect(
                 markers.pinRoots.map { String(decoding: $0, as: UTF8.self) } == ["Documents"],
-                "G4: one marker, at the root of the pin (invariant 3)")
+                "one marker, at the root of the pin: the smallest marker change is the one made")
             #expect(markers.exclusions.isEmpty)
 
             for path in ["Documents", "Documents/notes.txt", "Documents/Reports",
                          "Documents/Reports/q1.txt"] {
                 let (_, row) = try await runtime.identifier(forPath: path)
-                #expect(row.kept, "G4: \(path) inherits the pin with no marker of its own")
+                #expect(row.kept, "\(path) inherits the pin with no marker of its own")
             }
             let (_, outside) = try await runtime.identifier(forPath: "Media")
             #expect(!outside.kept, "nothing above it, nothing inherited")
@@ -115,12 +116,12 @@ extension AgentScenarios {
             #expect(harness.replica.evictedIdentifiers.isEmpty)
         }
 
-        /// **G5** - an explicit lazy child beats an eager ancestor.
+        /// An explicit lazy child beats an eager ancestor.
         ///
-        /// `Documents/Reports` excluded inside a pinned `Documents`: the excluded subtree stops
-        /// being kept, the direct sibling stays kept, and the pin above it is untouched
-        /// (`MQ-027`, the five situations of docs/design/pinning.md).
-        @Test func g5AnExplicitExclusionBeatsThePinAboveIt() async throws {
+        /// `Documents/Reports` excluded inside a pinned `Documents`: the excluded
+        /// subtree stops being kept, the direct sibling stays kept, and the pin above
+        /// it is untouched (the five situations of docs/design/pinning.md).
+        @Test func anExplicitExclusionBeatsThePinAboveIt() async throws {
             let harness = try AgentHarness()
             let (_, runtime) = try await Self.tree(harness)
             _ = try await runtime.applyPin(pathString: "Documents", request: .keep)
@@ -134,10 +135,10 @@ extension AgentScenarios {
                     == ["Documents/Reports"])
 
             let (_, sibling) = try await runtime.identifier(forPath: "Documents/notes.txt")
-            #expect(sibling.kept, "G5: the direct sibling is still kept")
+            #expect(sibling.kept, "the direct sibling is still kept")
             for path in ["Documents/Reports", "Documents/Reports/q1.txt"] {
                 let (_, row) = try await runtime.identifier(forPath: path)
-                #expect(!row.kept, "G5: \(path) stays lazy and the TTL can take it")
+                #expect(!row.kept, "\(path) stays lazy and the TTL can take it")
             }
         }
 
@@ -170,24 +171,25 @@ extension AgentScenarios {
             return (location, runtime)
         }
 
-        // MARK: G1 (second half), G2, G3, G11, G12
+        // MARK: The TTL, `evict --all`, the eviction refusals, `pins.json` and the mount's stat
 
-        /// **G1**, second half - the TTL is measured from the last fetch **or the last
-        /// save**, and four things are never evicted at all.
+        /// The TTL is measured from the last fetch **or the last save**, and four
+        /// things are never evicted at all.
         ///
-        /// This is the other half of `G1`; the first (`g1AtimeIsReadBeforeEvictionAndDecidesNothing`)
-        /// is that atime is outside the `max` (`MQ-021`, `MQ-022`, `MQ-023`). Here the rule
-        /// itself: last use is `max(last_fetch, mtime)`, and the replica's mtime counts
-        /// beside the row's because a save in the mount moves the replica's before the
-        /// upload finishes and the row's only afterwards (docs/design/eviction.md, step 2). A file saved
-        /// since its fetch is spared; one fetched long ago and never touched is taken.
+        /// `atimeIsReadBeforeEvictionAndDecidesNothing` checks that atime is outside the
+        /// `max`. Here the rule itself: last use is `max(last_fetch, mtime)`, and the
+        /// replica's mtime counts beside the row's because a save in the mount moves the
+        /// replica's before the upload finishes and the row's only afterwards
+        /// (docs/design/eviction.md, "The loop"). A file saved since its fetch is
+        /// spared; one fetched long ago and never touched is taken.
         ///
         /// The four skips of `EvictionPlan.Skip` are asserted where they are observable -
         /// at the seam: `cacheTTL = never` evicts nothing, and a directory, a local-only
-        /// row (the `.DS_Store` handling of docs/design/names-and-attributes.md) and a kept item are decided without so much as
-        /// a `getUserVisibleURL`, let alone an `evictItem`. A directory is skipped because
-        /// a TTL is per file, not because `evictItem` cannot take one (`MQ-020`).
-        @Test func g1TheTTLIsTheLaterOfTheFetchAndTheSave() async throws {
+        /// row (the `.DS_Store` handling of docs/design/names-and-attributes.md) and a
+        /// kept item are decided without so much as a `getUserVisibleURL`, let alone an
+        /// `evictItem`. A directory is skipped because a TTL is per file, not because
+        /// `evictItem` cannot take one.
+        @Test func theTTLIsTheLaterOfTheFetchAndTheSave() async throws {
             let harness = try AgentHarness()
             let (location, runtime) = try await Self.evictionTree(harness)
 
@@ -231,15 +233,15 @@ extension AgentScenarios {
                 locationID: location.id, runtime: runtime, ttl: .oneHour,
                 environment: harness.environment)
             await evictor.setTTLOverride(seconds: 60)
-            let pass = await evictor.runPass(reason: "g1-ttl", now: fetchedAt + 280)
+            let pass = await evictor.runPass(reason: "ttl", now: fetchedAt + 280)
 
             #expect(
                 pass["evicted"] as? Int == 1,
-                "G1: only the file whose last fetch **and** last save are older than the TTL")
+                "only the file whose last fetch **and** last save are older than the TTL")
             #expect(harness.replica.evictedIdentifiers == [readme])
             #expect(
                 pass["skippedKept"] as? Int == 1,
-                "G1: the kept file is skipped by us, not refused by the system")
+                "the kept file is skipped by us, not refused by the system")
 
             let evicts = harness.replica.calls.compactMap { call -> String? in
                 if case let .evict(_, identifier) = call { return identifier }
@@ -247,7 +249,7 @@ extension AgentScenarios {
             }
             #expect(
                 evicts == [readme],
-                "G1: the saved file, the directories, the local-only row and the kept file are never even offered to `evictItem`")
+                "the saved file, the directories, the local-only row and the kept file are never even offered to `evictItem`")
 
             // "A directory, a kept item and a local-only row are all decided without a
             // `stat`" - the loop does not pay for a replica lookup it cannot use.
@@ -259,32 +261,33 @@ extension AgentScenarios {
             #expect(!statted.contains(documents) && !statted.contains(media))
             #expect(!statted.contains(dsStore.identifier) && !statted.contains(notes))
 
-            // `cacheTTL = never` (docs/design/eviction.md, step 1): the pass runs and evicts nothing, no
-            // matter how old the content is.
+            // `cacheTTL = never` (docs/design/eviction.md: the loop runs only for a domain
+            // without it): the pass runs and evicts nothing, no matter how old the content is.
             harness.replica.setMaterialized([clip], locationID: location.id)
             harness.replica.resetCalls()
             let never = CacheEvictor(
                 locationID: location.id, runtime: runtime, ttl: .never,
                 environment: harness.environment)
             let neverPass = await never.runPass(
-                reason: "g1-never", now: fetchedAt + 86_400 * 365)
+                reason: "ttl never", now: fetchedAt + 86_400 * 365)
             #expect(neverPass["evicted"] as? Int == 0)
             #expect(
                 !harness.replica.calls.contains {
                     if case .evict = $0 { return true } else { return false }
-                }, "G1: `never` makes no `evictItem` call at all")
+                }, "`never` makes no `evictItem` call at all")
             #expect(harness.replica.evictedIdentifiers == [readme])
         }
 
-        /// **G2** - `evict --all` falls back to a walk.
+        /// `evict --all` falls back to a walk.
         ///
         /// The one call on the root container is an optimisation and not the contract
-        /// (docs/design/eviction.md, step 4). Two measurements say so: with a pin in place the call meets
-        /// a kept child and fails as a whole (`MQ-033`), and for 5-10 s after an unpin it
-        /// fails as `NSCocoaErrorDomain` "The file couldn't be opened", which names no
-        /// reason, because the system has not re-read the rows whose policy just changed
-        /// (`MQ-034`). Either way `--all` walks the materialized set and evicts the unkept
-        /// files one by one, each with the doubling backoff described in docs/design/writes.md.
+        /// (docs/design/eviction.md, "`evict` on demand"). Two measurements say so: with a
+        /// pin in place the call meets a kept child and fails as a whole, and for 5-10 s
+        /// after an unpin it fails as `NSCocoaErrorDomain` "The file couldn't be opened",
+        /// which names no reason, because the system has not re-read the rows whose policy
+        /// just changed. Either way `--all` walks the materialized set and evicts the
+        /// unkept files one by one, each with the doubling backoff described in
+        /// docs/design/writes.md.
         ///
         /// Three arrangements, because the runtime has two ways of not evicting the root:
         /// when it *knows* the call is doomed - a pin is in place, or `--unpin-all` has
@@ -294,7 +297,7 @@ extension AgentScenarios {
         /// measured errors, and **everything the code does afterwards is identical**,
         /// which is what "logged, never interpreted" means: no branch anywhere reads the
         /// domain, the code or the sentence.
-        @Test func g2EvictAllFallsBackToAWalk() async throws {
+        @Test func evictAllFallsBackToAWalk() async throws {
             let capture = LogCapture()
             capture.install()
             defer { capture.uninstall() }
@@ -318,13 +321,15 @@ extension AgentScenarios {
                 locationID: location.id, runtime: runtime, ttl: .oneHour,
                 environment: harness.environment)
 
-            // 1. `MQ-033`: a pin is in place.
+            // 1. A pin is in place: the call on the root container meets a kept child and
+            //    fails as a whole.
             _ = try await runtime.applyPin(pathString: "Documents", request: .keep)
             harness.replica.setMaterialized(everything, locationID: location.id)
-            // One refusal, then the item goes: the doubling backoff is what carries a
-            // still-settling file over (`MQ-017`).
+            // One refusal, of the kind a file gives for a few seconds after its policy
+            // changed, then the item goes: the doubling backoff is what carries a
+            // still-settling file over.
             harness.replica.refuseEviction(
-                identifier: readme, report: Self.mq034Refusal(), times: 1)
+                identifier: readme, report: Self.justAfterAnUnpinRefusal(), times: 1)
             harness.replica.resetCalls()
             var sleepsSoFar = harness.clock.requestedSleeps.count
 
@@ -333,9 +338,9 @@ extension AgentScenarios {
             #expect(withAPin["mode"] as? String == "file by file (pins are in place)")
             #expect(
                 !Self.evictAttempts(harness, IndexWriter.rootIdentifier).isEmpty == false,
-                "G2: the doomed call on the root container is not spent when a pin is in place")
-            #expect(withAPin["evicted"] as? Int == 2, "G2: both unkept files")
-            #expect(withAPin["keptSkipped"] as? Int == 2, "G2: and neither kept one")
+                "the doomed call on the root container is not spent when a pin is in place")
+            #expect(withAPin["evicted"] as? Int == 2, "both unkept files")
+            #expect(withAPin["keptSkipped"] as? Int == 2, "and neither kept one")
             #expect(withAPin["refusedCount"] as? Int == 0)
             #expect(harness.replica.evictedIdentifiers.contains(readme))
             #expect(harness.replica.evictedIdentifiers.contains(clip))
@@ -343,11 +348,12 @@ extension AgentScenarios {
             #expect(!harness.replica.evictedIdentifiers.contains(q1))
             #expect(
                 Array(harness.clock.requestedSleeps.dropFirst(sleepsSoFar)) == [0.25],
-                "G2: the first backoff step, and the retry took it")
+                "the first backoff step, and the retry took it")
 
-            // 2. `MQ-034`: straight after `--unpin-all`.
+            // 2. Straight after `--unpin-all`: for 5-10 s the system has not re-read the
+            //    rows whose policy changed, and the call fails naming no reason.
             harness.replica.refuseEviction(
-                identifier: notes, report: Self.mq034Refusal(), times: 4)
+                identifier: notes, report: Self.justAfterAnUnpinRefusal(), times: 4)
             harness.replica.resetCalls()
             sleepsSoFar = harness.clock.requestedSleeps.count
 
@@ -358,20 +364,20 @@ extension AgentScenarios {
                 afterUnpinAll["mode"] as? String == "file by file (the pins were just removed)")
             #expect(
                 Self.evictAttempts(harness, IndexWriter.rootIdentifier).isEmpty,
-                "G2: nor is it spent in the window after an unpin (MQ-034)")
-            #expect(afterUnpinAll["evicted"] as? Int == 2, "G2: what the pin had been keeping")
+                "nor is it spent in the window after an unpin")
+            #expect(afterUnpinAll["evicted"] as? Int == 2, "what the pin had been keeping")
             #expect(afterUnpinAll["keptSkipped"] as? Int == 0)
             #expect(
                 Array(harness.clock.requestedSleeps.dropFirst(sleepsSoFar))
                     == [0.25, 0.5, 1, 2],
-                "G2: the doubling backoff, at its real numbers, five attempts after an unpin")
-            #expect(try await runtime.pinMarkers().isEmpty, "G2: `--unpin-all` left no marker")
+                "the doubling backoff, at its real numbers, five attempts after an unpin")
+            #expect(try await runtime.pinMarkers().isEmpty, "`--unpin-all` left no marker")
 
             // 3a. Nothing is pinned any more, so the call *is* made - and refused, the way
-            // it is refused while a kept child is still under the container (`MQ-033`).
+            // it is refused while a kept child is still under the container.
             harness.replica.setMaterialized(everything, locationID: location.id)
             harness.replica.refuseEviction(
-                identifier: IndexWriter.rootIdentifier, report: Self.mq033Refusal())
+                identifier: IndexWriter.rootIdentifier, report: Self.rootWithAKeptChildRefusal())
             harness.replica.resetCalls()
             sleepsSoFar = harness.clock.requestedSleeps.count
 
@@ -382,15 +388,15 @@ extension AgentScenarios {
                     == "file by file (the root container was refused)")
             #expect(
                 Self.evictAttempts(harness, IndexWriter.rootIdentifier).count == 3,
-                "G2: three attempts on the container, then the walk")
-            #expect(refusedByAKeptChild["evicted"] as? Int == 4, "G2: every unkept file")
+                "three attempts on the container, then the walk")
+            #expect(refusedByAKeptChild["evicted"] as? Int == 4, "every unkept file")
             #expect(
                 Array(harness.clock.requestedSleeps.dropFirst(sleepsSoFar)) == [0.25, 0.5, 1])
 
-            // 3b. The same command, refused with the *other* measured error (`MQ-034`).
+            // 3b. The same command, refused with the *other* measured error.
             harness.replica.setMaterialized(everything, locationID: location.id)
             harness.replica.refuseEviction(
-                identifier: IndexWriter.rootIdentifier, report: Self.mq034Refusal())
+                identifier: IndexWriter.rootIdentifier, report: Self.justAfterAnUnpinRefusal())
             harness.replica.resetCalls()
             sleepsSoFar = harness.clock.requestedSleeps.count
 
@@ -411,7 +417,7 @@ extension AgentScenarios {
             settlingRows.removeValue(forKey: "rootContainerError")
             #expect(
                 keptChild == settlingRows,
-                "G2: the two measured refusals are told apart by nothing in our code")
+                "the two measured refusals are told apart by nothing in our code")
 
             // And the failure is logged. On Darwin `Log.*` is `os.Logger`, whose lines go
             // to the unified log and never to a capture (`Logging/LogCapture.swift`), so
@@ -420,42 +426,42 @@ extension AgentScenarios {
                 let lines = capture.messages(category: Log.Category.agent)
                 #expect(
                     lines.contains {
-                        $0.contains("a pin is in place") && $0.contains("MQ-033")
+                        $0.contains("a pin is in place") && $0.contains("meets a kept child")
                     })
                 #expect(
                     lines.contains {
-                        $0.contains("were just removed") && $0.contains("MQ-034")
+                        $0.contains("were just removed") && $0.contains("after an unpin")
                     })
                 #expect(
                     lines.contains {
                         $0.contains("the root container refused eviction")
                             && $0.contains("nothing is read from it")
-                    }, "G2: the refusal reaches the log with its sentence intact")
+                    }, "the refusal reaches the log with its sentence intact")
                 #expect(
                     !lines.contains {
                         let text = $0.lowercased()
                         return text.contains("because it is pinned")
                             || text.contains("because it is kept")
                             || text.contains("unsynced")
-                    }, "G2: and no line claims to know why it was refused")
+                    }, "and no line claims to know why it was refused")
             #endif
         }
 
-        /// **G3** - `-2008` says nothing about why.
+        /// `-2008` says nothing about why.
         ///
-        /// `MQ-018`: an item with a pending upload and a kept item are both refused
+        /// An item with a pending upload and a kept item are both refused
         /// `NSFileProviderErrorNonEvictable` (-2008), never the documented
         /// `NSFileProviderErrorUnsyncedEdits` (-2007), so the eviction loop cannot tell a
-        /// pin from a pending write by error code and must not try (gotcha 82). The loop's
-        /// contract is eviction.md's step 3: ignore the refusal, log it, pass the item over
-        /// and carry on to the next one; the pass comes round again in five minutes.
+        /// pin from a pending write by error code and must not try. The loop's contract is
+        /// docs/design/eviction.md's: ignore the refusal, log it, pass the item over and
+        /// carry on to the next one; the pass comes round again in five minutes.
         ///
-        /// `MQ-019` is the same rule one level up: evicting the **parent directory** of a
+        /// The same rule holds one level up: evicting the **parent directory** of a
         /// pending item fails as `NSCocoaErrorDomain` 4101 with a `libfssync`
         /// `contentVersionMismatch` underneath rather than
         /// `NSFileProviderErrorNonEvictableChildren` (-2006). That is reported verbatim
         /// and likewise not interpreted.
-        @Test func g3TheNonEvictableCodeSaysNothingAboutWhy() async throws {
+        @Test func theNonEvictableCodeSaysNothingAboutWhy() async throws {
             let harness = try AgentHarness()
             harness.clock.autoAdvance = true
             let (location, runtime) = try await Self.evictionTree(harness)
@@ -474,8 +480,8 @@ extension AgentScenarios {
             // `README.txt` has a pending upload; `Documents/notes.txt` is kept. The system
             // answers both with the same dictionary.
             harness.replica.setPending([readme], locationID: location.id)
-            harness.replica.refuseEviction(identifier: readme, report: Self.mq018Refusal())
-            harness.replica.refuseEviction(identifier: notes, report: Self.mq018Refusal())
+            harness.replica.refuseEviction(identifier: readme, report: Self.nonEvictableRefusal())
+            harness.replica.refuseEviction(identifier: notes, report: Self.nonEvictableRefusal())
 
             let pendingRefusal = await harness.replica.evict(
                 locationID: location.id, identifier: readme)
@@ -485,19 +491,20 @@ extension AgentScenarios {
             #expect(keptRefusal["errorCode"] as? Int == -2008)
             #expect(
                 Self.shape(pendingRefusal) == Self.shape(keptRefusal),
-                "G3: the two refusals are the same value; -2007 never appears")
+                "the two refusals are the same value; -2007 never appears")
 
-            // The bite-proof for gotcha 82: a check reading "a -2008 means the item is kept"
-            // out of the error code, injected here as a copy, against the two reports the
-            // system really returns. It labels the pending upload exactly as it labels the
-            // pin, so any code that reads a pin out of the error code is reading a coin flip.
+            // The bite-proof that the error code says nothing about why: a check reading
+            // "a -2008 means the item is kept" out of the error code, injected here as a
+            // copy, against the two reports the system really returns. It labels the
+            // pending upload exactly as it labels the pin, so any code that reads a pin
+            // out of the error code is reading a coin flip.
             func aPinReadOutOfTheErrorCode(_ report: [String: Any]) -> Bool {
                 (report["errorCode"] as? Int) == -2008
             }
             #expect(
                 aPinReadOutOfTheErrorCode(pendingRefusal)
                     == aPinReadOutOfTheErrorCode(keptRefusal),
-                "G3: the old logic cannot tell a pending upload from a pin, so nothing may")
+                "the old logic cannot tell a pending upload from a pin, so nothing may")
 
             // The pass: the pending item is refused and passed over, and the loop carries
             // on to the next file.
@@ -513,7 +520,7 @@ extension AgentScenarios {
                 locationID: location.id, runtime: runtime, ttl: .oneHour,
                 environment: harness.environment)
             await evictor.setTTLOverride(seconds: 60)
-            let pass = await evictor.runPass(reason: "g3", now: fetchedAt + 280)
+            let pass = await evictor.runPass(reason: "non-evictable", now: fetchedAt + 280)
 
             let attempted = harness.replica.calls.compactMap { call -> String? in
                 if case let .evict(_, identifier) = call { return identifier }
@@ -521,10 +528,10 @@ extension AgentScenarios {
             }
             #expect(
                 attempted == [readme, clip],
-                "G3: the refused item is passed over, in order, and the pass continues")
+                "the refused item is passed over, in order, and the pass continues")
             #expect(pass["evicted"] as? Int == 1)
             #expect(harness.replica.evictedIdentifiers == [clip])
-            #expect(pass["skippedKept"] as? Int == 1, "G3: the kept item never reached the system")
+            #expect(pass["skippedKept"] as? Int == 1, "the kept item never reached the system")
 
             let refused = try #require(pass["refused"] as? [[String: Any]])
             #expect(refused.count == 1)
@@ -532,49 +539,51 @@ extension AgentScenarios {
             #expect(refused[0]["code"] as? Int == -2008)
             #expect(
                 Set(refused[0].keys) == Set(["path", "error", "code"]),
-                "G3: the report carries the error and no conclusion drawn from it")
+                "the report carries the error and no conclusion drawn from it")
 
             // Nothing was written to the row: no pin, no kept, and the content is still
             // recorded as downloaded, so the next pass tries again.
             let (_, after) = try await runtime.identifier(forPath: "README.txt")
-            #expect(after.pinState == 0, "G3: a -2008 is not a pin")
+            #expect(after.pinState == 0, "a -2008 is not a pin")
             #expect(!after.kept)
-            #expect(after.lastFetch != nil, "G3: nothing was evicted, so nothing was cleared")
+            #expect(after.lastFetch != nil, "nothing was evicted, so nothing was cleared")
 
-            // `MQ-019`: the parent directory of a pending item, refused opaquely.
-            harness.replica.refuseEviction(identifier: media, report: Self.mq019Refusal())
+            // The parent directory of a pending item, refused opaquely.
+            harness.replica.refuseEviction(
+                identifier: media, report: Self.parentOfAPendingItemRefusal())
             let directory = try await evictor.evictPath("Media")
             #expect(directory["evicted"] as? Bool == false)
             #expect(directory["errorDomain"] as? String == "NSCocoaErrorDomain")
             #expect(directory["errorCode"] as? Int == 4101)
             #expect(
                 directory["underlyingReason"] as? String == "contentVersionMismatch",
-                "G3: the underlying reason is carried through and read by nobody")
+                "the underlying reason is carried through and read by nobody")
             #expect(directory["attempts"] as? Int == 5)
             #expect(
                 directory["kept"] == nil && directory["pinned"] == nil,
-                "G3: 4101 is not turned into a statement about a pin either")
+                "4101 is not turned into a statement about a pin either")
         }
 
-        /// **G11** - `pins --export` / `pins --import` and the `pins.json` sidecar
+        /// `pins --export` / `pins --import` and the `pins.json` sidecar
         /// (docs/design/pinning.md).
         ///
         /// Driven through the real command handler, because the import is the handler's:
         /// it applies the markers shortest path first, so a pin above an exclusion is
-        /// written before the exclusion that invariant 2 would otherwise wipe. What is
-        /// asserted is the pinning algebra (docs/design/pinning.md) surviving a round trip: the exported set is
-        /// the *smallest* one that produces the effect (invariant 3), an exclusion nested
-        /// under a pin comes back nested under it, an import clears every explicit state
-        /// beneath a path it sets (invariant 2), and a second import of the same file
-        /// changes nothing.
+        /// written before the exclusion that setting the pin would otherwise wipe,
+        /// because a change to a path clears every explicit state beneath it. What is
+        /// asserted is the pinning algebra (docs/design/pinning.md) surviving a round
+        /// trip: the exported set is the *smallest* one that produces the effect, an
+        /// exclusion nested under a pin comes back nested under it, an import clears
+        /// every explicit state beneath a path it sets, and a second import of the same
+        /// file changes nothing.
         ///
         /// The markers are the index's, never the sidecar's: `pins.json` is "a write-only
-        /// copy for recovery, never read while the index is healthy" (docs/design/item-index.md), and
-        /// this asserts it is written and that it matches - not that anything reads it.
-        /// No macOS measurement is involved in the round trip itself; `MQ-027` is what
-        /// makes the nested exclusion worth preserving, since an explicit lazy child is
-        /// what overrides an eager ancestor.
-        @Test func g11PinsExportAndImportRoundTrip() async throws {
+        /// copy for recovery, never read while the index is healthy"
+        /// (docs/design/item-index.md), and this asserts it is written and that it
+        /// matches - not that anything reads it. No macOS measurement is involved in the
+        /// round trip itself; what makes the nested exclusion worth preserving is that an
+        /// explicit lazy child was measured overriding an eager ancestor.
+        @Test func pinsExportAndImportRoundTrip() async throws {
             let harness = try AgentHarness()
             let added = try await harness.control("debug.fake.add", ["name": "nas", "files": "3"])
             let spareAdded = try await harness.control(
@@ -591,12 +600,13 @@ extension AgentScenarios {
                 Self.markerPairs(exported) == [
                     ("Documents", "pinned"), ("Documents/Reports", "excluded"),
                 ].map { [$0.0, $0.1] },
-                "G11: two markers, and the exclusion is the one under the pin")
+                "two markers, and the exclusion is the one under the pin")
 
-            // Invariant 3 in the export: nothing redundant was ever written. The three
-            // files under the pin are kept by inheritance and carry no marker of their own.
+            // The smallest marker set in the export: nothing redundant was ever written.
+            // The three files under the pin are kept by inheritance and carry no marker of
+            // their own.
             let pins = try #require(exported["pins"] as? [[String: Any]])
-            #expect(pins.count == 2, "G11: a marker per *change*, not per kept path")
+            #expect(pins.count == 2, "a marker per *change*, not per kept path")
 
             // The sidecar beside the index holds the same list (docs/design/item-index.md).
             let sidecarURL = try harness.environment.container.pinsURL(locationID: nasID)
@@ -616,7 +626,7 @@ extension AgentScenarios {
             let spare = try await harness.control("pins", ["name": "spare", "export": "true"])
             #expect(
                 Self.markerPairs(spare) == Self.markerPairs(exported),
-                "G11: the marker set round-trips exactly, exclusions nested under pins included")
+                "the marker set round-trips exactly, exclusions nested under pins included")
 
             // Importing the same file again is a no-op: the markers already match.
             let again = try await harness.control("pins", ["name": "spare", "import": payload])
@@ -625,53 +635,54 @@ extension AgentScenarios {
                 "pins", ["name": "spare", "export": "true"])
             #expect(
                 Self.markerPairs(spareAgain) == Self.markerPairs(exported),
-                "G11: idempotent when the file matches what the location already has")
+                "idempotent when the file matches what the location already has")
 
-            // Invariant 2 on import: a file that sets `Documents` clears every explicit
-            // state beneath it, exclusion included, as if nothing below had ever been
-            // marked.
+            // A change clears what is beneath it, on import too: a file that sets
+            // `Documents` clears every explicit state beneath it, exclusion included,
+            // as if nothing below had ever been marked.
             let justThePin = try Self.json(
                 ["pins": [["path": "Documents", "state": "pinned"]]])
             _ = try await harness.control("pins", ["name": "spare", "import": justThePin])
             let cleared = try await harness.control("pins", ["name": "spare", "export": "true"])
             #expect(
                 Self.markerPairs(cleared) == [["Documents", "pinned"]],
-                "G11: invariant 2 - the nested exclusion is gone, not merged")
+                "the nested exclusion is gone, not merged")
 
-            // Invariant 3 through the handler: "keep this" on the excluded folder inside
-            // the still-pinned parent removes the exclusion rather than writing a pin, so
-            // the exported set stays the smallest one.
+            // The smallest marker change through the handler: "keep this" on the excluded
+            // folder inside the still-pinned parent removes the exclusion rather than
+            // writing a pin, so the exported set stays the smallest one.
             let smallest = try await harness.control(
                 "pin", ["name": "nas", "path": "Documents/Reports"])
             #expect(smallest["situation"] as? String == "exclusionRoot")
             #expect(
                 smallest["marker"] as? Int == 0,
-                "G11: the exclusion is removed; no pin is written inside a kept subtree")
+                "the exclusion is removed; no pin is written inside a kept subtree")
             let afterward = try await harness.control("pins", ["name": "nas", "export": "true"])
             #expect(Self.markerPairs(afterward) == [["Documents", "pinned"]])
         }
 
-        /// **G12** - the agent's own `stat` under `~/Library/CloudStorage` is allowed.
+        /// The agent's own `stat` under `~/Library/CloudStorage` is allowed.
         ///
-        /// `MQ-060` (measured on macOS 26.4, 2026-09-04): a launchd agent's `stat` and `open`
-        /// under its **own** domain's mount draw no TCC prompt and no `EPERM`. `tccd`
-        /// denies the agent `kTCCServiceSystemPolicyAllFiles`, which it does not need, and
-        /// then allows the access as `kTCCServiceFileProviderDomain` with our own domain
-        /// as the indirect object, silently. The rule in the model is therefore a
-        /// **no-op**: the TTL loop's `getUserVisibleURL` and the `lstat` behind it just
-        /// work, and `sshdrive doctor` carries no line for it (docs/design/eviction.md).
+        /// Measured on macOS 26.4, 2026-09-04: a launchd agent's `stat` and `open` under
+        /// its **own** domain's mount draw no TCC prompt and no `EPERM`. `tccd` denies the
+        /// agent `kTCCServiceSystemPolicyAllFiles`, which it does not need, and then
+        /// allows the access as `kTCCServiceFileProviderDomain` with our own domain as the
+        /// indirect object, silently. The rule in the model is therefore a **no-op**: the
+        /// TTL loop's `getUserVisibleURL` and the `lstat` behind it just work, and
+        /// `sshdrive doctor` carries no line for it (docs/design/eviction.md).
         ///
         /// **Confidence.** TCC cannot be modelled: it is a VM-only measurement
-        /// (`docs/design/testing.md`), so nothing here proves what macOS
-        /// does - the row does, and a new macOS release is a new column in that table, not
-        /// a new test. What this scenario defends is the half we control: that our code
-        /// does not *add* a guard, a permission probe, a prompt path or a fallback around
-        /// an access that is not gated. The second half asks the counterfactual - what if
-        /// the rule changed? - through `FakeReplica`'s scripted denial, purely to pin down
-        /// the answer the code already gives: the `stat` is absent, so the TTL is decided
-        /// from the index's own `last_fetch` and mtime, and the pin's replica lookup
-        /// reports the error and leaves the markers alone. Neither is a claim about macOS.
-        @Test func g12TheAgentsOwnStatUnderItsMountIsNotGated() async throws {
+        /// (`docs/design/testing.md`), so nothing here proves what macOS does - the
+        /// measurement in docs/quirks/macos.md does, and a new macOS release is a new
+        /// column in that table, not a new test. What this scenario defends is the half we
+        /// control: that our code does not *add* a guard, a permission probe, a prompt
+        /// path or a fallback around an access that is not gated. The second half asks the
+        /// counterfactual - what if the rule changed? - through `FakeReplica`'s scripted
+        /// denial, purely to pin down the answer the code already gives: the `stat` is
+        /// absent, so the TTL is decided from the index's own `last_fetch` and mtime, and
+        /// the pin's replica lookup reports the error and leaves the markers alone.
+        /// Neither is a claim about macOS.
+        @Test func theAgentsOwnStatUnderItsMountIsNotGated() async throws {
             let harness = try AgentHarness()
             let (location, runtime) = try await Self.evictionTree(harness)
             let (readme, _) = try await runtime.identifier(forPath: "README.txt")
@@ -699,12 +710,12 @@ extension AgentScenarios {
                 locationID: location.id, runtime: runtime, ttl: .oneHour,
                 environment: harness.environment)
             await evictor.setTTLOverride(seconds: 60)
-            let pass = await evictor.runPass(reason: "g12", now: fetchedAt + 280)
+            let pass = await evictor.runPass(reason: "own mount", now: fetchedAt + 280)
 
-            #expect(pass["evicted"] as? Int == 1, "MQ-060: the loop reaches its own mount")
+            #expect(pass["evicted"] as? Int == 1, "the loop reaches its own mount")
             #expect(
                 Self.lookups(harness).count == 1,
-                "MQ-060: one lookup, with no permission probe in front of it and no retry behind it - the access is not gated, so there is nothing to guard")
+                "one lookup, with no permission probe in front of it and no retry behind it - the access is not gated, so there is nothing to guard")
 
             // The whole conversation with the system, for one candidate, is the
             // enumerator, the lookup and the eviction - in that order and with nothing
@@ -714,14 +725,14 @@ extension AgentScenarios {
             #expect(
                 harness.replica.calls.map(Self.name(of:))
                     == ["materialized", "userVisibleURL", "evict"],
-                "MQ-060: an ungated access, with nothing wrapped around it")
+                "an ungated access, with nothing wrapped around it")
 
             // The counterfactual. If the rule ever changed, this is the answer the code
             // already has - and it is not a prompt, a probe or a retry.
             harness.replica.setTCCDenial(true)
             harness.replica.setMaterialized([clip], locationID: location.id)
             harness.replica.resetCalls()
-            let denied = await evictor.runPass(reason: "g12-denied", now: fetchedAt + 280)
+            let denied = await evictor.runPass(reason: "access denied", now: fetchedAt + 280)
             #expect(
                 denied["evicted"] as? Int == 1,
                 "the TTL falls back to the index's own last_fetch and mtime, which is the same answer the loop gives for a file the system has not written yet")
@@ -730,9 +741,9 @@ extension AgentScenarios {
                 "one attempt, swallowed; the loop does not re-ask or escalate")
             #expect(harness.replica.evictedIdentifiers == [readme, clip])
 
-            // The pin replica lookup (docs/design/pinning.md, step 1) under the same denial:
-            // reported, and the
-            // markers - which are the index's, not the system's - are written regardless.
+            // The replica lookup that ends a pin (docs/design/pinning.md, "Store the
+            // pin") under the same denial: reported, and the markers - which are the
+            // index's, not the system's - are written regardless.
             let report = try await runtime.applyPin(pathString: "Media", request: .keep)
             #expect(report["changed"] as? Bool == true)
             let (_, mediaRow) = try await runtime.identifier(forPath: "Media")
@@ -749,25 +760,25 @@ extension AgentScenarios {
             #expect(times?.mtime == fetchedAt)
         }
 
-        // MARK: G15 - deleting a pinned item takes its pin
+        // MARK: Deleting a pinned item takes its pin
 
-        /// **G15** - a pinned item deleted by any route takes its marker, its roots and its
-        /// line in `pins.json` with it, and a path created again in its place is a new item
-        /// that nothing keeps.
+        /// A pinned item deleted by any route takes its marker, its roots and its line in
+        /// `pins.json` with it, and a path created again in its place is a new item that
+        /// nothing keeps.
         ///
         /// The marker is a column of the item's row (docs/design/pinning.md), so it goes
         /// wherever the row goes. What has to go with it is what is derived from it outside
         /// the row: the root set's `pinned` and `holdsPin` reasons, read from the markers
         /// each time the set is built, and `pins.json`, the recovery copy a restore reads
         /// the markers back from (docs/design/item-index.md). Left stale, a restore would
-        /// pin whatever is created at that path next. There are no tombstones (gotcha 9),
-        /// so the path created again is a new identifier with no marker.
+        /// pin whatever is created at that path next. There are no tombstones, so the path
+        /// created again is a new identifier with no marker.
         ///
         /// Every route a deletion takes into the index, for a pinned file and for a pinned
         /// directory with a file in it: the extension's `deleteItem`, a tier 0 listing, a
         /// sweep hit on the directory it was in, a helper `delete` event, the guard holding
         /// a pending item until `accept-deletions`, and a reconnect's catch-up sweep.
-        @Test func g15DeletingAPinnedItemTakesItsPin() async throws {
+        @Test func deletingAPinnedItemTakesItsPin() async throws {
             for target in ["Documents/Reports/report-000.txt", "Media/Photos"] {
                 for route in DeletionRoute.allCases {
                     try await Self.deletePinned(target, by: route)
@@ -775,7 +786,7 @@ extension AgentScenarios {
             }
         }
 
-        /// The ways a deletion reaches the index (`G15`).
+        /// The ways a deletion reaches the index.
         enum DeletionRoute: String, CaseIterable {
             /// The user deletes it in Finder: the extension's `deleteItem`.
             case finder
@@ -792,9 +803,10 @@ extension AgentScenarios {
             case catchUp
         }
 
-        /// One `G15` case, on a location of its own.
+        /// One target and one deletion route of `deletingAPinnedItemTakesItsPin`, on
+        /// a location of its own.
         static func deletePinned(_ target: String, by route: DeletionRoute) async throws {
-            let what = "G15 (\(target), \(route.rawValue))"
+            let what = "deleting pinned \(target) by \(route.rawValue)"
             let harness = try AgentHarness()
             let (id, runtime) = try await Self.pinnedTree(harness)
             _ = try await harness.control("pin", ["name": "nas", "path": target])
@@ -888,17 +900,17 @@ extension AgentScenarios {
                     : .createFile(path: path, contents: Data("again\n".utf8), mode: 0o644))
             _ = try await runtime.materializeAncestors(of: path)
             let (again, fresh) = try await runtime.identifier(forPath: target)
-            #expect(again != identifier, "\(what): a new identifier (gotcha 9)")
+            #expect(again != identifier, "\(what): a new identifier")
             #expect(fresh.pinState == 0 && !fresh.kept, "\(what): nothing keeps the new item")
             await harness.manager.dropRuntime(locationID: id)
         }
 
-        // MARK: G16 - a stored `pinned` root is dropped when the agent starts
+        // MARK: A stored `pinned` root is dropped when the agent starts
 
-        /// **G16** - an index that stores a `pinned` root for every pin, as one written by
-        /// 0.1.17 or earlier does, starts with no root the markers do not give: the stored
-        /// row goes, a pinned file is watched through the directory it sits in, and nothing
-        /// reads the file as a directory.
+        /// An index that stores a `pinned` root for every pin, as one written by 0.1.17 or
+        /// earlier does, starts with no root the markers do not give: the stored row goes,
+        /// a pinned file is watched through the directory it sits in, and nothing reads the
+        /// file as a directory.
         ///
         /// The pin reasons are read from `pin_state` whenever the set is built, and the
         /// `roots` table holds `materialized` and `viewed` only (docs/design/root-set.md).
@@ -916,23 +928,23 @@ extension AgentScenarios {
         /// left its `pinned` row and nothing else; in the second it is still there and
         /// still pinned. The agent is started on that index through `DomainManager`, and
         /// its first cycle, the full pass every start runs, is the one under test.
-        @Test func g16AStoredPinnedRootIsDroppedWhenTheAgentStarts() async throws {
+        @Test func aStoredPinnedRootIsDroppedWhenTheAgentStarts() async throws {
             for pdfOnServer in [false, true] {
                 try await Self.startOnAStoredPinRoot(pdfOnServer: pdfOnServer)
             }
         }
 
-        /// **G17** (`MQ-087`, `MQ-088`) - a pinned directory's refused listing is retried
-        /// when the subdirectory changes.
+        /// A pinned directory's refused listing is retried when the subdirectory changes.
         ///
         /// A pin makes the system list each directory beneath it that it has never
         /// enumerated, and a listing of a subdirectory the account cannot read fails
-        /// `.cannotSynchronize`, which the system holds until the provider signals that
-        /// error resolved. The pending set lists the subdirectory as a download with no
-        /// error at all. The cycle that sees the subdirectory change signals, and once it
-        /// is readable the retried listing brings in what it holds; a cycle that changed
-        /// nothing near it signals nothing.
-        @Test func g17APinnedDirectorysRefusedListingIsRetried() async throws {
+        /// `.cannotSynchronize`, which the system holds until the provider signals
+        /// that error resolved. The pending set lists the subdirectory as a download
+        /// with no error at all (both measured on macOS 27.2, 2026-12-08). The cycle
+        /// that sees the subdirectory change signals, and once it is readable the
+        /// retried listing brings in what it holds; a cycle that changed nothing near
+        /// it signals nothing.
+        @Test func aPinnedDirectorysRefusedListingIsRetried() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -965,7 +977,7 @@ extension AgentScenarios {
             let list: FakeReplica.Retry = {
                 (try? await runtime.enumerateItems(container: subID, pageToken: nil)) != nil
             }
-            #expect(await !list(), "G17: the listing is refused")
+            #expect(await !list(), "the listing is refused")
             harness.replica.setPendingItems(
                 [
                     PendingItem(
@@ -978,36 +990,36 @@ extension AgentScenarios {
             // The cycle that finds the `chmod a-r` signals; the retried listing is refused
             // again.
             _ = await detector.runCycle()
-            #expect(harness.replica.cannotSynchronizeResolvedCount == 1, "G17: sub changed")
+            #expect(harness.replica.cannotSynchronizeResolvedCount == 1, "sub changed")
             #expect(harness.replica.throttledIdentifiers(locationID: location.id) == [subID])
             _ = await detector.runCycle()
             #expect(
                 harness.replica.cannotSynchronizeResolvedCount == 1,
-                "G17: a cycle that changed nothing near it sends nothing")
+                "a cycle that changed nothing near it sends nothing")
             #expect(
                 (try? await runtime.identifier(forPath: "Pinned/sub/b.txt")) == nil,
-                "G17: nothing under sub is known")
+                "nothing under sub is known")
 
             // `chmod a+r Pinned/sub`: the next cycle signals and the listing goes through.
             await fake.refuseListing(of: [])
             try await fake.apply(.chmod(path: sub, mode: 0o755))
             let application = await detector.runCycle()
-            #expect(application.errors.isEmpty, "G17: \(application.errors)")
+            #expect(application.errors.isEmpty, "\(application.errors)")
             #expect(harness.replica.cannotSynchronizeResolvedCount == 2)
             #expect(harness.replica.cannotSynchronizeRetries == [subID, subID])
             #expect(harness.replica.throttledIdentifiers(locationID: location.id).isEmpty)
             #expect(
                 (try? await runtime.identifier(forPath: "Pinned/sub/b.txt")) != nil,
-                "G17: the listing brought in what sub holds")
+                "the listing brought in what sub holds")
         }
 
-        /// **G17** (`MQ-088`) - the same refusal where the subdirectory's row never shows
-        /// it: the `chmod a-r` came between the parent's listing and the pin, or the server
-        /// refuses for a reason the mode does not carry, such as an ACL. Once the listing
-        /// goes through, neither the subdirectory's row nor its parent's moves; what
-        /// changes is what the subdirectory holds, and a change to what a directory holds
-        /// is a change to the directory.
-        @Test func g17BRefusedListingIsRetriedWhenItGoesThroughAgain() async throws {
+        /// The same refusal where the subdirectory's row never shows it: the `chmod a-r`
+        /// came between the parent's listing and the pin, or the server refuses for a
+        /// reason the mode does not carry, such as an ACL. Once the listing goes through,
+        /// neither the subdirectory's row nor its parent's moves; what changes is what
+        /// the subdirectory holds, and a change to what a directory holds is a change to
+        /// the directory.
+        @Test func aRefusedListingTheRowDoesNotShowIsRetriedOnceItGoesThrough() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -1038,7 +1050,7 @@ extension AgentScenarios {
             let list: FakeReplica.Retry = {
                 (try? await runtime.enumerateItems(container: subID, pageToken: nil)) != nil
             }
-            #expect(await !list(), "G17: the listing is refused")
+            #expect(await !list(), "the listing is refused")
             harness.replica.setPendingItems(
                 [
                     PendingItem(
@@ -1051,25 +1063,27 @@ extension AgentScenarios {
             let quiet = await detector.runCycle()
             #expect(
                 harness.replica.cannotSynchronizeResolvedCount == 0,
-                "G17: nothing changed near sub: \(quiet.changedIdentifiers)")
+                "nothing changed near sub: \(quiet.changedIdentifiers)")
             let (_, before) = try await runtime.identifier(forPath: "Pinned/sub")
 
             await fake.refuseListing(of: [])
             let application = await detector.runCycle()
-            #expect(application.errors.isEmpty, "G17: \(application.errors)")
+            #expect(application.errors.isEmpty, "\(application.errors)")
             let (_, after) = try await runtime.identifier(forPath: "Pinned/sub")
-            #expect(after.metadataVersion == before.metadataVersion, "G17: sub's row is as it was")
+            #expect(after.metadataVersion == before.metadataVersion, "sub's row is as it was")
             #expect(
                 harness.replica.cannotSynchronizeResolvedCount == 1,
-                "G17: what sub holds changed: \(application.changedIdentifiers)")
+                "what sub holds changed: \(application.changedIdentifiers)")
             #expect(harness.replica.cannotSynchronizeRetries == [subID])
             #expect(harness.replica.throttledIdentifiers(locationID: location.id).isEmpty)
         }
 
-        /// One `G16` case, on a location of its own. With `pdfOnServer` false the PDF was
-        /// deleted in Finder: no row, no marker, and the stored root left behind.
+        /// One case of `aStoredPinnedRootIsDroppedWhenTheAgentStarts`, on a location of
+        /// its own. With `pdfOnServer` false the PDF was deleted in Finder: no row, no
+        /// marker, and the stored root left behind.
         static func startOnAStoredPinRoot(pdfOnServer: Bool) async throws {
-            let what = pdfOnServer ? "G16 (pinned file)" : "G16 (pinned file deleted in Finder)"
+            let what = pdfOnServer
+                ? "stored pin root, pinned file" : "stored pin root, pinned file deleted in Finder"
             let pdf = "local/report.pdf"
             let directories = [
                 "docs", "local", "local/build", "node_modules", "node_modules/.bin",
@@ -1212,9 +1226,9 @@ extension AgentScenarios {
 
         // MARK: What the scenarios above stage
 
-        /// `MQ-018`: a pending upload and a kept item are refused with **this** value, and
-        /// -2007 never appears.
-        static func mq018Refusal() -> [String: Any] {
+        /// A pending upload and a kept item are refused with **this** value, and -2007
+        /// never appears.
+        static func nonEvictableRefusal() -> [String: Any] {
             [
                 "errorDomain": "NSFileProviderErrorDomain",
                 "errorCode": -2008,
@@ -1222,9 +1236,9 @@ extension AgentScenarios {
             ]
         }
 
-        /// `MQ-019`: the parent directory of a pending item, refused as
-        /// `NSCocoaErrorDomain` 4101 with a `libfssync` reason underneath - not -2006.
-        static func mq019Refusal() -> [String: Any] {
+        /// The parent directory of a pending item, refused as `NSCocoaErrorDomain`
+        /// 4101 with a `libfssync` reason underneath - not -2006.
+        static func parentOfAPendingItemRefusal() -> [String: Any] {
             [
                 "errorDomain": "NSCocoaErrorDomain",
                 "errorCode": 4101,
@@ -1235,10 +1249,10 @@ extension AgentScenarios {
             ]
         }
 
-        /// `MQ-033`: the root container meets a kept child and fails as a whole. The row
-        /// records the behaviour and not a code - `MQ-020` says -2006 is what the system
-        /// reserves for a child that refuses - which is exactly why nothing reads one.
-        static func mq033Refusal() -> [String: Any] {
+        /// The root container meets a kept child and fails as a whole. The measurement
+        /// records the behaviour and not a code - -2006 is what the system reserves for
+        /// a child that refuses - which is exactly why nothing reads one.
+        static func rootWithAKeptChildRefusal() -> [String: Any] {
             [
                 "errorDomain": "NSFileProviderErrorDomain",
                 "errorCode": -2006,
@@ -1246,9 +1260,9 @@ extension AgentScenarios {
             ]
         }
 
-        /// `MQ-034`: for 5-10 s after an unpin, `NSCocoaErrorDomain` "The file couldn't be
-        /// opened", naming no reason at all.
-        static func mq034Refusal() -> [String: Any] {
+        /// For 5-10 s after an unpin, `NSCocoaErrorDomain` "The file couldn't be opened",
+        /// naming no reason at all.
+        static func justAfterAnUnpinRefusal() -> [String: Any] {
             [
                 "errorDomain": "NSCocoaErrorDomain",
                 "errorCode": 256,
@@ -1382,9 +1396,9 @@ extension AgentScenarios {
     }
 }
 
-/// The fake server, with every `lstat` and `readdir` recorded by path: what `G16` and
-/// `H18` read to tell which paths the agent asked about. Everything is forwarded
-/// unchanged except the listings a scenario refuses (`refuseListing`).
+/// The fake server, with every `lstat` and `readdir` recorded by path, for a scenario
+/// that checks which paths the agent asked about. Everything is forwarded unchanged
+/// except the listings a scenario refuses (`refuseListing`).
 actor PathRecordingTransport: SFTPTransport {
     private let inner: FakeTransport
     /// Every path `lstat`ed or `readdir`ed, in the order asked, as index paths ("" is

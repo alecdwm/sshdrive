@@ -12,8 +12,7 @@ import ServerModel
 import Testing
 import XPCProtocols
 
-/// Suite Q - `add`, askpass and the collect connection
-/// (docs/design/testing.md), harness **SV**.
+/// `add`, askpass and the collect connection (docs/design/testing.md).
 ///
 /// Every scenario here drives the shipping `sshdrive add` end to end: the real command
 /// handler in `AgentRuntime`, the real `AddFlow`, the real `CollectConnection`, the real
@@ -259,18 +258,18 @@ extension AgentScenarios {
             #expect(releasedHarness == nil, "the harness outlived its bed")
         }
 
-        // MARK: - Q1
+        // MARK: - Key auth
 
-        /// **Q1** - key auth, and not one prompt.
+        /// Key auth, and not one prompt.
         ///
         /// The plainest `add` there is, and the one the whole askpass path has to stay out
-        /// of the way of: a server that accepts a key (`SQ-061`'s family - a key, or
-        /// Tailscale's `none` method, is the same "no prompt at all" from `ssh`'s side)
-        /// needs no askpass invocation, stores no secret, and creates and mounts the
-        /// location. If anything here prompts, the promise (docs/design/secrets.md) that "a location that
-        /// passes `add` works from the agent" is being bought with a secret the user typed
-        /// and nobody needed.
-        @Test func q1KeyAuthPromptsForNothingAndMounts() async throws {
+        /// of the way of: a server that accepts a key (a key, or Tailscale SSH's `none`
+        /// method, where the tailnet ACL is the auth, is the same "no prompt at all" from
+        /// `ssh`'s side) needs no askpass invocation, stores no secret, and creates and
+        /// mounts the location. If anything here prompts, the promise
+        /// (docs/design/secrets.md) that "a location that passes `add` works from the
+        /// agent" is being bought with a secret the user typed and nobody needed.
+        @Test func keyAuthPromptsForNothingAndMounts() async throws {
             let bed = try await Bed(profile: .debian) { server in
                 server.put("notes.txt", contents: Data("hello".utf8))
                 server.putDirectory("Work")
@@ -280,47 +279,48 @@ extension AgentScenarios {
 
             let report = try await bed.add("alec@nas:2201", terminal, nickname: "nas")
 
-            #expect(bed.bridge.records.isEmpty, "Q1: askpass was never invoked")
-            #expect(terminal.prompts.isEmpty, "Q1: nothing was put to the terminal")
-            #expect(try bed.store.keys().isEmpty, "Q1: no secret is stored")
-            #expect(bed.stub.askpassPrompts.isEmpty, "Q1: ssh raised no prompt of any kind")
+            #expect(bed.bridge.records.isEmpty, "askpass was never invoked")
+            #expect(terminal.prompts.isEmpty, "nothing was put to the terminal")
+            #expect(try bed.store.keys().isEmpty, "no secret is stored")
+            #expect(bed.stub.askpassPrompts.isEmpty, "ssh raised no prompt of any kind")
 
             let locations = try await bed.locations
             #expect(locations.count == 1)
             #expect(locations.first?.displayName == "nas")
-            #expect(locations.first?.agentDependent == false, "Q1: the first pass carried it")
+            #expect(locations.first?.agentDependent == false, "the first pass carried it")
             #expect(locations.first?.secrets.isEmpty == true)
-            #expect(report["entries"] as? Int == 2, "Q1: the mount listed the real wire")
+            #expect(report["entries"] as? Int == 2, "the mount listed the real wire")
 
             let domains = try await bed.harness.replica.domains()
-            #expect(domains.count == 1, "Q1: the domain was added")
+            #expect(domains.count == 1, "the domain was added")
             #expect(domains.first?.identifier == locations.first?.id)
         }
     }
 }
 
-// MARK: - Q2 .. Q9
+// MARK: - What `add` asks for and what it stores
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q2** (`SQ-060`, `SQ-047`) - a password relayed, stored, and never asked for twice.
+    /// A password relayed, stored, and never asked for twice.
     ///
     /// Three separate rules, and they only mean anything together:
     ///
-    /// - the prompt is `<user>@<host>'s password: ` **with its trailing space**
-    ///   (`SQ-060`), and it reaches the terminal because the keychain had no answer;
+    /// - the prompt is `<user>@<host>'s password: ` **with its trailing space**, and it
+    ///   reaches the terminal because the keychain had no answer;
     /// - what is stored is keyed `password:<user>@<hostname>:<port>` off the `ssh -G`
     ///   resolution of the asking `ssh` - never the alias the user typed, and never
     ///   anything parsed out of the prompt text, which here deliberately names a
     ///   `HostKeyAlias` instead (docs/design/secrets.md);
     /// - a **second location on the same host prompts for nothing**, because that item is
     ///   what the broker finds. That is the whole point of keying by destination rather
-    ///   than by location, and it is what makes it work against real password-authenticating hosts.
+    ///   than by location, and it is what makes it work against real
+    ///   password-authenticating hosts.
     ///
     /// The bite-proof is the last two together: the two keys a wrong implementation would
     /// have written are asserted absent, and the second `add` proves the key that *was*
     /// written is the one the broker looks up.
-    @Test func q2APasswordIsRelayedStoredOnTheResolvedHostAndAskedForOnce() async throws {
+    @Test func aPasswordIsRelayedStoredOnTheResolvedHostAndAskedForOnce() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { server in
             server.put("notes.txt", contents: Data("hello".utf8))
         }
@@ -335,7 +335,7 @@ extension AgentScenarios.AddFlowScenarios {
             "alec@nas:2201", first, nickname: "nas",
             sshOptions: ["HostKeyAlias=nas-alias"])
 
-        // SQ-060: the captured OpenSSH 10.2 string, trailing space included.
+        // The captured OpenSSH 10.2 string, trailing space included.
         #expect(first.prompts.count == 1)
         let shown = try #require(first.prompts.first)
         #expect(shown.kind == "password")
@@ -357,11 +357,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             try bed.store.secret(
                 for: .password(SSHDestination(user: "alec", hostname: "nas", port: 2201))) == nil,
-            "Q2: keying on the alias would file it under `nas`")
+            "keying on the alias would file it under `nas`")
         let fromPromptText = AskpassPromptClassifier.classify(
             prompt: shown.prompt, promptKind: "")
         guard case let .password(promptUser, promptHost) = fromPromptText else {
-            Issue.record("Q2: the prompt classifies as a password prompt")
+            Issue.record("the prompt classifies as a password prompt")
             return
         }
         #expect(promptHost == "nas-alias", "the prompt text names the HostKeyAlias")
@@ -369,21 +369,21 @@ extension AgentScenarios.AddFlowScenarios {
             try bed.store.secret(
                 for: .password(
                     SSHDestination(user: promptUser, hostname: promptHost, port: 2201))) == nil,
-            "Q2: parsing the host out of the prompt text would file it under the alias")
+            "parsing the host out of the prompt text would file it under the alias")
 
         // And the rule those two exist for: a second location on the same host asks for
         // nothing at all.
         let second = ScriptedTerminal()
         _ = try await bed.add("alec@nas:2201", second, nickname: "nas-docs",
                               sshOptions: ["HostKeyAlias=nas-alias"])
-        #expect(second.prompts.isEmpty, "Q2: the second location prompts for nothing")
+        #expect(second.prompts.isEmpty, "the second location prompts for nothing")
         #expect(second.unscripted.isEmpty)
         #expect(bed.stub.askpassPrompts.count == 2, "ssh still asked; the agent answered")
         #expect(try bed.store.accounts() == [expected.account], "and stored nothing new")
         #expect(try await bed.locations.count == 2)
     }
 
-    /// **Q3** (`SQ-063`, `SQ-060`) - a `ProxyJump` chain is keyed **per hop**.
+    /// A `ProxyJump` chain is keyed **per hop**.
     ///
     /// "Keying passwords by `<user>@<hostname>:<port>` rather than by location is what
     /// makes `ProxyJump` work with password auth on both hops: each hop's prompt names its
@@ -396,7 +396,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// `-p` on that hop's own command line (docs/design/secrets.md, docs/design/ssh.md). Both hops carry a
     /// deliberately different password, exactly as `bastion-a` and `bastion-b` each need
     /// their own item.
-    @Test func q3EachProxyJumpHopIsKeyedFromItsOwnArgv() async throws {
+    @Test func eachProxyJumpHopIsKeyedFromItsOwnArgv() async throws {
         let bed = try await Bed(profile: Self.passwordProfile("destination-password")) {
             $0.put("notes.txt")
         }
@@ -411,13 +411,13 @@ extension AgentScenarios.AddFlowScenarios {
         ])
         _ = try await bed.add(
             "alec@nas:2201", single, nickname: "one-hop", jump: "alec@bastion-a:2301")
-        #expect(single.unscripted.isEmpty, "Q3: every prompt was one we expected")
+        #expect(single.unscripted.isEmpty, "every prompt was one we expected")
         #expect(
             single.prompts.map(\.prompt) == [
                 OpenSSHPrompts.password(user: "alec", host: "bastion-a"),
                 OpenSSHPrompts.password(user: "alec", host: "nas"),
             ],
-            "Q3: the hop is asked first, then the destination")
+            "the hop is asked first, then the destination")
 
         let hopA = SecretKey.password(
             SSHDestination(user: "alec", hostname: "bastion-a", port: 2301))
@@ -438,7 +438,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             chain.prompts.map(\.prompt)
                 == [OpenSSHPrompts.password(user: "alec", host: "bastion-b")],
-            "Q3: hop a and the destination were answered from their own stored items")
+            "hop a and the destination were answered from their own stored items")
 
         let hopB = SecretKey.password(
             SSHDestination(user: "alec", hostname: "bastion-b", port: 2302))
@@ -446,38 +446,38 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             Set(try bed.store.accounts())
                 == [hopA.account, hopB.account, destination.account],
-            "Q3: three hosts, three items, and no item keyed on the location")
+            "three hosts, three items, and no item keyed on the location")
 
-        // SQ-063: told apart by the argv, never by the prompt text. Each hop's request
-        // carried its own command line, `-p` included, and that is where the port in the
-        // key came from - the prompt text has no port in it at all.
+        // Told apart by the argv, never by the prompt text. Each hop's request carried
+        // its own command line, `-p` included, and that is where the port in the key
+        // came from - the prompt text has no port in it at all.
         let hopRequests = bed.bridge.records.filter {
             $0.parentArguments.contains("-W")
         }
-        #expect(hopRequests.count == 3, "Q3: one hop prompt in the first add, two in the second")
+        #expect(hopRequests.count == 3, "one hop prompt in the first add, two in the second")
         for request in hopRequests {
             let host = try #require(request.parentArguments.last)
             let port = request.parentArguments.firstIndex(of: "-p")
                 .map { request.parentArguments[$0 + 1] }
             #expect(
                 port == (host == "bastion-a" ? "2301" : "2302"),
-                "Q3: the hop's own `-p` is on the hop's own argv")
+                "the hop's own `-p` is on the hop's own argv")
             #expect(!request.promptText.contains(port ?? "?"),
-                    "Q3: and nowhere in the prompt text")
+                    "and nowhere in the prompt text")
             #expect(
                 request.parentArguments.contains("UseKeychain=no"),
-                "Q3: a hop authenticates, so it reads nothing out of Apple's keychain either")
+                "a hop authenticates, so it reads nothing out of Apple's keychain either")
         }
     }
 
-    /// **Q4** (`SQ-062`, `SQ-060`) - keyboard-interactive, under the same key.
+    /// Keyboard-interactive, under the same key.
     ///
     /// `ssh` presents a keyboard-interactive password as `(<user>@<host>) Password: `, and
     /// nothing is parsed out of it: the item is keyed by the destination of the asking
     /// `ssh`, so a `deb-kbdint` account and a plain-password account on the same host
     /// share one item. A classifier that treated the two prompt shapes as two kinds of
     /// secret would store a second copy under a key nothing else ever looks up.
-    @Test func q4KeyboardInteractiveSharesThePlainPasswordKey() async throws {
+    @Test func keyboardInteractiveSharesThePlainPasswordKey() async throws {
         let bed = try await Bed(
             profile: ServerProfile.debianKbdInt.with(
                 auth: .keyboardInteractive("testbed-password"), port: 2204)
@@ -490,14 +490,14 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             terminal.prompts.map(\.prompt)
                 == [OpenSSHPrompts.keyboardInteractive(user: "kbd", host: "kbdint")],
-            "SQ-062: `(<user>@<host>) Password: `")
+            "`(<user>@<host>) Password: `")
         #expect(terminal.prompts.first?.kind == "password",
                 "the CLI shows it as a password, not as a challenge")
 
         let key = SecretKey.password(
             SSHDestination(user: "kbd", hostname: "kbdint", port: 2204))
         #expect(try bed.store.accounts() == [key.account],
-                "SQ-062: the same `password:` key a plain password would have used")
+                "the same `password:` key a plain password would have used")
         #expect(try bed.store.secret(for: key) == "testbed-password")
 
         // And the shape really was the keyboard-interactive one, not a plain password
@@ -509,7 +509,7 @@ extension AgentScenarios.AddFlowScenarios {
                     promptUser: "kbd", promptHost: "kbdint", question: "Password: "))
     }
 
-    /// **Q5** (`SQ-047`, `SQ-049`, `SQ-060`) - the host key answered no, then yes.
+    /// The host key answered no, then yes.
     ///
     /// The question arrives with `SSH_ASKPASS_PROMPT` **unset**, indistinguishable by hint
     /// from a password prompt, so its own text is what classifies it. Answered anything but
@@ -522,7 +522,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// prompt is a secret, and the broker answers a secret prompt for this destination with
     /// the stored password. So the two calls are made side by side - the same broker, the
     /// same token, the same empty hint - and only the text tells them apart.
-    @Test func q5TheHostKeyQuestionIsClassifiedByItsTextAndRefusingItAddsNothing() async throws {
+    @Test func theHostKeyQuestionIsClassifiedByItsTextAndRefusingItAddsNothing() async throws {
         let declined = try await Bed(profile: Self.passwordProfile(), hostKeyKnown: false) {
             $0.put("notes.txt")
         }
@@ -543,11 +543,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             question.prompt.hasSuffix(
                 "Are you sure you want to continue connecting (yes/no/[fingerprint])? "),
-            "SQ-060: the exact wording, trailing space included")
+            "the exact wording, trailing space included")
         #expect(question.prompt.hasPrefix("The authenticity of host 'nas' can't be established."))
 
         let record = try #require(declined.bridge.records.first)
-        #expect(record.hint == "", "SQ-047: SSH_ASKPASS_PROMPT is unset for it")
+        #expect(record.hint == "", "SSH_ASKPASS_PROMPT is unset for it")
         #expect(
             AskpassPromptClassifier.classify(prompt: record.promptText, promptKind: record.hint)
                 == .confirmation(question: record.promptText, isHostKey: true),
@@ -556,9 +556,9 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(record.reply == .answer("no"))
         for other in declined.bridge.records {
             #expect(other.reply != .answer("testbed-password"),
-                    "Q5: a stored password is never answered to the host-key question")
+                    "a stored password is never answered to the host-key question")
         }
-        try await declined.expectNothingHalfAdded("Q5")
+        try await declined.expectNothingHalfAdded("host key refused")
 
         // The bite-proof, run against the live broker: the *same* token, the *same* empty
         // hint, and the only difference is the text.
@@ -574,9 +574,9 @@ extension AgentScenarios.AddFlowScenarios {
         let asHostKey = harness.prompt(OpenSSHPrompts.hostKey(host: "nas"), kind: "")
         #expect(
             asHostKey != .answer("testbed-password"),
-            "Q5: classifying on the hint would answer that password to `Are you sure …`")
+            "classifying on the hint would answer that password to `Are you sure …`")
         guard case .refuse = asHostKey else {
-            Issue.record("Q5: outside a relayed `add` the question is refused")
+            Issue.record("outside a relayed `add` the question is refused")
             return
         }
         broker.forget(token: harness.token)
@@ -592,11 +592,11 @@ extension AgentScenarios.AddFlowScenarios {
         ])
         _ = try await accepted.add("alec@nas:2201", yes, nickname: "nas")
         #expect(yes.unscripted.isEmpty)
-        #expect(try await accepted.locations.count == 1, "Q5: `yes` adds the location")
+        #expect(try await accepted.locations.count == 1, "`yes` adds the location")
         #expect(try await accepted.harness.replica.domains().count == 1)
     }
 
-    /// **Q6** (`SQ-052`, `SQ-053`) - a wrong password stores nothing, and adds nothing.
+    /// A wrong password stores nothing, and adds nothing.
     ///
     /// "When the connection succeeds, every answer that was actually used is written to
     /// the keychain; **a wrong password is never stored**" (docs/design/secrets.md). The commit is on
@@ -604,10 +604,10 @@ extension AgentScenarios.AddFlowScenarios {
     /// leaves the keychain exactly as it found it - and `add` leaves no half-added
     /// location either, because the location is created only after authentication.
     ///
-    /// `SQ-052`: what `ssh` prints is the same bare sentence for a wrong password, a
-    /// missing key agent, a dead one and a locked one, so the outcome cannot be read off
-    /// the wording; it is read off the exit.
-    @Test func q6AWrongPasswordStoresNothingAndAddsNothing() async throws {
+    /// What `ssh` prints is the same bare sentence for a wrong password, a missing key
+    /// agent, a dead one and a locked one, so the outcome cannot be read off the
+    /// wording; it is read off the exit.
+    @Test func aWrongPasswordStoresNothingAndAddsNothing() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
 
@@ -619,20 +619,20 @@ extension AgentScenarios.AddFlowScenarios {
         var message = ""
         do {
             _ = try await bed.add("alec@nas:2201", terminal, nickname: "nas")
-            Issue.record("Q6: a wrong password must not add a location")
+            Issue.record("a wrong password must not add a location")
         } catch {
             message = error.localizedDescription
         }
 
         #expect(message.contains("Could not authenticate"))
-        #expect(message.contains("Permission denied"), "SQ-052: ssh's own sentence is shown")
-        #expect(try bed.store.accounts().isEmpty, "Q6: the secrets store is empty")
+        #expect(message.contains("Permission denied"), "ssh's own sentence is shown")
+        #expect(try bed.store.accounts().isEmpty, "the secrets store is empty")
         #expect(try bed.store.keys().isEmpty)
-        try await bed.expectNothingHalfAdded("Q6")
+        try await bed.expectNothingHalfAdded("wrong password")
         #expect(terminal.prompts.count == 2, "the two passes each asked once")
     }
 
-    /// **Q7** - a bad remote path rolls back.
+    /// A bad remote path rolls back.
     ///
     /// This is the one failure that happens *after* authentication, so it is the only one
     /// with something to roll back: the location is in `config.json`, its domain
@@ -640,10 +640,10 @@ extension AgentScenarios.AddFlowScenarios {
     /// without leaving a half-added location" - so the runtime is dropped, the domain
     /// removed, the entry deleted and the directory taken with it.
     ///
-    /// The wire carries status classes and no errno (`SQ-028`), so the one useful thing
-    /// `add` can say about a `NO_SUCH_FILE` here is **which path**: at this point
-    /// authentication has already succeeded, and a missing root is a typo and nothing else.
-    @Test func q7ABadRemotePathRollsBackAndNamesThePath() async throws {
+    /// The wire carries status classes and no errno, so the one useful thing `add` can say
+    /// about a `NO_SUCH_FILE` here is **which path**: at this point authentication has
+    /// already succeeded, and a missing root is a typo and nothing else.
+    @Test func aBadRemotePathRollsBackAndNamesThePath() async throws {
         let bed = try await Bed(profile: .debian, remoteRoot: "/srv/typo") {
             $0.put("notes.txt")
         }
@@ -655,23 +655,22 @@ extension AgentScenarios.AddFlowScenarios {
             _ = try await bed.add(
                 "alec@nas:2201", terminal, nickname: "nas", remotePath: "/srv/typo",
                 verbose: true)
-            Issue.record("Q7: a root the server does not have must not add a location")
+            Issue.record("a root the server does not have must not add a location")
         } catch {
             message = error.localizedDescription
         }
 
-        #expect(message.contains("/srv/typo"), "Q7: the message names the path")
+        #expect(message.contains("/srv/typo"), "the message names the path")
         #expect(message.contains("Nothing was added."))
         // Authentication had already succeeded when this failed, which is what makes it a
         // rollback rather than a refusal.
         #expect(
             terminal.notes.contains("Connecting for real, from the stored answers."),
-            "Q7: the collect connection authenticated first")
-        try await bed.expectNothingHalfAdded("Q7")
+            "the collect connection authenticated first")
+        try await bed.expectNothingHalfAdded("bad remote path")
     }
 
-    /// **Q8** (`SQ-047`, `SQ-048`, `SQ-060`, `SQ-062`) - the token's life, and the whole
-    /// classification table.
+    /// The token's life, and the whole classification table.
     ///
     /// The token (docs/design/secrets.md) is minted per `ssh`, put in that process's environment, attached
     /// to its pid, used for as long as that process lives, committed on success and then
@@ -679,12 +678,11 @@ extension AgentScenarios.AddFlowScenarios {
     /// whose caller is not a descendant of the `ssh` it was issued to gets no answer". All
     /// four of those are asserted against the broker the `add` actually ran on.
     ///
-    /// The classification table (docs/design/secrets.md) covers every row, including the host-key
-    /// question with **no** hint (`SQ-047`) - and the two rows no testbed service can
-    /// raise, a PIN and a user-presence touch, which are run end to end against a stub that
-    /// raises them and refuse the location rather than creating one that fails every
-    /// reconnect.
-    @Test func q8TheTokenIsMintedUsedCommittedAndRetiredAndEveryPromptClassifies() async throws {
+    /// The classification table (docs/design/secrets.md) covers every row, including the
+    /// host-key question with **no** hint - and the two rows no testbed service can raise,
+    /// a PIN and a user-presence touch, which are run end to end against a stub that raises
+    /// them and refuse the location rather than creating one that fails every reconnect.
+    @Test func theTokenIsMintedUsedCommittedAndRetiredAndEveryPromptClassifies() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
 
@@ -714,11 +712,11 @@ extension AgentScenarios.AddFlowScenarios {
                 token: record.token, promptKind: "",
                 prompt: OpenSSHPrompts.password(user: "alec", host: "nas"))
                 == .refuse(reason: "unknown token"),
-            "Q8: a forgotten token gets no answer, stored item or not")
+            "a forgotten token gets no answer, stored item or not")
 
         // A live token whose caller is not a descendant of its `ssh` is refused too.
         let stranger = broker.mint(
-            locationID: "q8", purpose: .collect,
+            locationID: "stranger", purpose: .collect,
             resolution: SSHResolution(destination: SSHDestination(
                 user: "alec", hostname: "nas", port: 2201)),
             argv: ["/usr/bin/ssh", "nas"])
@@ -728,7 +726,7 @@ extension AgentScenarios.AddFlowScenarios {
             prompt: OpenSSHPrompts.password(user: "alec", host: "nas"),
             callerPID: ProcessInfo.processInfo.processIdentifier)
         guard case let .refuse(reason) = reply, reason.contains("descendant") else {
-            Issue.record("Q8: a caller outside the ssh's process tree gets no answer")
+            Issue.record("a caller outside the ssh's process tree gets no answer")
             return
         }
         broker.forget(token: stranger)
@@ -753,7 +751,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             AskpassPromptClassifier.classify(prompt: hostKey, promptKind: "")
                 == .confirmation(question: hostKey, isHostKey: true),
-            "SQ-047: no hint, and the text decides")
+            "no hint, and the text decides")
         #expect(
             AskpassPromptClassifier.classify(prompt: hostKey, promptKind: "confirm")
                 == .confirmation(question: hostKey, isHostKey: true),
@@ -772,14 +770,14 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             AskpassPromptClassifier.classify(prompt: "Something new: ", promptKind: "")
                 == .unrecognised(text: "Something new: "))
-        // SQ-048: the passphrase prompt truncates at 100 bytes, so its text alone can
-        // never be the key; the prefix is mapped onto the asking ssh's identityfile list.
+        // The passphrase prompt truncates at 100 bytes, so its text alone can never be
+        // the key; the prefix is mapped onto the asking ssh's identityfile list.
         let long = "/home/alec/.ssh/" + String(repeating: "d", count: 120) + "/id_ed25519"
         let truncated = OpenSSHPrompts.passphrase(keyPath: long)
         #expect(
             AskpassPromptClassifier.classify(prompt: truncated, promptKind: "")
                 == .passphrase(keyPathPrefix: String(long.prefix(100))),
-            "SQ-048: what arrives is a prefix, not the path")
+            "what arrives is a prefix, not the path")
 
         // A PIN is never relayed and refuses the location: it needs a human on every
         // connection, and one that mounted once would fail into `.notAuthenticated` on the
@@ -794,16 +792,16 @@ extension AgentScenarios.AddFlowScenarios {
         var message = ""
         do {
             _ = try await pinned.add("alec@nas:2201", pinTerminal, nickname: "nas")
-            Issue.record("Q8: a PIN prompt must refuse the location")
+            Issue.record("a PIN prompt must refuse the location")
         } catch {
             message = error.localizedDescription
         }
         #expect(
             pinTerminal.prompts.isEmpty,
-            "Q8: a PIN is never relayed - answering it once buys nothing")
+            "a PIN is never relayed - answering it once buys nothing")
         #expect(message.contains("would need a human on every connection"))
         #expect(try pinned.store.accounts().isEmpty)
-        try await pinned.expectNothingHalfAdded("Q8 (PIN)")
+        try await pinned.expectNothingHalfAdded("PIN prompt")
 
         // And a user-presence notice refuses the location even though the connection
         // itself authenticated: `add` cannot detect a touch that comes from a key agent's
@@ -816,16 +814,16 @@ extension AgentScenarios.AddFlowScenarios {
         var touchMessage = ""
         do {
             _ = try await touched.add("alec@nas:2201", touchTerminal, nickname: "nas")
-            Issue.record("Q8: a touch-required key must refuse the location")
+            Issue.record("a touch-required key must refuse the location")
         } catch {
             touchMessage = error.localizedDescription
         }
         #expect(touchMessage.contains("asked for a touch"))
         #expect(touchMessage.contains("ED25519-SK SHA256:abc"), "the refusal names the key")
-        try await touched.expectNothingHalfAdded("Q8 (touch)")
+        try await touched.expectNothingHalfAdded("touch-required key")
     }
 
-    /// **Q9** (`SQ-064`) and **K10**'s agent-side half - the two-pass collect connection.
+    /// The two-pass collect connection, and the agent's side of its 300 s deadline.
     ///
     /// "The collect connection is made twice at most. The first attempt runs with
     /// `-o IdentityAgent=none`, so `ssh` can use only key files, passphrases … and
@@ -835,17 +833,17 @@ extension AgentScenarios.AddFlowScenarios {
     /// visible: a location that passed on the second attempt is `agentDependent` and keeps
     /// the config's `IdentityAgent` for ever.
     ///
-    /// `SQ-064` is the row that makes the interesting branch reachable: a server that
-    /// accepts **both** a key and a password. Without it the first pass would simply fail,
-    /// and the user would never be offered the choice; with it the first pass reaches a
-    /// password prompt, the CLI says so, and an empty answer is a refusal of that prompt
-    /// (`SQ-053`) which fails the attempt over rather than quietly authenticating by
-    /// password.
+    /// What makes the interesting branch reachable is a server that accepts **both** a key
+    /// and a password for the same account, as the testbed's `deb` `keypass` does. Without
+    /// it the first pass would simply fail, and the user would never be offered the
+    /// choice; with it the first pass reaches a password prompt, the CLI says so, and an
+    /// empty answer is a refusal of that prompt which fails the attempt over rather than
+    /// quietly authenticating by password.
     ///
-    /// **K10**: the collect connection runs to 300 s because somebody is at the keyboard;
-    /// the master `add` brings up afterwards carries the ordinary 60 s, because that is the
-    /// connection that has to work unattended.
-    @Test func q9TheCollectConnectionRunsIdentityAgentNoneFirstAndAtThreeHundredSeconds()
+    /// The collect connection runs to 300 s because somebody is at the keyboard; the master
+    /// `add` brings up afterwards carries the ordinary 60 s, because that is the connection
+    /// that has to work unattended.
+    @Test func theCollectConnectionRunsIdentityAgentNoneFirstAndAtThreeHundredSeconds()
         async throws
     {
         let bed = try await Bed(
@@ -860,29 +858,29 @@ extension AgentScenarios.AddFlowScenarios {
         let report = try await bed.add("alec@nas:2201", terminal, nickname: "nas")
 
         #expect(report["agentDependent"] as? Bool == true,
-                "Q9: only the key-agent pass authenticated")
+                "only the key-agent pass authenticated")
         #expect(try await bed.locations.first?.agentDependent == true)
         #expect(try bed.store.accounts().isEmpty,
-                "SQ-053: an empty answer is a refusal; nothing is stored")
+                "an empty answer is a refusal; nothing is stored")
         #expect(
             terminal.prompts.first?.detail.contains(
                 "press Enter to skip this and try your key agent instead") == true,
-            "Q9: the CLI says why, or the user types a password and gets a password location")
+            "the CLI says why, or the user types a password and gets a password location")
         #expect(
             terminal.notes.contains {
                 $0.contains("trying your key agent")
             },
-            "Q9: and `add` narrates the fail-over as it happens")
+            "and `add` narrates the fail-over as it happens")
 
         // The order, off the argv the stub actually ran.
         let masters = bed.masterInvocations
-        #expect(masters.count == 2, "Q9: two collect connections, and no more")
+        #expect(masters.count == 2, "two collect connections, and no more")
         #expect(
             masters[0].contains("IdentityAgent=none"),
-            "Q9: pass 1 forbids the key agent, so every passphrase is seen and stored")
+            "pass 1 forbids the key agent, so every passphrase is seen and stored")
         #expect(
             !masters[1].contains("IdentityAgent=none"),
-            "Q9: pass 2 is the only one that may consult it")
+            "pass 2 is the only one that may consult it")
         #expect(
             masters.allSatisfy { $0.contains("StrictHostKeyChecking=ask") },
             "docs/design/secrets.md: the collect connection runs `ask` so the question can be relayed")
@@ -890,11 +888,11 @@ extension AgentScenarios.AddFlowScenarios {
             masters.allSatisfy { $0.contains("UseKeychain=no") },
             "docs/design/ssh.md: every passphrase reaches the askpass, never Apple's keychain")
 
-        // K10: 300 s while a human is typing, and 60 s for the master that follows.
+        // 300 s while a human is typing, and 60 s for the master that follows.
         let session = try #require(bed.bridge.records.first?.session)
         #expect(
             session.expiresAt.timeIntervalSince(session.mintedAt) == 300,
-            "K10: the collect connection's token lives 300 s")
+            "the collect connection's token lives 300 s")
         #expect(bed.secrets.broker.collectDeadline == 300)
         #expect(bed.secrets.broker.authenticationDeadline == 60)
         let created = try #require(try await bed.locations.first)
@@ -902,12 +900,12 @@ extension AgentScenarios.AddFlowScenarios {
             for: created, environment: ProcessInfo.processInfo.environment)
         #expect(
             configuration.authenticationDeadline == 60,
-            "K10: the master `add` brings up afterwards is the unattended one, at 60 s")
+            "the master `add` brings up afterwards is the unattended one, at 60 s")
         #expect(configuration.agentDependent, "and it is the location that waits for the agent")
     }
 }
 
-// MARK: - Q10 .. Q15: `sshdrive auth`
+// MARK: - `sshdrive auth`
 
 extension AgentScenarios.AddFlowScenarios {
 
@@ -921,8 +919,8 @@ extension AgentScenarios.AddFlowScenarios {
         }
     }
 
-    /// **Q10** - a prompt the keychain had no answer for is named, and `sshdrive auth`
-    /// stores the answer and reconnects without touching the domain.
+    /// A prompt the keychain had no answer for is named, and `sshdrive auth` stores
+    /// the answer and reconnects without touching the domain.
     ///
     /// When a master's askpass finds nothing stored it answers empty, and `ssh` says only
     /// `Permission denied`, which reads as a server refusing something it never saw. The
@@ -932,7 +930,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// answer is stored once the connection authenticates, the stop is cleared and the
     /// location connects at once - a refused password has no schedule to wait for - and
     /// no domain is added or removed, so nothing in Finder is re-created.
-    @Test func q10AuthStoresWhatAPromptFoundMissingAndReconnectsInPlace() async throws {
+    @Test func authStoresWhatAPromptFoundMissingAndReconnectsInPlace() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         let first = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
@@ -953,14 +951,14 @@ extension AgentScenarios.AddFlowScenarios {
         var refusal: SSHProcessError?
         do {
             try await master.connect()
-            Issue.record("Q10: a master with nothing stored must not authenticate")
+            Issue.record("a master with nothing stored must not authenticate")
         } catch let error as SSHProcessError {
             refusal = error
         }
         await master.shutdown()
         let refused = try #require(refusal)
         #expect(refused.classification == .passwordRefused, "the server saw an empty password")
-        #expect(refused.unstoredSecrets == [account], "Q10: the master carries the account out")
+        #expect(refused.unstoredSecrets == [account], "the master carries the account out")
         #expect(
             bed.masterInvocations.last?.contains("UseKeychain=no") == true,
             "the master reads no passphrase out of Apple's keychain")
@@ -989,32 +987,32 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             terminal.prompts.map(\.prompt)
                 == [OpenSSHPrompts.password(user: "alec", host: "nas")],
-            "Q10: the prompt reached the terminal")
+            "the prompt reached the terminal")
         #expect(
             terminal.prompts.first?.detail.hasPrefix(
                 "It will be stored in your keychain as the password for alec@nas.") == true,
             "the banner names the item the answer becomes")
         #expect(terminal.unscripted.isEmpty)
-        #expect(try bed.store.secret(forKey: account) == "testbed-password", "Q10: and is stored")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password", "and is stored")
         #expect(try await bed.locations.first?.secrets == [account])
         #expect(report["stored"] as? [String] == ["password stored for alec@nas"])
         #expect(report["agentDependentChanged"] as? Bool == false)
         #expect(report["reconnecting"] as? Bool == true)
 
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q10: connected at once")
+        #expect(await gate.isConnected, "connected at once")
         #expect(bed.harness.launcher.attempts == attemptsBefore + 1, "with one attempt")
         #expect(try await Self.lastError(bed, "nas") == "none")
         #expect(
             !Self.touchesADomain(bed.harness.replica.calls.dropFirst(callsBefore)),
-            "Q10: no domain was added or removed")
+            "no domain was added or removed")
         #expect(try await bed.harness.replica.domains().count == 1)
         #expect(
             !terminal.notes.contains { $0.contains("Connecting once to check") },
             "a plain `auth` narrates nothing")
     }
 
-    /// **Q11** - `auth` replaces a refused password, for every location that uses it.
+    /// `auth` replaces a refused password, for every location that uses it.
     ///
     /// `passwordRefused` is never retried on its own, because a stale stored password
     /// tried on a schedule locks the account (docs/design/offline.md); `auth` is the user
@@ -1022,7 +1020,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// the terminal, as `add` does for a second location on a host whose password has
     /// changed (docs/design/secrets.md). Two locations on one account share the item, so
     /// the second one, stopped the same way, reconnects with the new password too.
-    @Test func q11AuthReplacesARefusedPasswordForEveryLocationThatUsesIt() async throws {
+    @Test func authReplacesARefusedPasswordForEveryLocationThatUsesIt() async throws {
         let bed = try await Bed(profile: Self.passwordProfile("old-password")) {
             $0.put("notes.txt")
         }
@@ -1053,33 +1051,33 @@ extension AgentScenarios.AddFlowScenarios {
         let lastError = try await Self.lastError(bed, "nas")
         #expect(
             lastError.contains("Permission denied") && !lastError.contains("sshdrive auth"),
-            "Q11: nothing was missing, so the server's own words: \(lastError)")
+            "nothing was missing, so the server's own words: \(lastError)")
 
         bed.harness.launcher.succeed()
         let terminal = ScriptedTerminal([.init(match: "password", answer: "new-password")])
         let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
 
-        #expect(terminal.prompts.count == 1, "Q11: asked once, after the stored one was refused")
+        #expect(terminal.prompts.count == 1, "asked once, after the stored one was refused")
         #expect(
             terminal.notes.contains { $0.contains("did not work; asking again") },
-            "Q11: and `auth` says why it is asking")
+            "and `auth` says why it is asking")
         #expect(try bed.store.secret(forKey: account) == "new-password")
         #expect(report["alsoReconnecting"] as? [String] == ["nas2"])
         for gate in gates {
             await bed.harness.settle { await gate.isConnected }
-            #expect(await gate.isConnected, "Q11: both locations connected again")
+            #expect(await gate.isConnected, "both locations connected again")
         }
     }
 
-    /// **Q12** - `auth` updates `agentDependent`, and still leaves the domain alone.
+    /// `auth` updates `agentDependent`, and still leaves the domain alone.
     ///
-    /// A location added through the key agent alone (Q9) keeps the config's
-    /// `IdentityAgent` and waits for the agent after login. Answering the password prompt
-    /// the first pass of `auth` raises makes it a location that authenticates without the
-    /// agent: `agentDependent` is cleared in `config.json`, and the location's connection
-    /// is started again from the saved location, because a gate keeps the location it
-    /// was built with. No domain is added or removed.
-    @Test func q12AuthClearsAgentDependentWithoutTouchingTheDomain() async throws {
+    /// A location added through the key agent alone keeps the config's `IdentityAgent`
+    /// and waits for the agent after login. Answering the password prompt the first pass
+    /// of `auth` raises makes it a location that authenticates without the agent:
+    /// `agentDependent` is cleared in `config.json`, and the location's connection is
+    /// started again from the saved location, because a gate keeps the location it was
+    /// built with. No domain is added or removed.
+    @Test func authClearsAgentDependentWithoutTouchingTheDomain() async throws {
         let bed = try await Bed(
             profile: ServerProfile.debian.with(auth: .keyOrPassword("testbed-password")),
             agentOnlyKey: true
@@ -1089,7 +1087,7 @@ extension AgentScenarios.AddFlowScenarios {
             "alec@nas:2201", ScriptedTerminal([.init(match: "password", answer: "")]),
             nickname: "nas")
         let location = try #require(try await bed.locations.first)
-        #expect(location.agentDependent, "Q12: added through the key agent alone")
+        #expect(location.agentDependent, "added through the key agent alone")
         let before = try #require(await bed.harness.manager.gate(locationID: location.id))
         let callsBefore = bed.harness.replica.calls.count
 
@@ -1102,7 +1100,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(report["agentDependent"] as? Bool == false)
         #expect(report["agentDependentChanged"] as? Bool == true)
         let saved = try #require(try await bed.locations.first)
-        #expect(!saved.agentDependent, "Q12: config.json says so")
+        #expect(!saved.agentDependent, "config.json says so")
         #expect(saved.secrets == [account])
         #expect(try bed.store.secret(forKey: account) == "testbed-password")
         let configuration = try SSHProcess.masterConfiguration(
@@ -1110,24 +1108,24 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(!configuration.agentDependent, "the next master runs `IdentityAgent=none`")
 
         let after = try #require(await bed.harness.manager.gate(locationID: location.id))
-        #expect(after !== before, "Q12: the connection was started again from the saved location")
+        #expect(after !== before, "the connection was started again from the saved location")
         await bed.harness.settle { await after.isConnected }
         #expect(await after.isConnected)
         #expect(
             !Self.touchesADomain(bed.harness.replica.calls.dropFirst(callsBefore)),
-            "Q12: no domain was added or removed")
+            "no domain was added or removed")
         #expect(
             terminal.notes.contains { $0.contains("Connecting once to check") },
             "`auth -v` narrates")
     }
 
-    /// **Q13** - two locations that need one item neither has stored, as two locations
-    /// behind one key whose passphrase only Apple's login keychain held: both masters ask
-    /// for it, find nothing, and are refused. `auth` for either one stores it once,
-    /// reconnects both, and records the item in the other's `secrets` as well, so `remove`
-    /// of one never deletes an item the other uses (docs/design/secrets.md). The
-    /// password stands in for the passphrase: the keychain item is shared the same way.
-    @Test func q13AuthForOneLocationReconnectsEveryLocationMissingTheSameItem() async throws {
+    /// Two locations that need one item neither has stored, as two locations behind one
+    /// key whose passphrase only Apple's login keychain held: both masters ask for it,
+    /// find nothing, and are refused. `auth` for either one stores it once, reconnects
+    /// both, and records the item in the other's `secrets` as well, so `remove` of one
+    /// never deletes an item the other uses (docs/design/secrets.md). The password stands
+    /// in for the passphrase: the keychain item is shared the same way.
+    @Test func authForOneLocationReconnectsEveryLocationMissingTheSameItem() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         let first = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
@@ -1165,28 +1163,28 @@ extension AgentScenarios.AddFlowScenarios {
         let terminal = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         let report = try await bed.harness.control("auth", ["name": "workshop"], relay: terminal)
 
-        #expect(terminal.prompts.count == 1, "Q13: asked once, for both")
+        #expect(terminal.prompts.count == 1, "asked once, for both")
         #expect(try bed.store.secret(forKey: account) == "testbed-password")
         #expect(report["alsoReconnecting"] as? [String] == ["dencfg"])
         for gate in gates {
             await bed.harness.settle { await gate.isConnected }
-            #expect(await gate.isConnected, "Q13: both locations connected again")
+            #expect(await gate.isConnected, "both locations connected again")
         }
         #expect(
             try await bed.locations.map(\.secrets) == [[account], [account]],
-            "Q13: and both name the item")
+            "and both name the item")
     }
 
-    /// **Q14** - `auth` never sends the server the stored password it refused.
+    /// `auth` never sends the server the stored password it refused.
     ///
     /// The stored password a `passwordRefused` stop was refused with is known to be wrong,
     /// and a server counts every failed login towards locking the account
-    /// (docs/design/offline.md rule 6). The broker records which stored item answered the
-    /// master's last password prompt, the master carries it out with its exit, and the
-    /// location's gate keeps it. `auth` masks it from its first attempt, so the prompt is
-    /// relayed the first time `ssh` asks and the server sees one login, with the new
-    /// password (docs/design/secrets.md).
-    @Test func q14AuthNeverSendsTheServerAPasswordItRefused() async throws {
+    /// (docs/design/offline.md, "auth and host-key failures stop the backoff"). The broker
+    /// records which stored item answered the master's last password prompt, the master
+    /// carries it out with its exit, and the location's gate keeps it. `auth` masks it
+    /// from its first attempt, so the prompt is relayed the first time `ssh` asks and the
+    /// server sees one login, with the new password (docs/design/secrets.md).
+    @Test func authNeverSendsTheServerAPasswordItRefused() async throws {
         let bed = try await Bed(profile: Self.passwordProfile("old-password")) {
             $0.put("notes.txt")
         }
@@ -1202,8 +1200,8 @@ extension AgentScenarios.AddFlowScenarios {
         try bed.stub.setPassword("new-password", forHost: "nas")
         let refused = try await Self.refusedMaster(bed, location)
         #expect(refused.classification == .passwordRefused)
-        #expect(refused.refusedSecret == account, "Q14: the master carries the refused item out")
-        #expect(refused.unstoredSecrets.isEmpty, "Q14: and nothing was missing")
+        #expect(refused.refusedSecret == account, "the master carries the refused item out")
+        #expect(refused.unstoredSecrets.isEmpty, "and nothing was missing")
 
         let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
         bed.harness.launcher.fail(
@@ -1212,7 +1210,7 @@ extension AgentScenarios.AddFlowScenarios {
             refusedSecret: refused.refusedSecret)
         await gate.drop(reason: "the master was killed")
         await bed.harness.settle { await gate.stateSentence().contains("stopped") }
-        #expect(await gate.refusedSecret == account, "Q14: the gate keeps it")
+        #expect(await gate.refusedSecret == account, "the gate keeps it")
 
         let sent = bed.stub.passwordAttempts.count
         bed.harness.launcher.succeed()
@@ -1221,30 +1219,30 @@ extension AgentScenarios.AddFlowScenarios {
 
         #expect(
             bed.stub.passwordAttempts.dropFirst(sent).map(\.password) == ["new-password"],
-            "Q14: the server saw one login, with the new password")
+            "the server saw one login, with the new password")
         #expect(
             terminal.prompts.map(\.prompt)
                 == [OpenSSHPrompts.password(user: "alec", host: "nas")],
-            "Q14: relayed the first time ssh asked")
+            "relayed the first time ssh asked")
         #expect(terminal.unscripted.isEmpty)
         #expect(
             terminal.notes.contains(
                 "The password for alec@nas was refused on the last attempt; asking for it again."),
-            "Q14: and `auth` says why it is asking")
+            "and `auth` says why it is asking")
         #expect(
             !terminal.notes.contains { $0.contains("did not work") },
-            "Q14: no attempt was refused first")
-        #expect(try bed.store.secret(forKey: account) == "new-password", "Q14: and stores it")
+            "no attempt was refused first")
+        #expect(try bed.store.secret(forKey: account) == "new-password", "and stores it")
         #expect(report["reconnecting"] as? Bool == true)
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q14: the location reconnected")
+        #expect(await gate.isConnected, "the location reconnected")
         #expect(await gate.refusedSecret == nil, "and the connection cleared the record")
     }
 
-    /// **Q14** on a `ProxyJump` chain: only the item the server refused is masked. The
-    /// hop asked first and accepted its stored password, so `auth` sends it as before and
+    /// `auth` on a `ProxyJump` chain: only the item the server refused is masked. The hop
+    /// asked first and accepted its stored password, so `auth` sends it as before and
     /// only the destination's prompt reaches the terminal.
-    @Test func q14OnAChainOnlyTheRefusedPasswordIsAskedFor() async throws {
+    @Test func authOnAChainAsksOnlyForTheRefusedPassword() async throws {
         let bed = try await Bed(profile: Self.passwordProfile("old-password")) {
             $0.put("notes.txt")
         }
@@ -1266,7 +1264,7 @@ extension AgentScenarios.AddFlowScenarios {
         let refused = try await Self.refusedMaster(bed, location)
         #expect(refused.classification == .passwordRefused)
         #expect(
-            refused.refusedSecret == destination, "Q14: the destination's item, not the hop's")
+            refused.refusedSecret == destination, "the destination's item, not the hop's")
 
         let gate = try #require(await bed.harness.manager.gate(locationID: location.id))
         bed.harness.launcher.fail(
@@ -1286,22 +1284,23 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             bed.stub.passwordAttempts.dropFirst(sent).map { "\($0.host) \($0.password)" }
                 == ["bastion-a hop-a-password", "nas new-password"],
-            "Q14: the hop was sent its stored password, the destination only the new one")
+            "the hop was sent its stored password, the destination only the new one")
         #expect(
             terminal.prompts.map(\.prompt)
                 == [OpenSSHPrompts.password(user: "alec", host: "nas")],
-            "Q14: only the destination's prompt reached the terminal")
+            "only the destination's prompt reached the terminal")
         #expect(terminal.unscripted.isEmpty)
         #expect(try bed.store.secret(forKey: hop) == "hop-a-password")
         #expect(try bed.store.secret(forKey: destination) == "new-password")
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q14: the location reconnected")
+        #expect(await gate.isConnected, "the location reconnected")
     }
 
-    /// **Q14**, the other side: a location stopped by anything but a refused stored
-    /// password has nothing masked. Here the passphrase of a key was not stored; `auth`
-    /// asks for it, and sends the stored password, which is right, without asking.
-    @Test func q14AStopThatRefusedNoStoredPasswordMasksNothing() async throws {
+    /// Masking a refused password, the other side: a location stopped by anything but a
+    /// refused stored password has nothing masked. Here the passphrase of a key was not
+    /// stored; `auth` asks for it, and sends the stored password, which is right,
+    /// without asking.
+    @Test func aStopThatRefusedNoStoredPasswordMasksNothing() async throws {
         let passphrasePrompt = "Enter passphrase for key '/Users/alec/.ssh/id_nas': "
         let bed = try await Bed(profile: Self.passwordProfile(), extraPrompt: passphrasePrompt) {
             $0.put("notes.txt")
@@ -1324,7 +1323,7 @@ extension AgentScenarios.AddFlowScenarios {
             unstoredSecrets: [passphrase])
         await gate.drop(reason: "the master was killed")
         await bed.harness.settle { await gate.stateSentence().contains("stopped") }
-        #expect(await gate.refusedSecret == nil, "Q14: no stored password was refused")
+        #expect(await gate.refusedSecret == nil, "no stored password was refused")
 
         let sent = bed.stub.passwordAttempts.count
         bed.harness.launcher.succeed()
@@ -1333,22 +1332,22 @@ extension AgentScenarios.AddFlowScenarios {
 
         #expect(
             terminal.prompts.map(\.prompt) == [passphrasePrompt],
-            "Q14: asked for the passphrase and nothing else")
+            "asked for the passphrase and nothing else")
         #expect(terminal.unscripted.isEmpty)
         #expect(
             bed.stub.passwordAttempts.dropFirst(sent).map(\.password) == ["testbed-password"],
-            "Q14: the stored password was sent once, without asking")
+            "the stored password was sent once, without asking")
         #expect(!terminal.notes.contains { $0.contains("was refused on the last attempt") })
         #expect(try bed.store.secret(forKey: passphrase) == "open sesame")
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q14: the location reconnected")
+        #expect(await gate.isConnected, "the location reconnected")
     }
 
-    /// **Q14**, the gate's half: the refused item stays until a connection succeeds or a
-    /// later refusal replaces it. A failure that says nothing about a credential - the
-    /// network gone when `debug breaker --connect` tries - leaves it, so a later `auth`
-    /// still masks it (docs/design/secrets.md).
-    @Test func q14TheRefusedItemOutlivesAFailureThatSaysNothingAboutIt() async throws {
+    /// The gate's half of masking a refused password: the refused item stays until a
+    /// connection succeeds or a later refusal replaces it. A failure that says nothing
+    /// about a credential - the network gone when `debug breaker --connect` tries -
+    /// leaves it, so a later `auth` still masks it (docs/design/secrets.md).
+    @Test func theRefusedItemOutlivesAFailureThatSaysNothingAboutIt() async throws {
         let harness = try AgentHarness(clock: VirtualAgentClock())
         let location = try await harness.addLocation(nickname: "nas")
         _ = try await harness.manager.runtime(for: location)
@@ -1373,7 +1372,7 @@ extension AgentScenarios.AddFlowScenarios {
             stderr: "ssh: connect to host nas port 2201: Network is unreachable")
         await gate.clearStopAndConnect()
         await harness.settle { await gate.stateSentence().contains("backing off") }
-        #expect(await gate.refusedSecret == account, "Q14: a network failure leaves it")
+        #expect(await gate.refusedSecret == account, "a network failure leaves it")
 
         // The backoff's own attempt meets a refused key: a refusal with no stored
         // password behind it.
@@ -1381,7 +1380,7 @@ extension AgentScenarios.AddFlowScenarios {
             classification: .authenticationFailed, stderr: "Permission denied (publickey).")
         await harness.clock.advanceAndSettle(5)
         await harness.settle { await gate.stateSentence().contains("stopped") }
-        #expect(await gate.refusedSecret == nil, "Q14: a later refusal replaces it")
+        #expect(await gate.refusedSecret == nil, "a later refusal replaces it")
 
         harness.launcher.fail(
             classification: .passwordRefused,
@@ -1392,17 +1391,17 @@ extension AgentScenarios.AddFlowScenarios {
         harness.launcher.succeed()
         await gate.clearStopAndConnect()
         await harness.settle { await gate.isConnected }
-        #expect(await gate.refusedSecret == nil, "Q14: a connection clears it")
+        #expect(await gate.refusedSecret == nil, "a connection clears it")
 
         await harness.manager.dropRuntime(locationID: location.id)
     }
 
-    /// **Q14** across locations: `auth` reconnects another location only when that cannot
-    /// send a refused password again. `inner` reaches its server through `nas` and was
-    /// refused at its own destination. `auth nas` stores the bastion's item, which `inner`
-    /// uses too, but not the one `inner` was refused with, so `inner` stays stopped until
-    /// its own `auth` asks for its password.
-    @Test func q14AuthLeavesStoppedALocationRefusedAPasswordItDidNotReplace() async throws {
+    /// Masking a refused password across locations: `auth` reconnects another location only
+    /// when that cannot send a refused password again. `inner` reaches its server through
+    /// `nas` and was refused at its own destination. `auth nas` stores the bastion's item,
+    /// which `inner` uses too, but not the one `inner` was refused with, so `inner` stays
+    /// stopped until its own `auth` asks for its password.
+    @Test func authLeavesStoppedALocationRefusedAPasswordItDidNotReplace() async throws {
         let bed = try await Bed(profile: Self.passwordProfile("nas-password")) {
             $0.put("notes.txt")
         }
@@ -1441,8 +1440,8 @@ extension AgentScenarios.AddFlowScenarios {
         let report = try await bed.harness.control(
             "auth", ["name": "nas"], relay: ScriptedTerminal())
         #expect(report["stored"] as? [String] == ["password stored for alec@nas"])
-        #expect(report["alsoReconnecting"] as? [String] == [], "Q14: `inner` was not retried")
-        #expect(bed.harness.launcher.attempts == attempts, "Q14: and made no attempt")
+        #expect(report["alsoReconnecting"] as? [String] == [], "`inner` was not retried")
+        #expect(bed.harness.launcher.attempts == attempts, "and made no attempt")
         #expect(await gate.refusedSecret == destination)
 
         bed.harness.launcher.succeed()
@@ -1453,13 +1452,13 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             terminal.prompts.map(\.prompt)
                 == [OpenSSHPrompts.password(user: "alec", host: "inner")],
-            "Q14: its own `auth` asks for the refused password")
+            "its own `auth` asks for the refused password")
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q14: and reconnects it")
+        #expect(await gate.isConnected, "and reconnects it")
     }
 
-    /// **Q15** (`SQ-049`) - `auth` accepts a new host key once a changed one is removed,
-    /// and `status` prints the commands.
+    /// `auth` accepts a new host key once a changed one is removed, and `status` prints
+    /// the commands.
     ///
     /// The agent's masters run `StrictHostKeyChecking=yes`, so a changed key and one
     /// `known_hosts` does not hold both stop the location, and the slow retry only checks
@@ -1468,7 +1467,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// location stopped, naming the entry to remove under the name `ssh` gave it. Once the
     /// entry is gone the key is unknown: `auth` relays the fingerprint question, and a yes
     /// reconnects the location at once (docs/design/secrets.md).
-    @Test func q15AuthAcceptsANewHostKeyOnceTheChangedOneIsRemoved() async throws {
+    @Test func authAcceptsANewHostKeyOnceTheChangedOneIsRemoved() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         _ = try await bed.add(
@@ -1492,7 +1491,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             row["hostKeyAdvice"] as? [String]
                 == ["ssh-keygen -R '[nas]:2201'", "sshdrive auth nas"],
-            "Q15: the entry as `known_hosts` holds it, quoted for the shell, then `auth`")
+            "the entry as `known_hosts` holds it, quoted for the shell, then `auth`")
         #expect(
             row["hostKeyProblem"] as? String
                 == "the server's host key changed. If the server really has a new key, run:")
@@ -1503,13 +1502,13 @@ extension AgentScenarios.AddFlowScenarios {
         var message = ""
         do {
             _ = try await bed.harness.control("auth", ["name": "nas"], relay: early)
-            Issue.record("Q15: `auth` cannot accept a changed key")
+            Issue.record("`auth` cannot accept a changed key")
         } catch {
             message = error.localizedDescription
         }
-        #expect(message.contains("run `ssh-keygen -R '[nas]:2201'`"), "Q15: \(message)")
-        #expect(early.prompts.isEmpty, "SQ-049: a changed key raises no question")
-        #expect(bed.harness.launcher.attempts == attempts, "Q15: the location stays stopped")
+        #expect(message.contains("run `ssh-keygen -R '[nas]:2201'`"), "\(message)")
+        #expect(early.prompts.isEmpty, "a changed key raises no question")
+        #expect(bed.harness.launcher.attempts == attempts, "the location stays stopped")
 
         // `ssh-keygen -R`: `known_hosts` holds no key for the server now, and the slow
         // retry is refused for that too.
@@ -1528,18 +1527,18 @@ extension AgentScenarios.AddFlowScenarios {
         row = try await Self.statusRow(bed, "nas")
         #expect(
             row["hostKeyAdvice"] as? [String] == ["sshdrive auth nas"],
-            "Q15: nothing is left to remove")
+            "nothing is left to remove")
 
         // `auth` relays the question, and a yes reconnects the location at once. The
         // password comes from the keychain, as it did for the master.
         bed.harness.launcher.succeed()
         let terminal = ScriptedTerminal([.init(match: "continue connecting", answer: "yes")])
         let report = try await bed.harness.control("auth", ["name": "nas"], relay: terminal)
-        #expect(terminal.prompts.map(\.kind) == ["hostkey"], "Q15: the question alone")
+        #expect(terminal.prompts.map(\.kind) == ["hostkey"], "the question alone")
         #expect(terminal.unscripted.isEmpty)
         #expect(report["reconnecting"] as? Bool == true)
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q15: connected at once")
+        #expect(await gate.isConnected, "connected at once")
         row = try await Self.statusRow(bed, "nas")
         #expect(row["hostKeyAdvice"] == nil)
         #expect(row["lastError"] as? String == "none")
@@ -1583,7 +1582,7 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q16 .. Q17: what `remove` deletes from the keychain
+// MARK: - What `remove` deletes from the keychain
 
 extension AgentScenarios.AddFlowScenarios {
 
@@ -1597,7 +1596,7 @@ extension AgentScenarios.AddFlowScenarios {
         ServerProfile.debian.with(auth: .keyOrPassword(password))
     }
 
-    /// **Q16** - `remove` keeps a keychain item that a location with no runtime can use.
+    /// `remove` keeps a keychain item that a location with no runtime can use.
     ///
     /// Items are keyed on the account, never on a location, and a location's `secrets`
     /// names only what its own collect connection used and what `auth` recorded for it
@@ -1611,7 +1610,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// second's `secrets`, so `remove` of that one deletes it, and resolves nothing, since
     /// no location is left to ask about. An item the removed location names and the
     /// keychain does not hold is reported neither removed nor kept.
-    @Test func q16RemoveKeepsAnItemALocationWithNoRuntimeCanUse() async throws {
+    @Test func removeKeepsAnItemALocationWithNoRuntimeCanUse() async throws {
         let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
             $0.put("notes.txt")
         }
@@ -1624,7 +1623,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try await bed.locations.map(\.agentDependent) == [true, true])
         _ = try await bed.harness.control("unmount", ["name": "nas-docs"])
         let docs = try #require(try await bed.locations.first { $0.displayName == "nas-docs" })
-        #expect(await bed.harness.manager.gate(locationID: docs.id) == nil, "Q16: no runtime")
+        #expect(await bed.harness.manager.gate(locationID: docs.id) == nil, "no runtime")
 
         let report = try await bed.harness.control(
             "auth", ["name": "nas"],
@@ -1635,7 +1634,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try bed.store.accounts() == [account])
         #expect(
             try await bed.locations.map(\.secrets) == [[account], []],
-            "Q16: the location with no runtime does not name the item")
+            "the location with no runtime does not name the item")
 
         // An item `nas` names that the keychain no longer holds, as after
         // `sshdrive debug secrets delete`.
@@ -1649,29 +1648,29 @@ extension AgentScenarios.AddFlowScenarios {
         var since = bed.stub.invocations.count
         let removal = try await bed.harness.control("remove", ["name": "nas"])
         #expect(removal["removed"] as? [String] == ["nas"])
-        #expect(removal["secretsRemoved"] as? [String] == [], "Q16: nothing nas-docs can use")
+        #expect(removal["secretsRemoved"] as? [String] == [], "nothing nas-docs can use")
         #expect(
             removal["secretsKept"] as? [[String: String]]
                 == [["item": account, "reason": "nas-docs can use it"]],
-            "Q16: kept, with the reason, and the item nobody holds is neither")
+            "kept, with the reason, and the item nobody holds is neither")
         #expect(
             Self.resolvedHosts(bed, since: since) == ["nas"],
             "one ssh -G, for the one command line both locations have")
-        #expect(try bed.store.secret(forKey: account) == "testbed-password", "Q16: still there")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password", "still there")
         #expect(
             try await bed.locations.map(\.secrets) == [[account]],
-            "Q16: and the location that can use it names it now")
+            "and the location that can use it names it now")
 
         since = bed.stub.invocations.count
         let last = try await bed.harness.control("remove", ["name": "nas-docs"])
-        #expect(last["secretsRemoved"] as? [String] == [account], "Q16: it goes with the last")
+        #expect(last["secretsRemoved"] as? [String] == [account], "it goes with the last")
         #expect((last["secretsKept"] as? [[String: String]])?.isEmpty == true)
         #expect(Self.resolvedHosts(bed, since: since).isEmpty, "with nobody left to ask about")
         #expect(try bed.store.accounts().isEmpty)
     }
 
-    /// **Q17** - `remove` reads what a remaining location can use off `ssh -G`: here the
-    /// same account under another alias.
+    /// `remove` reads what a remaining location can use off `ssh -G`: here the same
+    /// account under another alias.
     ///
     /// `ssh -G` resolves `nas` to `nas.example.internal`, and the second location was
     /// added under that name, so the two share `password:alec@nas.example.internal:2201`
@@ -1680,7 +1679,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// not retry it and recorded nothing for it. `remove` of the first resolves itself and
     /// the second for its helper check, finds the same item in the second's resolution,
     /// and keeps it.
-    @Test func q17RemoveKeepsAnItemTheSameAccountUnderAnotherAliasCanUse() async throws {
+    @Test func removeKeepsAnItemTheSameAccountUnderAnotherAliasCanUse() async throws {
         let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
             $0.put("notes.txt")
         }
@@ -1694,7 +1693,7 @@ extension AgentScenarios.AddFlowScenarios {
             ScriptedTerminal([.init(match: "password", answer: "")]), nickname: "fqdn")
         let fqdn = try #require(try await bed.locations.first { $0.displayName == "fqdn" })
         let gate = try #require(await bed.harness.manager.gate(locationID: fqdn.id))
-        #expect(await gate.isConnected, "Q17: connected through the key agent")
+        #expect(await gate.isConnected, "connected through the key agent")
 
         let report = try await bed.harness.control(
             "auth", ["name": "nas"],
@@ -1705,7 +1704,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try bed.store.accounts() == [account], "keyed on the resolved hostname")
         #expect(
             try await bed.locations.map(\.secrets) == [[account], []],
-            "Q17: the location under the other alias does not name the item")
+            "the location under the other alias does not name the item")
 
         let since = bed.stub.invocations.count
         let removal = try await bed.harness.control("remove", ["name": "nas"])
@@ -1716,11 +1715,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             Self.resolvedHosts(bed, since: since) == ["nas", "nas.example.internal"],
             "each location once, shared by the helper check and the keychain step")
-        #expect(try bed.store.secret(forKey: account) == "testbed-password", "Q17: still there")
+        #expect(try bed.store.secret(forKey: account) == "testbed-password", "still there")
         #expect(try await bed.locations.map(\.secrets) == [[account]])
     }
 
-    /// **Q17**, through a `ProxyJump` hop: `remove` resolves each hop of a remaining
+    /// `remove` through a `ProxyJump` hop: it resolves each hop of a remaining
     /// location's chain too, keeps the item of the bastion that location reaches its
     /// server through, and deletes the destination's, which nothing left uses.
     ///
@@ -1728,7 +1727,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// was skipped at its own server's prompt, so it connected through the key agent and
     /// stored nothing; its hop still falls back to that password whenever the key agent
     /// has nothing to offer.
-    @Test func q17RemoveKeepsTheItemOfABastionARemainingLocationGoesThrough() async throws {
+    @Test func removeKeepsTheItemOfABastionARemainingLocationGoesThrough() async throws {
         let bed = try await Bed(
             profile: Self.agentKeyOrPasswordProfile("destination-password"), agentOnlyKey: true
         ) { $0.put("notes.txt") }
@@ -1753,7 +1752,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(locations.map(\.agentDependent) == [false, true])
         #expect(
             locations.map(\.secrets) == [[hop, destination], []],
-            "Q17: the second location names nothing")
+            "the second location names nothing")
 
         let since = bed.stub.invocations.count
         let removal = try await bed.harness.control("remove", ["name": "one"])
@@ -1763,17 +1762,17 @@ extension AgentScenarios.AddFlowScenarios {
                 == [["item": hop, "reason": "two can use it"]])
         #expect(
             Self.resolvedHosts(bed, since: since) == ["nas", "den", "bastion-a"],
-            "Q17: the removed location, the one left and its hop, each with its own ssh -G")
+            "the removed location, the one left and its hop, each with its own ssh -G")
         #expect(try bed.store.accounts() == [hop])
         #expect(try await bed.locations.map(\.secrets) == [[hop]])
     }
 }
 
-// MARK: - Q18: what `set` leaves in the keychain
+// MARK: - What `set` leaves in the keychain
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q18** - `set host` settles the items the location's old account used, by the rule
+    /// `set host` settles the items the location's old account used, by the rule
     /// `remove` follows.
     ///
     /// `work` reaches `den` through `bastion-a` and names both passwords; `docs` is on `nas`
@@ -1785,7 +1784,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// still goes through `bastion-a`, which `ssh -G` of `work` as it is now shows, so it
     /// is recorded on `work` again. The reply says what was deleted and why each item was
     /// kept, which is what `set -v` prints.
-    @Test func q18SetHostSettlesTheItemsTheOldAccountUsed() async throws {
+    @Test func setHostSettlesTheItemsTheOldAccountUsed() async throws {
         let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
             $0.put("notes.txt")
         }
@@ -1822,20 +1821,20 @@ extension AgentScenarios.AddFlowScenarios {
                 relay: ScriptedTerminal([.init(match: "continue connecting", answer: "no")]))
         }
         try bed.stub.setHostKey(.known)
-        #expect(try await bed.locations.map(\.host) == ["den", "nas"], "Q18: nothing was saved")
+        #expect(try await bed.locations.map(\.host) == ["den", "nas"], "nothing was saved")
         #expect(try await bed.locations.map(\.secrets) == [[hop, den], [nas]])
-        #expect(Set(try bed.store.accounts()) == [hop, den, nas], "Q18: nothing was deleted")
+        #expect(Set(try bed.store.accounts()) == [hop, den, nas], "nothing was deleted")
 
         let moved = ScriptedTerminal()
         let first = try await bed.harness.control(
             "set", ["name": "docs", "key": "host", "value": "alec@den:2201"], relay: moved)
         #expect(moved.prompts.isEmpty, "answered from the item work stored for den")
-        #expect(first["secretsRemoved"] as? [String] == [nas], "Q18: no location can use it")
+        #expect(first["secretsRemoved"] as? [String] == [nas], "no location can use it")
         #expect((first["secretsKept"] as? [[String: String]])?.isEmpty == true)
         #expect(Set(try bed.store.accounts()) == [hop, den])
         #expect(
             try await bed.locations.map(\.secrets) == [[hop, den], [den]],
-            "Q18: docs names only what it uses now")
+            "docs names only what it uses now")
 
         // Every password prompt skipped, the retry with the bastion's item masked included,
         // so the location connects through the key agent and stores nothing.
@@ -1849,30 +1848,30 @@ extension AgentScenarios.AddFlowScenarios {
                 ["item": hop, "reason": "work can use it"],
                 ["item": den, "reason": "docs names it"],
             ],
-            "Q18: kept by the bastion work still goes through, and by the location that names it")
+            "kept by the bastion work still goes through, and by the location that names it")
         #expect(Set(try bed.store.accounts()) == [hop, den])
         let locations = try await bed.locations
-        #expect(locations.map(\.secrets) == [[hop], [den]], "Q18: recorded on work again")
+        #expect(locations.map(\.secrets) == [[hop], [den]], "recorded on work again")
         #expect(locations.map(\.agentDependent) == [true, false])
     }
 }
 
-// MARK: - Q19: what a failed `add` leaves in the keychain
+// MARK: - What a failed `add` leaves in the keychain
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q19** - an `add` that rolls back settles the items its collect connection used,
-    /// by the rule `remove` follows.
+    /// An `add` that rolls back settles the items its collect connection used, by the
+    /// rule `remove` follows.
     ///
     /// The collect connection writes what it used to the keychain before the mount is
-    /// tried, so an `add` on a root the server does not have (Q7) fails with its items
-    /// stored. `docs` is an unmounted location on `nas` that names no password, as a
-    /// location added by key does. A failed `add` on `nas` keeps the password typed for it,
-    /// because `docs` can use it, and records it there; the same `add` again is answered
-    /// from that item and keeps it, because `docs` names it now; a failed `add` on `den`
-    /// deletes the item it stored, which no location can use. `add -v` says what was
-    /// deleted and why each item was kept, and `add` without it says neither.
-    @Test func q19AFailedAddSettlesTheItemsItsCollectConnectionUsed() async throws {
+    /// tried, so an `add` on a root the server does not have fails with its items stored.
+    /// `docs` is an unmounted location on `nas` that names no password, as a location added
+    /// by key does. A failed `add` on `nas` keeps the password typed for it, because `docs`
+    /// can use it, and records it there; the same `add` again is answered from that item
+    /// and keeps it, because `docs` names it now; a failed `add` on `den` deletes the item
+    /// it stored, which no location can use. `add -v` says what was deleted and why each
+    /// item was kept, and `add` without it says neither.
+    @Test func aFailedAddSettlesTheItemsItsCollectConnectionUsed() async throws {
         let bed = try await Bed(profile: Self.passwordProfile(), remoteRoot: "/srv/typo") {
             $0.put("notes.txt")
         }
@@ -1895,7 +1894,7 @@ extension AgentScenarios.AddFlowScenarios {
                     verbose: verbose)
             }
             #expect(
-                try await bed.locations.map(\.displayName) == ["docs"], "Q19: nothing was added")
+                try await bed.locations.map(\.displayName) == ["docs"], "nothing was added")
             #expect(try await bed.harness.replica.domains().isEmpty)
             return terminal.notes.filter { $0.hasPrefix("Keychain item") }
         }
@@ -1904,8 +1903,8 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             try await failedAdd("alec@nas:2201", typed)
                 == ["Keychain item kept: \(nas) (docs can use it)"])
-        #expect(try bed.store.accounts() == [nas], "Q19: docs can use it")
-        #expect(try await bed.locations.map(\.secrets) == [[nas]], "Q19: and names it now")
+        #expect(try bed.store.accounts() == [nas], "docs can use it")
+        #expect(try await bed.locations.map(\.secrets) == [[nas]], "and names it now")
 
         let answered = ScriptedTerminal()
         #expect(
@@ -1919,7 +1918,7 @@ extension AgentScenarios.AddFlowScenarios {
                 "alec@den:2201",
                 ScriptedTerminal([.init(match: "password", answer: "testbed-password")]))
                 == ["Keychain items removed: \(den)"])
-        #expect(try bed.store.accounts() == [nas], "Q19: no location can use den's")
+        #expect(try bed.store.accounts() == [nas], "no location can use den's")
 
         let quiet = ScriptedTerminal([.init(match: "password", answer: "testbed-password")])
         #expect(try await failedAdd("alec@den:2201", quiet, verbose: false).isEmpty)
@@ -1929,19 +1928,19 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q20: what `remove` records when it cannot tell
+// MARK: - What `remove` records when it cannot tell
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q20** - `remove` records an item an identity file's `%` token could name on the
-    /// location with that identity file, in question.
+    /// `remove` records an item an identity file's `%` token could name on the location
+    /// with that identity file, in question.
     ///
     /// `ssh -G` prints an identity file before `ssh` expands its tokens, so `two`'s
     /// `%d/.ssh/id_shared` could be the key whose passphrase `one` names, and `remove` of
     /// `one` keeps the item. It is recorded in `two`'s `secretsInQuestion`, since `two` may
     /// never have used it, so `remove` of `two`, the last location that might use it,
     /// deletes it rather than leaving an item no location names.
-    @Test func q20RemoveRecordsAnItemAnIdentityFilePatternCouldName() async throws {
+    @Test func removeRecordsAnItemAnIdentityFilePatternCouldName() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         let item = SecretKey.passphrase(path: "/Users/alec/.ssh/id_shared").account
@@ -1958,24 +1957,23 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             first["secretsKept"] as? [[String: String]]
                 == [["item": item, "reason": "two might use it"]])
-        #expect(try await bed.locations.map(\.secrets) == [[]], "Q20: two does not name it")
+        #expect(try await bed.locations.map(\.secrets) == [[]], "two does not name it")
         #expect(
             try await bed.locations.map(\.secretsInQuestion) == [[item]],
-            "Q20: two might use it")
+            "two might use it")
 
         let last = try await bed.harness.control("remove", ["name": "two"])
-        #expect(last["secretsRemoved"] as? [String] == [item], "Q20: it goes with two")
+        #expect(last["secretsRemoved"] as? [String] == [item], "it goes with two")
         #expect(try bed.store.accounts().isEmpty)
     }
 
-    /// **Q20** - `remove` records what it keeps on a location it cannot resolve on that
-    /// location.
+    /// `remove` records what it keeps on a location it cannot resolve on that location.
     ///
     /// `far`'s `ProxyJump` names a hop with an empty user name, which the agent cannot
     /// read, so `far` might use any item and `remove` of `one` keeps the password `one`
     /// stored. It is recorded in `far`'s `secretsInQuestion`, so `remove` of `far` deletes
     /// it.
-    @Test func q20RemoveRecordsWhatALocationItCannotResolveMightUse() async throws {
+    @Test func removeRecordsWhatALocationItCannotResolveMightUse() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         _ = try await bed.add(
@@ -1997,20 +1995,20 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try await bed.locations.map(\.secrets) == [[]])
         #expect(
             try await bed.locations.map(\.secretsInQuestion) == [[nas]],
-            "Q20: in question on far")
+            "in question on far")
 
         let last = try await bed.harness.control("remove", ["name": "far"])
-        #expect(last["secretsRemoved"] as? [String] == [nas], "Q20: it goes with far")
+        #expect(last["secretsRemoved"] as? [String] == [nas], "it goes with far")
         #expect(try bed.store.accounts().isEmpty)
     }
 }
 
-// MARK: - Q21: when `remove` takes the helper off the server
+// MARK: - When `remove` takes the helper off the server
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q21** - `remove` leaves the helper on the server while another location logs in
-    /// to the same account, as `ssh -G` resolves it, and takes it off with the last one.
+    /// `remove` leaves the helper on the server while another location logs in to the
+    /// same account, as `ssh -G` resolves it, and takes it off with the last one.
     ///
     /// `ssh -G` resolves `nas` to `nas.example.internal`, and the second location was added
     /// under that name, so the two share one account and one `~/.cache/sshdrive`, where an
@@ -2018,7 +2016,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// the two were typed differently, and its reply says why, for `remove -v` to print;
     /// `remove` of `fqdn`, the last location on that account, removes the binary and its
     /// directory and keeps nothing.
-    @Test func q21RemoveKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
+    @Test func removeKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
         async throws
     {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
@@ -2051,32 +2049,32 @@ extension AgentScenarios.AddFlowScenarios {
         }
 
         let first = try await bed.harness.control("remove", ["name": "nas"])
-        #expect(first["helperRemoved"] as? [String] == [], "Q21: fqdn logs in to the same account")
+        #expect(first["helperRemoved"] as? [String] == [], "fqdn logs in to the same account")
         let why = "fqdn logs in to alec@nas.example.internal:2201 too"
         #expect(
             first["helperKept"] as? [[String: String]] == [["name": "nas", "reason": why]],
-            "Q21: the reply says why")
+            "the reply says why")
         #expect(bed.server.exists("\(directory)/\(binary)"))
 
         let last = try await bed.harness.control("remove", ["name": "fqdn"])
-        #expect(last["helperRemoved"] as? [String] == [binary], "Q21: it goes with the last")
+        #expect(last["helperRemoved"] as? [String] == [binary], "it goes with the last")
         #expect(last["helperKept"] as? [[String: String]] == [])
         #expect(!bed.server.exists(directory), "and its directory with it")
     }
 }
 
-// MARK: - Q26: `remove` of a location that is not connected
+// MARK: - `remove` of a location that is not connected
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q26** - `remove` of a location that is not connected says its helper stays.
+    /// `remove` of a location that is not connected says its helper stays.
     ///
     /// `idle` was never started, so no connection reaches its server, and the helper an
     /// earlier session may have left in `~/.cache/sshdrive` is neither removed nor looked
     /// for. The reply says so beside the keychain items, for `remove -v` to print, rather
     /// than leaving the server unmentioned. A `remove --all` with nothing left to remove
     /// answers every list, empty.
-    @Test func q26RemoveOfALocationThatIsNotConnectedSaysTheHelperStays() async throws {
+    @Test func removeOfALocationThatIsNotConnectedSaysTheHelperStays() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         let idle = Location(nickname: "idle", host: "nas", user: "alec", port: 2201)
@@ -2088,7 +2086,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             reply["helperKept"] as? [[String: String]]
                 == [["name": "idle", "reason": "not connected, so its server was not checked"]],
-            "Q26: nothing reached the server")
+            "nothing reached the server")
 
         let none = try await bed.harness.control("remove", ["all": "true"])
         #expect(none["removed"] as? [String] == [])
@@ -2097,12 +2095,12 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q22: a `set` whose change cannot be saved
+// MARK: - A `set` whose change cannot be saved
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q22** - a `set` that cannot save `config.json` leaves the location as it was, and
-    /// settles the items its collect connection stored.
+    /// A `set` that cannot save `config.json` leaves the location as it was, and settles
+    /// the items its collect connection stored.
     ///
     /// `docs` is mounted on `nas` and names `nas`'s password. With the file unwritable, as
     /// on a full disk, `set docs host den` runs the collect connection, which stores the
@@ -2114,7 +2112,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// only changes a value and a `remote-path` whose teardown would remove the domain and
     /// delete the index, and keeps the runtime, the domain and the index too. With the
     /// file writable again the `set` asks for `den`'s password once more and goes through.
-    @Test func q22ASetThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
+    @Test func aSetThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         try bed.stub.setPassword("den-password", forHost: "den")
@@ -2153,28 +2151,28 @@ extension AgentScenarios.AddFlowScenarios {
             .init(match: "alec@den's password: ", answer: "den-password"),
         ])
         let refusal = await unsaved("host", "alec@den:2201", typed)
-        #expect(refusal.hasPrefix("Could not save config.json"), "Q22: the save is what failed")
+        #expect(refusal.hasPrefix("Could not save config.json"), "the save is what failed")
         #expect(typed.prompts.count == 1, "the collect connection ran and authenticated")
         #expect(
             typed.notes.filter { $0.hasPrefix("Keychain item") }
                 == ["Keychain items removed: \(den)"],
-            "Q22: set -v names what was deleted")
-        #expect(try bed.store.accounts() == [nas], "Q22: no location names or can use den's")
+            "set -v names what was deleted")
+        #expect(try bed.store.accounts() == [nas], "no location names or can use den's")
 
         let container = bed.harness.environment.container
         let onDisk = try ConfigStore(url: container.configURL()).load().locations
-        #expect(onDisk == [docs], "Q22: config.json is as it was")
+        #expect(onDisk == [docs], "config.json is as it was")
         #expect(try await bed.locations == [docs])
         let removedDomain = {
             bed.harness.replica.calls.contains {
                 if case .removeDomain = $0 { return true } else { return false }
             }
         }
-        #expect(!removedDomain(), "Q22: the domain was never removed")
+        #expect(!removedDomain(), "the domain was never removed")
         #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
         #expect(
             await manager.startedRuntime(locationID: docs.id) === runtime,
-            "Q22: the runtime it had is still running")
+            "the runtime it had is still running")
         #expect(await manager.detector(locationID: docs.id) != nil)
         #expect(await manager.evictor(locationID: docs.id) != nil)
 
@@ -2185,11 +2183,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try await bed.locations == [docs])
         #expect(await manager.startedRuntime(locationID: docs.id) === runtime)
         #expect(await manager.detector(locationID: docs.id) != nil)
-        #expect(!removedDomain(), "Q22: remote-path's teardown did not run")
+        #expect(!removedDomain(), "remote-path's teardown did not run")
         #expect(
             FileManager.default.fileExists(
                 atPath: try container.indexURL(locationID: docs.id).path),
-            "Q22: and the index is where it was")
+            "and the index is where it was")
 
         let again = ScriptedTerminal([
             .init(match: "alec@den's password: ", answer: "den-password"),
@@ -2204,13 +2202,13 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
     }
 
-    /// **Q22** - a `set helper off` that cannot be saved leaves the helper on the server.
+    /// A `set helper off` that cannot be saved leaves the helper on the server.
     ///
     /// `helper off` takes the binary off the server over the connection the `set` is about
     /// to drop, so it is teardown, and it waits for the save. With `config.json`
     /// unwritable the binary an earlier connection left stays, and the location keeps
     /// `helper on`; with the file writable again the same `set` removes it.
-    @Test func q22AHelperOffThatCannotBeSavedLeavesTheHelper() async throws {
+    @Test func aHelperOffThatCannotBeSavedLeavesTheHelper() async throws {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
         defer { try? FileManager.default.removeItem(at: resources) }
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
@@ -2240,7 +2238,7 @@ extension AgentScenarios.AddFlowScenarios {
             _ = try await bed.harness.control("set", off)
         }
         bed.harness.configWritable = true
-        #expect(bed.server.exists("\(directory)/\(binary)"), "Q22: the helper is still there")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "the helper is still there")
         #expect(try await bed.locations.map(\.helper) == [true])
 
         _ = try await bed.harness.control("set", off)
@@ -2249,7 +2247,7 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q23, Q24: `set option`
+// MARK: - `set option`
 
 extension AgentScenarios.AddFlowScenarios {
 
@@ -2264,23 +2262,23 @@ extension AgentScenarios.AddFlowScenarios {
         return try await bed.harness.control("set", arguments, relay: terminal)
     }
 
-    /// **Q23** - a `set option` that changes nothing the login can depend on brings the
+    /// A `set option` that changes nothing the login can depend on brings the
     /// location's runtime back with the new list, and asks for nothing.
     ///
-    /// `docs` is mounted and idle. A folder is enumerated once ever (gotcha 29), so an
-    /// idle mount makes no File Provider call, and nothing here makes one. Every command
-    /// line the agent authenticates with sets `ServerAliveInterval` ahead of the
-    /// location's own options, so `set docs option add ServerAliveInterval=15` saves the
-    /// option without connecting first: no prompt, no collect connection, and the domain
-    /// is left alone. The runtime it drops is back before the command returns, built from
-    /// the saved location, with change detection and eviction, and it is still there an
-    /// hour later. Nothing else would have started it again: the agent's own timers belong
-    /// to the runtime the `set` dropped, and only a File Provider call, `mount`,
-    /// `status --probe` or an agent restart builds a new one. The same `set` again changes
-    /// nothing and says so. `StrictHostKeyChecking=no`, which the agent overrides too, and
+    /// `docs` is mounted and idle. A folder is enumerated once ever, so an idle mount
+    /// makes no File Provider call, and nothing here makes one. Every command line the
+    /// agent authenticates with sets `ServerAliveInterval` ahead of the location's own
+    /// options, so `set docs option add ServerAliveInterval=15` saves the option without
+    /// connecting first: no prompt, no collect connection, and the domain is left alone.
+    /// The runtime it drops is back before the command returns, built from the saved
+    /// location, with change detection and eviction, and it is still there an hour later.
+    /// Nothing else would have started it again: the agent's own timers belong to the
+    /// runtime the `set` dropped, and only a File Provider call, `mount`, `status --probe`
+    /// or an agent restart builds a new one. The same `set` again changes nothing and says
+    /// so. `StrictHostKeyChecking=no`, which the agent overrides too, and
     /// `TCPKeepAlive=no`, on the short list of keywords that cannot change the login, are
     /// saved the same way.
-    @Test func q23ASetOptionBringsTheRuntimeBack() async throws {
+    @Test func aSetOptionBringsTheRuntimeBack() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         _ = try await bed.add(
@@ -2301,45 +2299,45 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(reply["changed"] as? Bool == true)
         #expect(reply["sshOptions"] as? [String] == options)
         #expect(try await bed.locations.map(\.sshOptions) == [options])
-        #expect(terminal.prompts.isEmpty, "Q23: nothing the account depends on moved")
+        #expect(terminal.prompts.isEmpty, "nothing the account depends on moved")
         #expect(bed.stub.askpassPrompts.count == asked)
-        #expect(bed.masterInvocations.count == masters, "Q23: no collect connection")
+        #expect(bed.masterInvocations.count == masters, "no collect connection")
         #expect(
             !bed.harness.replica.calls.contains {
                 if case .removeDomain = $0 { return true } else { return false }
             },
-            "Q23: the domain was left alone")
+            "the domain was left alone")
         #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
 
         let after = try #require(
-            await manager.startedRuntime(locationID: docs.id), "Q23: the runtime is back")
+            await manager.startedRuntime(locationID: docs.id), "the runtime is back")
         #expect(after !== before, "a new one")
         #expect(await after.location.sshOptions == options, "built from the saved location")
-        #expect(bed.harness.launcher.attempts > attempts, "Q23: the connection restarted")
+        #expect(bed.harness.launcher.attempts > attempts, "the connection restarted")
         #expect(await manager.detector(locationID: docs.id) != nil)
         #expect(await manager.evictor(locationID: docs.id) != nil)
 
         await bed.harness.clock.advanceAndSettle(60 * 60)
         #expect(
             await manager.startedRuntime(locationID: docs.id) === after,
-            "Q23: still running an hour later, with no File Provider call")
+            "still running an hour later, with no File Provider call")
         #expect(await manager.detector(locationID: docs.id) != nil)
 
         let again = try await Self.setOption(
             bed, "add", "ServerAliveInterval=15", ScriptedTerminal())
-        #expect(again["changed"] as? Bool == false, "Q23: the option was there already")
+        #expect(again["changed"] as? Bool == false, "the option was there already")
         #expect(await manager.startedRuntime(locationID: docs.id) === after)
 
         for option in ["StrictHostKeyChecking=no", "TCPKeepAlive=no"] {
             let quiet = ScriptedTerminal()
             let reply = try await Self.setOption(bed, "add", option, quiet, verbose: true)
             #expect(reply["changed"] as? Bool == true, "\(option)")
-            #expect(quiet.prompts.isEmpty, "Q23: \(option) asks for nothing")
+            #expect(quiet.prompts.isEmpty, "\(option) asks for nothing")
             #expect(
                 !quiet.notes.contains { $0.contains("checking the connection") },
-                "Q23: \(option) is not checked")
+                "\(option) is not checked")
         }
-        #expect(bed.masterInvocations.count == masters, "Q23: no collect connection for either")
+        #expect(bed.masterInvocations.count == masters, "no collect connection for either")
         #expect(
             !bed.harness.replica.calls.contains {
                 if case .removeDomain = $0 { return true } else { return false }
@@ -2349,7 +2347,7 @@ extension AgentScenarios.AddFlowScenarios {
                 == [options + ["-o", "StrictHostKeyChecking=no", "-o", "TCPKeepAlive=no"]])
     }
 
-    /// **Q24** - a `set option` that changes what `ssh -G` resolves is checked with the
+    /// A `set option` that changes what `ssh -G` resolves is checked with the
     /// collect connection before it is saved, as `set host` is, and settles the old
     /// account's password.
     ///
@@ -2364,7 +2362,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// is checked the same way. So is a keyword no list names, `PreferredAuthentications`,
     /// which decides whether the server lets the location in at all: the collect
     /// connection runs, and `nas`'s stored password answers it without a prompt.
-    @Test func q24ASetOptionThatMovesTheAccountChecksItFirst() async throws {
+    @Test func aSetOptionThatMovesTheAccountChecksItFirst() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         try bed.stub.setPassword("den-password", forHost: "den")
@@ -2387,42 +2385,42 @@ extension AgentScenarios.AddFlowScenarios {
             }
         }
 
-        // Twice, because a failed first pass earns the key-agent pass and that one asks
-        // again (Q6).
+        // Twice, because a failed first pass earns the key-agent pass and that one
+        // asks again.
         let wrong = ScriptedTerminal([
             .init(match: "alec@den's password: ", answer: "not-the-password", uses: 2),
         ])
         var refusal = ""
         do {
             _ = try await Self.setOption(bed, "add", "HostName=den", wrong, verbose: true)
-            Issue.record("Q24: a wrong password must not change the location")
+            Issue.record("a wrong password must not change the location")
         } catch {
             refusal = error.localizedDescription
         }
-        #expect(refusal.contains("Permission denied"), "Q24: ssh's own sentence is shown")
+        #expect(refusal.contains("Permission denied"), "ssh's own sentence is shown")
         #expect(
             wrong.notes.contains {
                 $0.hasPrefix("HostName=den: ssh -G resolves hostname differently with it")
             },
-            "Q24: set -v says why it connects")
-        #expect(try await bed.locations == [docs], "Q24: nothing was saved")
-        #expect(try bed.store.accounts() == [nas], "Q24: nothing was stored")
-        #expect(!removedDomain(), "Q24: the domain was left alone")
+            "set -v says why it connects")
+        #expect(try await bed.locations == [docs], "nothing was saved")
+        #expect(try bed.store.accounts() == [nas], "nothing was stored")
+        #expect(!removedDomain(), "the domain was left alone")
         #expect(await manager.startedRuntime(locationID: docs.id) === before)
 
         let typed = ScriptedTerminal([
             .init(match: "alec@den's password: ", answer: "den-password"),
         ])
         let moved = try await Self.setOption(bed, "add", "HostName=den", typed)
-        #expect(typed.prompts.count == 1, "Q24: the collect connection asked for den's")
+        #expect(typed.prompts.count == 1, "the collect connection asked for den's")
         #expect(moved["changed"] as? Bool == true)
-        #expect(moved["secretsRemoved"] as? [String] == [nas], "Q24: no location can use it")
+        #expect(moved["secretsRemoved"] as? [String] == [nas], "no location can use it")
         #expect((moved["secretsKept"] as? [[String: String]])?.isEmpty == true)
         #expect(try bed.store.accounts() == [den])
         let saved = try await bed.locations
         #expect(saved.map(\.sshOptions) == [["-o", "HostName=den"]])
-        #expect(saved.map(\.secrets) == [[den]], "Q24: docs names what it uses now")
-        #expect(removedDomain(), "Q24: the domain was re-created")
+        #expect(saved.map(\.secrets) == [[den]], "docs names what it uses now")
+        #expect(removedDomain(), "the domain was re-created")
         #expect(try await bed.harness.replica.domains().map(\.identifier) == [docs.id])
         let after = try #require(await manager.startedRuntime(locationID: docs.id))
         #expect(await after.location.sshOptions == ["-o", "HostName=den"])
@@ -2449,9 +2447,9 @@ extension AgentScenarios.AddFlowScenarios {
                     "PreferredAuthentications=password: ssh -G resolves "
                         + "preferredauthentications differently with it")
             },
-            "Q24: a keyword no list names counts as a change")
-        #expect(bed.masterInvocations.count > masters, "Q24: the collect connection ran")
-        #expect(login.prompts.isEmpty, "Q24: nas's stored password answered it")
+            "a keyword no list names counts as a change")
+        #expect(bed.masterInvocations.count > masters, "the collect connection ran")
+        #expect(login.prompts.isEmpty, "nas's stored password answered it")
         #expect(
             try await bed.locations.map(\.sshOptions)
                 == [["-o", "PreferredAuthentications=password"]])
@@ -2459,12 +2457,12 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q25: `ssh://` hops
+// MARK: - `ssh://` hops
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q25** (`SQ-090`, `SQ-063`) - a hop written `ssh://user@host:port` reaches the hop's
-    /// command line as the user, port and host it names.
+    /// A hop written `ssh://user@host:port` reaches the hop's command line as the
+    /// user, port and host it names.
     ///
     /// `ssh -G` prints the last hop of a chain as `[user@]host[:port]` and every earlier hop
     /// as it was written, so `ssh://alec@bastion-a:2301,ssh://bob@bastion-b:2302` comes back
@@ -2472,7 +2470,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// user `ssh://alec`. Each hop asks for its own password, which the askpass keys on the
     /// `-l`, `-p` and host of the asking hop's own argv, so three items are stored only
     /// when both hops were read right.
-    @Test func q25AnSSHURIHopIsReadAsSSHReadsIt() async throws {
+    @Test func anSSHURIHopIsReadAsSSHReadsIt() async throws {
         let bed = try await Bed(profile: Self.passwordProfile("destination-password")) {
             $0.put("notes.txt")
         }
@@ -2488,14 +2486,14 @@ extension AgentScenarios.AddFlowScenarios {
 
         _ = try await bed.add("alec@nas:2201", terminal, nickname: "uri-hops", jump: jump)
 
-        #expect(terminal.unscripted.isEmpty, "Q25: every prompt was one we expected")
+        #expect(terminal.unscripted.isEmpty, "every prompt was one we expected")
         #expect(
             Set(terminal.prompts.map(\.prompt)) == [
                 OpenSSHPrompts.password(user: "alec", host: "bastion-a"),
                 OpenSSHPrompts.password(user: "bob", host: "bastion-b"),
                 OpenSSHPrompts.password(user: "alec", host: "nas"),
             ],
-            "Q25: each hop asked as the user its URI names")
+            "each hop asked as the user its URI names")
         #expect(try await bed.locations.map(\.sshOptions) == [["-o", "ProxyJump=\(jump)"]])
 
         // The hop's own command line ends `-l <user> -p <port> <host>`
@@ -2505,35 +2503,35 @@ extension AgentScenarios.AddFlowScenarios {
             ["-l", "alec", "-p", "2301", "bastion-a"],
             ["-l", "bob", "-p", "2302", "bastion-b"],
         ]
-        #expect(!hops.isEmpty, "Q25: the chain ran")
-        #expect(Set(hops) == Set(expected), "Q25: each hop as its URI names it; got \(hops)")
+        #expect(!hops.isEmpty, "the chain ran")
+        #expect(Set(hops) == Set(expected), "each hop as its URI names it; got \(hops)")
 
         let stored = [
             SSHDestination(user: "alec", hostname: "bastion-a", port: 2301),
             SSHDestination(user: "bob", hostname: "bastion-b", port: 2302),
             SSHDestination(user: "alec", hostname: "nas", port: 2201),
         ].map { SecretKey.password($0).account }
-        #expect(Set(try bed.store.accounts()) == Set(stored), "Q25: one item per hop")
+        #expect(Set(try bed.store.accounts()) == Set(stored), "one item per hop")
 
         let show = try await bed.harness.control("show", ["name": "uri-hops"])
         #expect(
             show["jumpChain"] as? [String] == ["alec@bastion-a:2301", "bob@bastion-b:2302"],
-            "Q25: show prints the chain the agent built")
+            "show prints the chain the agent built")
     }
 }
 
-// MARK: - Q27, Q28: items kept in question
+// MARK: - Items kept in question
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q27** - an item a `set` keeps in question is listed apart from `secrets`.
+    /// An item a `set` keeps in question is listed apart from `secrets`.
     ///
     /// `far`'s `ProxyJump` names a hop with an empty user name, which the agent cannot
     /// read, so when `set host` moves `one` off `nas`, `far` might use `nas`'s password and
     /// it is kept. `far` never used it, so it goes into `far`'s `secretsInQuestion` and not
     /// its `secrets`: `show` carries the two lists apart, and so do `list --json`, whose
     /// table prints `secrets` alone, and `status --json`.
-    @Test func q27AnItemASetKeepsInQuestionIsListedApart() async throws {
+    @Test func anItemASetKeepsInQuestionIsListedApart() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         try bed.stub.setPassword("den-password", forHost: "den")
@@ -2558,10 +2556,10 @@ extension AgentScenarios.AddFlowScenarios {
             moved["secretsKept"] as? [[String: String]]
                 == [["item": nas.account, "reason": "the ProxyJump of far cannot be read"]])
         let locations = try await bed.locations
-        #expect(locations.map(\.secrets) == [[den.account], []], "Q27: far does not name it")
+        #expect(locations.map(\.secrets) == [[den.account], []], "far does not name it")
         #expect(
             locations.map(\.secretsInQuestion) == [[], [nas.account]],
-            "Q27: far might use it")
+            "far might use it")
 
         let show = try await bed.harness.control("show", ["name": "far"])
         #expect(show["secrets"] as? [String] == [])
@@ -2578,18 +2576,18 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(sections.compactMap { $0["secrets"] as? [String] } == [[den.report], []])
         #expect(
             sections.compactMap { $0["secretsInQuestion"] as? [String] } == [[], [nas.report]],
-            "Q27: status --json carries both")
+            "status --json carries both")
     }
 
-    /// **Q28** - an item a location has in question moves to its `secrets` once its own
-    /// collect connection, or its `auth`, uses it.
+    /// An item a location has in question moves to its `secrets` once its own collect
+    /// connection, or its `auth`, uses it.
     ///
     /// `den` logs in to `nas`'s account through a `ProxyJump` the agent cannot read, so
     /// `remove` of `one` keeps `nas`'s password in question on `den`. Taking the
     /// `ProxyJump` out runs `den`'s collect connection, which the stored password answers,
     /// so the item is one `den` uses. `docs`, holding the same item in question, gets there
     /// by `auth`.
-    @Test func q28AnItemInQuestionMovesToSecretsWhenTheLocationUsesIt() async throws {
+    @Test func anItemInQuestionMovesToSecretsWhenTheLocationUsesIt() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         _ = try await bed.add(
@@ -2611,9 +2609,9 @@ extension AgentScenarios.AddFlowScenarios {
             ["name": "den", "key": "option", "value": "remove", "option": "ProxyJump=@bastion"],
             relay: set)
         #expect(edited["changed"] as? Bool == true)
-        #expect(set.prompts.isEmpty, "Q28: the stored password answered")
+        #expect(set.prompts.isEmpty, "the stored password answered")
         #expect(edited["secretsRemoved"] as? [String] == [])
-        #expect(try await bed.locations.map(\.secrets) == [[nas]], "Q28: den uses it")
+        #expect(try await bed.locations.map(\.secrets) == [[nas]], "den uses it")
         #expect(try await bed.locations.map(\.secretsInQuestion) == [[]])
 
         let docs = Location(
@@ -2623,13 +2621,13 @@ extension AgentScenarios.AddFlowScenarios {
         _ = try await bed.harness.control("auth", ["name": "docs"], relay: auth)
         #expect(auth.prompts.isEmpty)
         let after = try await bed.locations
-        #expect(after.map(\.secrets) == [[nas], [nas]], "Q28: docs uses it")
+        #expect(after.map(\.secrets) == [[nas], [nas]], "docs uses it")
         #expect(after.map(\.secretsInQuestion) == [[], []])
         #expect(try bed.store.accounts() == [nas])
     }
 }
 
-// MARK: - Q29, Q30: what a `set` does to the domain
+// MARK: - What a `set` does to the domain
 
 extension AgentScenarios.AddFlowScenarios {
 
@@ -2660,8 +2658,8 @@ extension AgentScenarios.AddFlowScenarios {
         return (bed, docs)
     }
 
-    /// **Q29** - a `set` that changes only the key keeps the domain, its cached files and
-    /// its pending uploads.
+    /// A `set` that changes only the key keeps the domain, its cached files and its
+    /// pending uploads.
     ///
     /// `docs` is mounted on `nas` with a cached file and a pending edit. With
     /// `set docs identity ~/.ssh/id_den`, `ssh -G` resolves the same user, hostname and
@@ -2671,7 +2669,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// restarts. An option that changes how the login goes, `Ciphers`, keeps them the same
     /// way. Removing a domain drops both, as the system does (`FakeReplica`), so a `set`
     /// that re-created it fails here.
-    @Test func q29AKeyChangeKeepsTheDomain() async throws {
+    @Test func aKeyChangeKeepsTheDomain() async throws {
         let (bed, docs) = try await Self.mountedWithAnEdit()
         defer { bed.tearDown() }
         let manager = bed.harness.manager
@@ -2693,38 +2691,38 @@ extension AgentScenarios.AddFlowScenarios {
         let terminal = ScriptedTerminal()
         let reply = try await Self.setKey(bed, "identity", "~/.ssh/id_den", terminal)
         #expect(reply["changed"] as? Bool == true)
-        #expect(bed.masterInvocations.count > masters, "Q29: the collect connection ran")
+        #expect(bed.masterInvocations.count > masters, "the collect connection ran")
         #expect(terminal.prompts.isEmpty, "nas's stored password answered it")
-        #expect((reply["warnings"] as? [String])?.isEmpty == true, "Q29: nothing to warn of")
+        #expect((reply["warnings"] as? [String])?.isEmpty == true, "nothing to warn of")
         #expect(
             (reply["notes"] as? [String] ?? []).contains {
                 $0.hasPrefix("identity leaves the server and the account as they were")
             },
-            "Q29: set -v says the domain is kept")
+            "set -v says the domain is kept")
         #expect(
             try await bed.locations.map(\.identityFile)
                 == [("~/.ssh/id_den" as NSString).expandingTildeInPath])
-        #expect(!removedDomain(), "Q29: the domain was kept")
+        #expect(!removedDomain(), "the domain was kept")
         #expect(try await replica.domains().map(\.identifier) == [docs.id])
         #expect(
             await cacheAndEdit() == [["notes-item"], ["edit-item"]],
-            "Q29: the cached file is cached and the edit is pending")
+            "the cached file is cached and the edit is pending")
         let after = try #require(await manager.startedRuntime(locationID: docs.id))
-        #expect(after !== before, "Q29: the connection restarted")
+        #expect(after !== before, "the connection restarted")
         #expect(await manager.detector(locationID: docs.id) != nil)
 
         let masked = bed.masterInvocations.count
         let option = try await Self.setOption(
             bed, "add", "Ciphers=aes256-gcm@openssh.com", ScriptedTerminal(), verbose: true)
         #expect(option["changed"] as? Bool == true)
-        #expect(bed.masterInvocations.count > masked, "Q29: the collect connection ran")
+        #expect(bed.masterInvocations.count > masked, "the collect connection ran")
         #expect((option["warnings"] as? [String])?.isEmpty == true)
-        #expect(!removedDomain(), "Q29: the domain was kept")
+        #expect(!removedDomain(), "the domain was kept")
         #expect(await cacheAndEdit() == [["notes-item"], ["edit-item"]])
     }
 
-    /// **Q30** - a `set` that moves the server is refused while uploads are pending, and
-    /// with `--force` re-creates the domain and says what it dropped.
+    /// A `set` that moves the server is refused while uploads are pending, and with
+    /// `--force` re-creates the domain and says what it dropped.
     ///
     /// `docs` is mounted on `nas` with a cached file and a pending edit.
     /// `set docs host alec@den:2201` points it at another server, whose paths name other
@@ -2734,7 +2732,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// hostname is refused the same way. With `--force` the collect connection asks for
     /// `den`'s password, the domain is re-created, the cached file and the edit are gone,
     /// and the warning the CLI prints with no `-v` says both.
-    @Test func q30AServerMoveIsRefusedWhileUploadsArePending() async throws {
+    @Test func aServerMoveIsRefusedWhileUploadsArePending() async throws {
         let (bed, docs) = try await Self.mountedWithAnEdit()
         defer { bed.tearDown() }
         let manager = bed.harness.manager
@@ -2758,7 +2756,7 @@ extension AgentScenarios.AddFlowScenarios {
         var refusal = ""
         do {
             _ = try await Self.setKey(bed, "host", "alec@den:2201", refused)
-            Issue.record("Q30: a pending edit must refuse a move to another server")
+            Issue.record("a pending edit must refuse a move to another server")
         } catch {
             refusal = error.localizedDescription
         }
@@ -2766,19 +2764,19 @@ extension AgentScenarios.AddFlowScenarios {
             refusal
                 == "docs has changes that are not uploaded yet; host re-creates the domain, "
                 + "which would drop them. Wait, or pass --force.")
-        #expect(refused.prompts.isEmpty, "Q30: refused before the collect connection asked")
+        #expect(refused.prompts.isEmpty, "refused before the collect connection asked")
 
         var optionRefusal = ""
         do {
             _ = try await Self.setOption(bed, "add", "HostName=den", ScriptedTerminal())
-            Issue.record("Q30: an option that moves the hostname is refused too")
+            Issue.record("an option that moves the hostname is refused too")
         } catch {
             optionRefusal = error.localizedDescription
         }
         #expect(optionRefusal.contains("HostName=den re-creates the domain"))
 
-        #expect(try await bed.locations == [docs], "Q30: nothing was saved")
-        #expect(!removedDomain(), "Q30: the domain was left alone")
+        #expect(try await bed.locations == [docs], "nothing was saved")
+        #expect(!removedDomain(), "the domain was left alone")
         #expect(await manager.startedRuntime(locationID: docs.id) === before)
         #expect(await cacheAndEdit() == [["notes-item"], ["edit-item"]])
 
@@ -2786,28 +2784,28 @@ extension AgentScenarios.AddFlowScenarios {
             .init(match: "alec@den's password: ", answer: "den-password"),
         ])
         let moved = try await Self.setKey(bed, "host", "alec@den:2201", forced, force: true)
-        #expect(forced.prompts.count == 1, "Q30: the collect connection asked for den's")
+        #expect(forced.prompts.count == 1, "the collect connection asked for den's")
         #expect(
             moved["warnings"] as? [String] == [
                 "host re-creates the File Provider domain, so the local cache is dropped and "
                     + "every file is downloaded again on demand, and 1 change(s) not uploaded "
                     + "yet are lost."
             ],
-            "Q30: the CLI prints what was dropped with no -v")
+            "the CLI prints what was dropped with no -v")
         #expect(try await bed.locations.map(\.host) == ["den"])
-        #expect(removedDomain(), "Q30: the domain was re-created")
+        #expect(removedDomain(), "the domain was re-created")
         #expect(try await replica.domains().map(\.identifier) == [docs.id])
-        #expect(await cacheAndEdit() == [[], []], "Q30: the cache and the edit went with it")
+        #expect(await cacheAndEdit() == [[], []], "the cache and the edit went with it")
         #expect(await manager.startedRuntime(locationID: docs.id) != nil)
     }
 }
 
-// MARK: - Q31: an `auth` whose save fails
+// MARK: - An `auth` whose save fails
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q31** - an `auth` that cannot save `config.json` leaves the location as it was and
-    /// settles what it stored.
+    /// An `auth` that cannot save `config.json` leaves the location as it was and settles
+    /// what it stored.
     ///
     /// `docs` is on `nas`, names no keychain item, and is stopped: its last master found
     /// `nas`'s password missing. `auth docs` asks for it, authenticates, stores it and then
@@ -2816,7 +2814,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// names or can use, is deleted; `auth -v` says so. Once `work`, on the same account,
     /// names the item, the same failure keeps it. With the file writable again `auth`
     /// records it on `docs`, which connects.
-    @Test func q31AnAuthThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
+    @Test func anAuthThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         _ = try await bed.add(
@@ -2855,17 +2853,17 @@ extension AgentScenarios.AddFlowScenarios {
         }
 
         let (refusal, typed) = await unsaved()
-        #expect(refusal.hasPrefix("Could not save config.json"), "Q31: the save is what failed")
+        #expect(refusal.hasPrefix("Could not save config.json"), "the save is what failed")
         #expect(refusal.hasSuffix("docs was left as it was."))
         #expect(typed.prompts.count == 1, "the connection asked for the password")
         #expect(
             typed.notes.filter { $0.hasPrefix("Keychain item") }
                 == ["Keychain items removed: \(nas)"],
-            "Q31: auth -v names what was deleted")
-        #expect(try bed.store.accounts() == [], "Q31: only docs could use it")
-        #expect(try await bed.locations == [docs], "Q31: docs is as it was")
-        #expect(await gate.stateSentence().contains("stopped"), "Q31: and still stopped")
-        #expect(bed.harness.launcher.attempts == attempts, "Q31: with no attempt to connect")
+            "auth -v names what was deleted")
+        #expect(try bed.store.accounts() == [], "only docs could use it")
+        #expect(try await bed.locations == [docs], "docs is as it was")
+        #expect(await gate.stateSentence().contains("stopped"), "and still stopped")
+        #expect(bed.harness.launcher.attempts == attempts, "with no attempt to connect")
         #expect(!Self.touchesADomain(bed.harness.replica.calls))
 
         let work = Location(
@@ -2877,7 +2875,7 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             kept.notes.filter { $0.hasPrefix("Keychain item") }
                 == ["Keychain item kept: \(nas) (work names it)"],
-            "Q31: an item another location names stays")
+            "an item another location names stays")
         #expect(try bed.store.accounts() == [nas])
         #expect(try await bed.locations.map(\.secrets) == [[], [nas]])
 
@@ -2887,17 +2885,17 @@ extension AgentScenarios.AddFlowScenarios {
         ])
         let report = try await bed.harness.control("auth", ["name": "docs"], relay: terminal)
         #expect(report["reconnecting"] as? Bool == true)
-        #expect(try await bed.locations.map(\.secrets) == [[nas], [nas]], "Q31: docs records it")
+        #expect(try await bed.locations.map(\.secrets) == [[nas], [nas]], "docs records it")
         await bed.harness.settle { await gate.isConnected }
-        #expect(await gate.isConnected, "Q31: and connects")
+        #expect(await gate.isConnected, "and connects")
     }
 }
 
-// MARK: - Q32, Q33: commands that save before they act
+// MARK: - Commands that save before they act
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q32** - an `unmount` that cannot save `config.json` leaves the location mounted.
+    /// An `unmount` that cannot save `config.json` leaves the location mounted.
     ///
     /// `docs` is mounted with a cached file. With `config.json` unwritable, `unmount docs`
     /// fails before it touches anything: `docs` is still mounted, its domain is there with
@@ -2905,7 +2903,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// again it goes through: `mounted` is saved false, the domain goes and the runtime is
     /// dropped. `debug fake remove`, which tears a location down the same way, saves first
     /// too.
-    @Test func q32AnUnmountThatCannotBeSavedLeavesTheLocationMounted() async throws {
+    @Test func anUnmountThatCannotBeSavedLeavesTheLocationMounted() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
         defer { bed.tearDown() }
         _ = try await bed.add(
@@ -2924,12 +2922,12 @@ extension AgentScenarios.AddFlowScenarios {
             _ = try await bed.harness.control("unmount", ["name": "docs"])
         }
         bed.harness.configWritable = true
-        #expect(try await bed.locations == [docs], "Q32: docs is still mounted")
-        #expect(!Self.touchesADomain(replica.calls), "Q32: its domain was left alone")
+        #expect(try await bed.locations == [docs], "docs is still mounted")
+        #expect(!Self.touchesADomain(replica.calls), "its domain was left alone")
         #expect(await replica.materializedIdentifiers(locationID: docs.id) == ["notes-item"])
         #expect(
             await manager.startedRuntime(locationID: docs.id) === runtime,
-            "Q32: and its runtime is still running")
+            "and its runtime is still running")
 
         _ = try await bed.harness.control("unmount", ["name": "docs"])
         #expect(try await bed.locations.map(\.mounted) == [false])
@@ -2946,12 +2944,12 @@ extension AgentScenarios.AddFlowScenarios {
         }
         bed.harness.configWritable = true
         #expect(try await bed.locations.map(\.displayName) == ["docs", "scratch"])
-        #expect(!Self.touchesADomain(replica.calls), "Q32: scratch's domain was left alone")
+        #expect(!Self.touchesADomain(replica.calls), "scratch's domain was left alone")
         #expect(try await replica.domains().map(\.identifier) == [scratch.id])
     }
 
-    /// **Q33** - a `remove` that cannot save `config.json` leaves the location, its domain,
-    /// its helper and its keychain items as they were.
+    /// A `remove` that cannot save `config.json` leaves the location, its domain, its
+    /// helper and its keychain items as they were.
     ///
     /// `docs` is mounted on `nas`, the only location on its account, so `remove docs`
     /// takes the helper an earlier connection left on the server, the domain and `nas`'s
@@ -2959,7 +2957,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// binary is on the server, the domain, the cached file and the runtime are there and
     /// the password is stored. With the file writable again `remove docs` takes all of
     /// them.
-    @Test func q33ARemoveThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
+    @Test func aRemoveThatCannotBeSavedLeavesTheLocationAsItWas() async throws {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
         defer { try? FileManager.default.removeItem(at: resources) }
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
@@ -2996,12 +2994,12 @@ extension AgentScenarios.AddFlowScenarios {
             _ = try await bed.harness.control("remove", ["name": "docs"])
         }
         bed.harness.configWritable = true
-        #expect(try await bed.locations == [docs], "Q33: docs is still a location")
-        #expect(bed.server.exists("\(directory)/\(binary)"), "Q33: the helper is still there")
-        #expect(!Self.touchesADomain(replica.calls), "Q33: the domain was left alone")
+        #expect(try await bed.locations == [docs], "docs is still a location")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "the helper is still there")
+        #expect(!Self.touchesADomain(replica.calls), "the domain was left alone")
         #expect(await replica.materializedIdentifiers(locationID: docs.id) == ["notes-item"])
         #expect(await manager.startedRuntime(locationID: docs.id) === runtime)
-        #expect(try bed.store.accounts() == [nas], "Q33: the password is still stored")
+        #expect(try bed.store.accounts() == [nas], "the password is still stored")
 
         let removed = try await bed.harness.control("remove", ["name": "docs"])
         #expect(removed["removed"] as? [String] == ["docs"])
@@ -3015,21 +3013,21 @@ extension AgentScenarios.AddFlowScenarios {
     }
 }
 
-// MARK: - Q34: `set helper off` and a helper another location runs
+// MARK: - `set helper off` and a helper another location runs
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q34** - `set helper off` takes the helper off the server by `remove`'s rule: it
-    /// stays while another location logs in to the same account, as `ssh -G` resolves it,
-    /// and goes with the last one.
+    /// `set helper off` takes the helper off the server by `remove`'s rule: it stays
+    /// while another location logs in to the same account, as `ssh -G` resolves it, and
+    /// goes with the last one.
     ///
-    /// `nas` and `fqdn` share one account and one `~/.cache/sshdrive`, as in Q21, where an
-    /// earlier connection left the helper. `set nas helper off` keeps the binary and its
-    /// directory for `fqdn`, which runs from them, and `set -v` says why in `remove -v`'s
-    /// words. Once `nas` is removed, `fqdn` is the last location on that account, and
+    /// `nas` and `fqdn` share one account and one `~/.cache/sshdrive`, where an earlier
+    /// connection left the helper. `set nas helper off` keeps the binary and its directory
+    /// for `fqdn`, which runs from them, and `set -v` says why in `remove -v`'s words.
+    /// Once `nas` is removed, `fqdn` is the last location on that account, and
     /// `set fqdn helper off` removes both and names the file. A location that is not
     /// connected keeps its helper and says so.
-    @Test func q34HelperOffKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
+    @Test func helperOffKeepsTheHelperWhileAnotherLocationResolvesToTheSameAccount()
         async throws
     {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
@@ -3070,15 +3068,15 @@ extension AgentScenarios.AddFlowScenarios {
         let why = "fqdn logs in to alec@nas.example.internal:2201 too"
         #expect(
             try await helperOff("nas") == ["Helper kept for nas (\(why))"],
-            "Q34: fqdn logs in to the same account")
-        #expect(bed.server.exists("\(directory)/\(binary)"), "Q34: the helper is still there")
+            "fqdn logs in to the same account")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "the helper is still there")
         #expect(try await bed.locations.map(\.helper) == [false, true])
 
         _ = try await bed.harness.control("remove", ["name": "nas"])
         #expect(bed.server.exists("\(directory)/\(binary)"))
         #expect(
             try await helperOff("fqdn") == ["Helper files removed: \(binary)"],
-            "Q34: it goes with the last")
+            "it goes with the last")
         #expect(!bed.server.exists(directory), "and its directory with it")
 
         var idle = Location(nickname: "idle", host: "nas", user: "alec", port: 2201)
@@ -3089,16 +3087,16 @@ extension AgentScenarios.AddFlowScenarios {
                 "Helper removal waits for the next connection of idle "
                     + "(not connected, so its server was not checked)"
             ],
-            "Q34: nothing reached the server")
+            "nothing reached the server")
     }
 }
 
-// MARK: - Q35: the removal `set helper off` owes
+// MARK: - The removal `set helper off` owes
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q35** - `set helper off` on a location with no connection saves the removal it
-    /// owes in `config.json`, and the location's next connection makes it, once.
+    /// `set helper off` on a location with no connection saves the removal it owes in
+    /// `config.json`, and the location's next connection makes it, once.
     ///
     /// `nas` is the only location on its account, and an earlier connection left the
     /// helper in `~/.cache/sshdrive`. Unmounted, it has no connection: `set nas helper off`
@@ -3108,7 +3106,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// the debt. A copy put back afterwards, as another Mac's deployment would, outlives
     /// the runtime's next connection: its own copy of the settings still says the removal
     /// is owed, and `config.json` says it is made.
-    @Test func q35TheNextConnectionMakesTheRemovalSetHelperOffOwes() async throws {
+    @Test func theNextConnectionMakesTheRemovalSetHelperOffOwes() async throws {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
         defer { try? FileManager.default.removeItem(at: resources) }
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
@@ -3144,20 +3142,20 @@ extension AgentScenarios.AddFlowScenarios {
                 "Helper removal waits for the next connection of nas "
                     + "(not connected, so its server was not checked)"
             ],
-            "Q35: set -v says the removal waits")
-        #expect(bed.server.exists("\(directory)/\(binary)"), "Q35: nothing reached the server")
+            "set -v says the removal waits")
+        #expect(bed.server.exists("\(directory)/\(binary)"), "nothing reached the server")
         let configURL = try bed.harness.environment.container.configURL()
         #expect(
             try ConfigStore(url: configURL).load().locations.map(\.helperRemovalOwed) == [true],
-            "Q35: the debt is in config.json, where the next agent reads it")
+            "the debt is in config.json, where the next agent reads it")
 
         _ = try await bed.harness.control("mount", ["name": "nas"])
         await bed.harness.settle { !bed.server.exists(directory) }
-        #expect(!bed.server.exists(directory), "Q35: the next connection removed the helper")
+        #expect(!bed.server.exists(directory), "the next connection removed the helper")
         await bed.harness.settle {
             (try? await bed.locations.map(\.helperRemovalOwed)) == [false]
         }
-        #expect(try await bed.locations.map(\.helperRemovalOwed) == [false], "Q35: and the debt")
+        #expect(try await bed.locations.map(\.helperRemovalOwed) == [false], "and the debt")
         let runtime = try #require(await bed.harness.manager.startedRuntime(locationID: nas.id))
         #expect(await runtime.location.helperRemovalOwed, "the runtime was started owing it")
 
@@ -3173,24 +3171,24 @@ extension AgentScenarios.AddFlowScenarios {
         await bed.harness.settle(timeoutSeconds: 0.5) { false }
         #expect(
             bed.server.exists("\(directory)/\(binary)"),
-            "Q35: the removal is made once, and this connection owes nothing")
+            "the removal is made once, and this connection owes nothing")
     }
 }
 
-// MARK: - Q36: a location that never runs the helper does not keep it
+// MARK: - A location that never runs the helper does not keep it
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q36** - A location on the same account that never starts the helper - one with
-    /// `helper off`, and one whose `watchMode` stops below tier 2 - keeps neither `remove`
-    /// nor `set helper off` from taking the helper off the server.
+    /// A location on the same account that never starts the helper - one with
+    /// `helper off`, and one whose `watchMode` stops below tier 2 - keeps neither
+    /// `remove` nor `set helper off` from taking the helper off the server.
     ///
     /// `nas` runs the helper. `fqdn` resolves to the same account with `helper off`, and
     /// `sweeper` with `watchMode` `sweep`; neither needs a connection, so both are written
     /// to `config.json` as they stand. `remove nas` takes the binary and its directory.
     /// Put back, as `other` finds it on its first connection, it goes again with `set
     /// other helper off`.
-    @Test func q36ALocationThatNeverRunsTheHelperDoesNotKeepIt() async throws {
+    @Test func aLocationThatNeverRunsTheHelperDoesNotKeepIt() async throws {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
         defer { try? FileManager.default.removeItem(at: resources) }
         let bed = try await Bed(profile: Self.agentKeyOrPasswordProfile(), agentOnlyKey: true) {
@@ -3227,7 +3225,7 @@ extension AgentScenarios.AddFlowScenarios {
         let removed = try await bed.harness.control("remove", ["name": "nas"])
         #expect(
             removed["helperRemoved"] as? [String] == [binary],
-            "Q36: fqdn has the helper off and sweeper never reaches tier 2")
+            "fqdn has the helper off and sweeper never reaches tier 2")
         #expect(removed["helperKept"] as? [[String: String]] == [])
         #expect(!bed.server.exists(directory), "and its directory with it")
 
@@ -3237,18 +3235,18 @@ extension AgentScenarios.AddFlowScenarios {
             "set", ["name": "other", "key": "helper", "value": "off", "verbose": "true"])
         #expect(
             reply["notes"] as? [String] ?? [] == ["Helper files removed: \(binary)"],
-            "Q36: set helper off asks the same question")
+            "set helper off asks the same question")
         #expect(!bed.server.exists(directory))
         #expect(try await bed.locations.map(\.helperRemovalOwed) == [false, false, false])
     }
 }
 
-// MARK: - Q37: `unmount` and the changes not uploaded yet
+// MARK: - `unmount` and the changes not uploaded yet
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q37** - `unmount` is refused while uploads are pending, and with `--force` removes
-    /// the domain and says how many changes it lost.
+    /// `unmount` is refused while uploads are pending, and with `--force` removes the
+    /// domain and says how many changes it lost.
     ///
     /// `docs` is mounted on `nas` with a cached file and an edit the system holds for
     /// upload. Removing the domain drops both, as the system's remove-all mode does
@@ -3256,7 +3254,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// its domain, its runtime, the cached file and the edit. `unmount docs --force`
     /// removes the domain, and the warning the CLI prints with no `-v` says one change was
     /// lost. With nothing pending, `unmount` warns of nothing.
-    @Test func q37AnUnmountIsRefusedWhileUploadsArePending() async throws {
+    @Test func anUnmountIsRefusedWhileUploadsArePending() async throws {
         let (bed, docs) = try await Self.mountedWithAnEdit()
         defer { bed.tearDown() }
         let manager = bed.harness.manager
@@ -3272,7 +3270,7 @@ extension AgentScenarios.AddFlowScenarios {
         var refusal = ""
         do {
             _ = try await bed.harness.control("unmount", ["name": "docs"])
-            Issue.record("Q37: a pending edit must refuse an unmount")
+            Issue.record("a pending edit must refuse an unmount")
         } catch {
             refusal = error.localizedDescription
         }
@@ -3280,8 +3278,8 @@ extension AgentScenarios.AddFlowScenarios {
             refusal
                 == "docs has changes that are not uploaded yet, which unmounting it would "
                 + "drop. Wait, or pass --force.")
-        #expect(try await bed.locations == [docs], "Q37: docs is still mounted")
-        #expect(!Self.touchesADomain(replica.calls), "Q37: its domain was left alone")
+        #expect(try await bed.locations == [docs], "docs is still mounted")
+        #expect(!Self.touchesADomain(replica.calls), "its domain was left alone")
         #expect(await manager.startedRuntime(locationID: docs.id) === runtime)
         #expect(await cacheAndEdit() == [["notes-item"], ["edit-item"]])
 
@@ -3292,26 +3290,26 @@ extension AgentScenarios.AddFlowScenarios {
                 "unmount removes the File Provider domain, and 1 change(s) not uploaded yet "
                     + "are lost."
             ],
-            "Q37: the CLI prints what was lost with no -v")
+            "the CLI prints what was lost with no -v")
         #expect(try await bed.locations.map(\.mounted) == [false])
-        #expect(try await replica.domains().isEmpty, "Q37: the domain went")
-        #expect(await cacheAndEdit() == [[], []], "Q37: the cache and the edit with it")
+        #expect(try await replica.domains().isEmpty, "the domain went")
+        #expect(await cacheAndEdit() == [[], []], "the cache and the edit with it")
         #expect(await manager.startedRuntime(locationID: docs.id) == nil)
 
         _ = try await bed.harness.control("mount", ["name": "docs"])
         let quiet = try await bed.harness.control("unmount", ["name": "docs"])
         #expect(
             (quiet["warnings"] as? [String])?.isEmpty == true,
-            "Q37: with nothing pending there is nothing to warn of")
+            "with nothing pending there is nothing to warn of")
     }
 }
 
-// MARK: - Q38: a `pins.json` that cannot be written
+// MARK: - A `pins.json` that cannot be written
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q38** - a `pins.json` that cannot be written is logged once and shown by
-    /// `status`, and the next eviction pass or marker change writes it again.
+    /// A `pins.json` that cannot be written is logged once and shown by `status`, and
+    /// the next eviction pass or marker change writes it again.
     ///
     /// The file is the copy the reconcile walk takes the pin markers from after a restore
     /// (docs/design/pinning.md), so a write that fails must not go unnoticed. With a
@@ -3322,7 +3320,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// pass writes the file and `status` is clear. Blocked again, `unpin nas Documents`
     /// cannot write it, and the `pin` of `Documents/Reports` once it is free writes the
     /// whole list, which no longer has `Documents`.
-    @Test func q38APinsCopyThatCannotBeWrittenIsShownAndWrittenAgain() async throws {
+    @Test func aPinsCopyThatCannotBeWrittenIsShownAndWrittenAgain() async throws {
         let capture = LogCapture()
         capture.install()
         defer { capture.uninstall() }
@@ -3354,45 +3352,45 @@ extension AgentScenarios.AddFlowScenarios {
 
         try block()
         _ = try await harness.control("pin", ["name": "nas", "path": "Documents"])
-        let failed = try #require(try await pinsCopy(), "Q38: status shows the failed write")
+        let failed = try #require(try await pinsCopy(), "status shows the failed write")
         let since = try #require(failed["since"] as? Double)
         #expect((failed["error"] as? String)?.isEmpty == false)
 
         harness.clock.advance(300)
-        _ = await evictor.runPass(reason: "q38")
+        _ = await evictor.runPass(reason: "pins copy")
         #expect(
             try await pinsCopy()?["since"] as? Double == since,
-            "Q38: a pass that fails again keeps the time the failure started")
+            "a pass that fails again keeps the time the failure started")
         // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture.
         #if !canImport(os)
             let errors = capture.messages(category: Log.Category.agent, level: .error)
                 .filter { $0.hasPrefix(id) && $0.contains("pins.json cannot be written") }
-            #expect(errors.count == 1, "Q38: one error line, not one per pass")
+            #expect(errors.count == 1, "one error line, not one per pass")
         #endif
 
         try unblock()
-        _ = await evictor.runPass(reason: "q38")
-        #expect(try await pinsCopy() == nil, "Q38: the pass wrote it, and status is clear")
+        _ = await evictor.runPass(reason: "pins copy")
+        #expect(try await pinsCopy() == nil, "the pass wrote it, and status is clear")
         #expect(try written() == [["Documents", "pinned"]])
 
         try block()
         _ = try await harness.control("unpin", ["name": "nas", "path": "Documents"])
-        #expect(try await pinsCopy() != nil, "Q38: the unpin could not write it")
+        #expect(try await pinsCopy() != nil, "the unpin could not write it")
         try unblock()
         _ = try await harness.control("pin", ["name": "nas", "path": "Documents/Reports"])
-        #expect(try await pinsCopy() == nil, "Q38: the next marker change wrote it")
+        #expect(try await pinsCopy() == nil, "the next marker change wrote it")
         #expect(
             try written() == [["Documents/Reports", "pinned"]],
-            "Q38: the whole list, without the marker the failed write had to drop")
+            "the whole list, without the marker the failed write had to drop")
     }
 }
 
-// MARK: - Q39: what a server move keeps of the index
+// MARK: - What a server move keeps of the index
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q39** - a `set` that moves the server drops the old server's rows and keeps every
-    /// pin marker, waiting for its path.
+    /// A `set` that moves the server drops the old server's rows and keeps every pin
+    /// marker, waiting for its path.
     ///
     /// `docs` is mounted on `nas` with `projects` pinned, `projects/skip` excluded inside
     /// it, and `gone`, `away` and `made` pinned. Those three are taken off the server, and
@@ -3404,7 +3402,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// the root set, and still in `pins.json`. `gone` comes back with the listing that
     /// finds it on the server again, `unpin docs away` takes `away`, and a folder created
     /// at `made` from the Mac is a new item with no marker.
-    @Test func q39AServerMoveKeepsThePinsWaitingForTheirPaths() async throws {
+    @Test func aServerMoveKeepsThePinsWaitingForTheirPaths() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { server in
             server.put("notes.txt")
             server.putDirectory("projects")
@@ -3448,16 +3446,16 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(runtime !== before)
         #expect(
             (try? Data(contentsOf: backup)) != Data("old".utf8),
-            "Q39: the backup of the old server's index went")
+            "the backup of the old server's index went")
 
         // The same files at the new address: the listing of the root took `projects` back.
         let projects = try await runtime.identifier(forPath: "projects")
-        #expect(projects.identifier == identifiers["projects"], "Q39: with its identifier")
+        #expect(projects.identifier == identifiers["projects"], "with its identifier")
         #expect(projects.row.hidden == 0 && projects.row.pinState == 1 && projects.row.kept)
         #expect(
             try await runtime.identifier(forPath: "notes.txt").identifier
                 != identifiers["notes.txt"],
-            "Q39: a row with no marker went with the old server")
+            "a row with no marker went with the old server")
         _ = await runtime.listOne(Data("projects".utf8))
         let skip = try await runtime.identifier(forPath: "projects/skip")
         #expect(skip.identifier == identifiers["projects/skip"])
@@ -3468,14 +3466,14 @@ extension AgentScenarios.AddFlowScenarios {
             let row = try await runtime.identifier(forPath: name).row
             #expect(
                 row.hidden == RowBuilder.hiddenAwaitingPath && row.pinState == 1,
-                "Q39: \(name) waits")
+                "\(name) waits")
         }
         let status = try await harness.control("status", ["name": "docs"])
         let statusRow = try #require((status["locations"] as? [[String: Any]])?.first)
         #expect(
             (statusRow["notShown"] as? [[String: Any]] ?? [])
                 .compactMap { $0["path"] as? String }.sorted() == ["away", "gone", "made"],
-            "Q39: status names them")
+            "status names them")
         let roots = try await runtime.currentRootSet().entries.map {
             String(decoding: $0.path, as: UTF8.self)
         }
@@ -3485,7 +3483,7 @@ extension AgentScenarios.AddFlowScenarios {
                 ["away", "pinned"], ["gone", "pinned"], ["made", "pinned"],
                 ["projects", "pinned"], ["projects/skip", "excluded"],
             ],
-            "Q39: pins.json keeps every marker")
+            "pins.json keeps every marker")
 
         // `gone` is on the server again, and the next listing of the root takes it back.
         bed.server.putDirectory("gone")
@@ -3511,15 +3509,15 @@ extension AgentScenarios.AddFlowScenarios {
             try written() == [
                 ["gone", "pinned"], ["projects", "pinned"], ["projects/skip", "excluded"],
             ],
-            "Q39: pins.json lost the two markers that went")
+            "pins.json lost the two markers that went")
     }
 }
 
-// MARK: - Q40: what a server move forgets of capabilities.json
+// MARK: - What a server move forgets of capabilities.json
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q40** - a server move forgets what the old server answered.
+    /// A server move forgets what the old server answered.
     ///
     /// `docs` runs on a server that allows ten sessions, which caches a full channel
     /// budget, a probe and the free space in `capabilities.json`, beside the version the
@@ -3529,7 +3527,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// connection probes the budget and runs on two channels. A full budget kept from the
     /// old server would be taken on trust as soon as the bulk channel opened, which two
     /// sessions allow.
-    @Test func q40AServerMoveForgetsWhatTheOldServerAnswered() async throws {
+    @Test func aServerMoveForgetsWhatTheOldServerAnswered() async throws {
         let clock = VirtualAgentClock()
         let host = FakeRemoteHost(profile: .debian, clock: clock)
         let bed = try await Bed(profile: Self.passwordProfile(), host: host, clock: clock)
@@ -3544,7 +3542,7 @@ extension AgentScenarios.AddFlowScenarios {
         let cache = harness.capabilityCache
         #expect(
             cache.channelBudget(locationID: docs.id) == .unrestricted,
-            "Q40: ten sessions are a full budget")
+            "ten sessions are a full budget")
         #expect(cache.read(locationID: docs.id)["probe"] != nil)
         #expect(cache.read(locationID: docs.id)["freeSpace"] != nil)
         let version = try #require(cache.serverVersion(locationID: docs.id))
@@ -3557,34 +3555,34 @@ extension AgentScenarios.AddFlowScenarios {
             bed, "host", "alec@den:2201",
             ScriptedTerminal([.init(match: "alec@den's password: ", answer: "den-password")]))
         let left = cache.read(locationID: docs.id).keys.sorted()
-        #expect(left == ["serverVersion"], "Q40: nothing the old server answered is left: \(left)")
+        #expect(left == ["serverVersion"], "nothing the old server answered is left: \(left)")
         #expect(
             cache.serverVersion(locationID: docs.id) == version,
-            "Q40: the version is the one the move's collect connection read")
+            "the version is the one the move's collect connection read")
 
         _ = try await harness.control("mount", ["name": "docs"])
         let runtime = try #require(await harness.manager.startedRuntime(locationID: docs.id))
         let budget = await runtime.statusFacts().channelBudget
         #expect(
             budget.concurrentChannels == 2,
-            "Q40: the new server's budget is probed, not believed: \(budget.concurrentChannels)")
+            "the new server's budget is probed, not believed: \(budget.concurrentChannels)")
         #expect(cache.channelBudget(locationID: docs.id)?.concurrentChannels == 2)
     }
 }
 
-// MARK: - Q43: a probe that writes nothing
+// MARK: - A probe that writes nothing
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q43** - the server probe of a location that does not run the helper is not asked
-    /// to test the helper's directory, which is the one thing the probe writes.
+    /// The server probe of a location that does not run the helper is not asked to test
+    /// the helper's directory, which is the one thing the probe writes.
     ///
     /// `docs` is added on a server whose probe the agent runs for real: it runs the helper,
     /// so its probe tests the directory, and this build ships no helper, so nothing is
     /// deployed and no directory is left on the server. `set docs helper off` restarts the
     /// connection with a probe that tests nothing; `helper on` tests again, and
     /// `watch-mode sweep`, which never reaches the helper, does not.
-    @Test func q43AProbeWritesNothingForALocationThatDoesNotRunTheHelper() async throws {
+    @Test func aProbeWritesNothingForALocationThatDoesNotRunTheHelper() async throws {
         let clock = VirtualAgentClock()
         let host = FakeRemoteHost(profile: .debian, clock: clock)
         let bed = try await Bed(profile: Self.passwordProfile(), host: host, clock: clock)
@@ -3594,7 +3592,7 @@ extension AgentScenarios.AddFlowScenarios {
             ScriptedTerminal([.init(match: "password", answer: "testbed-password")]),
             nickname: "docs", remotePath: host.root)
         #expect(!host.probeChecks.isEmpty && host.probeChecks.allSatisfy { $0 })
-        #expect(host.sftp.node(host.cacheDirectory) == nil, "Q43: nothing was deployed")
+        #expect(host.sftp.node(host.cacheDirectory) == nil, "nothing was deployed")
 
         for (key, value, checks) in [
             ("helper", "off", false), ("helper", "on", true), ("watch-mode", "sweep", false),
@@ -3604,26 +3602,26 @@ extension AgentScenarios.AddFlowScenarios {
             let probes = Array(host.probeChecks.dropFirst(before))
             #expect(
                 !probes.isEmpty && probes.allSatisfy { $0 == checks },
-                "Q43: after \(key) \(value) the probe \(checks ? "tests" : "does not test") the directory: \(probes)")
-            #expect(host.sftp.node(host.cacheDirectory) == nil, "Q43: after \(key) \(value)")
+                "after \(key) \(value) the probe \(checks ? "tests" : "does not test") the directory: \(probes)")
+            #expect(host.sftp.node(host.cacheDirectory) == nil, "after \(key) \(value)")
         }
         #expect(host.unrecognisedScripts.isEmpty)
     }
 }
 
-// MARK: - Q42: a server move and the removal `helper off` owes
+// MARK: - A server move and the removal `helper off` owes
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q42** - a server move clears the helper removal the location owes the old server.
+    /// A server move clears the helper removal the location owes the old server.
     ///
     /// `docs` on `nas` turns its helper off while unmounted, which leaves the binary in
-    /// `~/.cache/sshdrive` and saves the removal it owes (Q35). `set docs host
-    /// alec@den:2201` moves it: the debt goes in the same save, and `set -v` says the
-    /// helper stays on `alec@nas:2201` in the directory the last probe of `nas` named, as
-    /// `remove` says of a location that is not connected. Mounted again, the location's
-    /// first connection reaches the same disk in this bed, and removes nothing from it.
-    @Test func q42AServerMoveLeavesTheHelperTheOldServerIsOwed() async throws {
+    /// `~/.cache/sshdrive` and saves the removal it owes. `set docs host alec@den:2201`
+    /// moves it: the debt goes in the same save, and `set -v` says the helper stays on
+    /// `alec@nas:2201` in the directory the last probe of `nas` named, as `remove` says
+    /// of a location that is not connected. Mounted again, the location's first
+    /// connection reaches the same disk in this bed, and removes nothing from it.
+    @Test func aServerMoveLeavesTheHelperTheOldServerIsOwed() async throws {
         let resources = try AgentScenarios.LifecycleScenarios.helperResources()
         defer { try? FileManager.default.removeItem(at: resources) }
         let bed = try await Bed(profile: Self.passwordProfile()) { $0.put("notes.txt") }
@@ -3663,11 +3661,11 @@ extension AgentScenarios.AddFlowScenarios {
             notes.contains(
                 "Helper kept for docs on alec@nas:2201 in \(directory) "
                     + "(not connected, so its server was not checked)"),
-            "Q42: set -v says where the old server keeps the helper: \(notes)")
+            "set -v says where the old server keeps the helper: \(notes)")
         let configURL = try bed.harness.environment.container.configURL()
         #expect(
             try ConfigStore(url: configURL).load().locations.map(\.helperRemovalOwed) == [false],
-            "Q42: the debt went with the move, in config.json")
+            "the debt went with the move, in config.json")
         #expect(bed.server.exists("\(directory)/\(binary)"))
 
         bed.harness.replica.resetCalls()
@@ -3678,16 +3676,16 @@ extension AgentScenarios.AddFlowScenarios {
         await bed.harness.settle(timeoutSeconds: 0.5) { false }
         #expect(
             bed.server.exists("\(directory)/\(binary)"),
-            "Q42: the new server was asked to remove nothing for the old one")
+            "the new server was asked to remove nothing for the old one")
         #expect(try await bed.locations.map(\.helperRemovalOwed) == [false])
     }
 }
 
-// MARK: - Q44: what `pins` and `debug policy` say of a marker that waits
+// MARK: - What `pins` and `debug policy` say of a marker that waits
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q44** - `pins` says a marker waits for its path, and `debug policy` changes one.
+    /// `pins` says a marker waits for its path, and `debug policy` changes one.
     ///
     /// `docs` on `nas` pins `projects`, the 4 KB file `big.bin` and `keep`, and excludes
     /// `projects/skip`. All three pinned paths are taken off the server, and `set docs host
@@ -3697,7 +3695,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// writes `lazy` on `keep` and `inherit` on `big.bin`, which takes that row as `unpin`
     /// would, and says of both that they wait. A pin below the waiting `projects` is
     /// refused with a sentence that says its marker waits.
-    @Test func q44PinsSaysAMarkerWaitsForItsPath() async throws {
+    @Test func pinsSaysAMarkerWaitsForItsPath() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { server in
             server.put("notes.txt")
             server.putDirectory("projects")
@@ -3731,7 +3729,7 @@ extension AgentScenarios.AddFlowScenarios {
         let big = try await runtime.identifier(forPath: "big.bin").row
         #expect(
             big.hidden == RowBuilder.hiddenAwaitingPath && big.size == 4096,
-            "Q44: the waiting row still carries the old server's size")
+            "the waiting row still carries the old server's size")
 
         func entries(_ list: Any?) -> [String: [String: Any]] {
             var out: [String: [String: Any]] = [:]
@@ -3743,10 +3741,10 @@ extension AgentScenarios.AddFlowScenarios {
         let pins = entries(try await harness.control("pins", ["name": "docs"])["pins"])
         #expect(pins.keys.sorted() == ["big.bin", "keep", "projects", "projects/skip"])
         for (path, entry) in pins {
-            #expect(entry["awaitingPath"] as? Bool == true, "Q44: pins says \(path) waits")
+            #expect(entry["awaitingPath"] as? Bool == true, "pins says \(path) waits")
             #expect(
                 entry["files"] as? Int == 0 && entry["bytes"] as? Int64 == 0,
-                "Q44: and counts nothing for \(path): \(entry)")
+                "and counts nothing for \(path): \(entry)")
         }
         let status = try await harness.control("status", ["name": "docs"])
         let statusRow = try #require((status["locations"] as? [[String: Any]])?.first)
@@ -3754,11 +3752,11 @@ extension AgentScenarios.AddFlowScenarios {
         #expect(
             statusPins.keys.sorted() == pins.keys.sorted()
                 && statusPins.values.allSatisfy { $0["awaitingPath"] as? Bool == true },
-            "Q44: status --json carries the same entries")
+            "status --json carries the same entries")
 
         let lazy = try await harness.control(
             "debug.policy", ["name": "docs", "path": "keep", "policy": "lazy"])
-        #expect(lazy["awaitingPath"] as? Bool == true, "Q44: debug policy says keep waits")
+        #expect(lazy["awaitingPath"] as? Bool == true, "debug policy says keep waits")
         let keep = try await runtime.identifier(forPath: "keep").row
         #expect(keep.hidden == RowBuilder.hiddenAwaitingPath && keep.pinState == -1)
         let cleared = try await harness.control(
@@ -3771,22 +3769,22 @@ extension AgentScenarios.AddFlowScenarios {
         var message = ""
         do {
             _ = try await harness.control("pin", ["name": "docs", "path": "projects/a.txt"])
-            Issue.record("Q44: a pin below a waiting folder must be refused")
+            Issue.record("a pin below a waiting folder must be refused")
         } catch {
             message = error.localizedDescription
         }
         #expect(
             message == "projects is not on the server; its pin marker is waiting for it.",
-            "Q44: \(message)")
+            "\(message)")
     }
 }
 
-// MARK: - Q45: a create from the Mac takes a waiting marker once the server has it
+// MARK: - A create from the Mac takes a waiting marker once the server has it
 
 extension AgentScenarios.AddFlowScenarios {
 
-    /// **Q45** - a marker that waits for its path goes only with a create or a move the
-    /// server has made.
+    /// A marker that waits for its path goes only with a create or a move the server
+    /// has made.
     ///
     /// `docs` on `nas` pins `report.txt`, `draft.txt` and `albums/x.jpg`. The three are
     /// taken off the server, `albums` with them, and `set docs host alec@den:2201` moves
@@ -3797,7 +3795,7 @@ extension AgentScenarios.AddFlowScenarios {
     /// rename of `todo.txt` onto `draft.txt` takes that marker, and the folder `photos`
     /// renamed to `albums` takes the one waiting at `albums/x.jpg`, where its own `x.jpg`
     /// lands with its identifier.
-    @Test func q45ACreateTakesAWaitingMarkerOnlyOnceTheServerHasIt() async throws {
+    @Test func aCreateTakesAWaitingMarkerOnlyOnceTheServerHasIt() async throws {
         let bed = try await Bed(profile: Self.passwordProfile()) { server in
             for name in ["notes.txt", "todo.txt", "report.txt", "draft.txt"] { server.put(name) }
             for name in ["albums", "photos"] {
@@ -3840,7 +3838,7 @@ extension AgentScenarios.AddFlowScenarios {
             return row.hidden == RowBuilder.hiddenAwaitingPath && row.pinState == 1
         }
         for path in ["report.txt", "draft.txt", "albums/x.jpg"] {
-            #expect(await waits(path), "Q45: \(path) waits")
+            #expect(await waits(path), "\(path) waits")
         }
 
         // A rename the server refuses: `notes.txt` has gone from it.
@@ -3851,7 +3849,7 @@ extension AgentScenarios.AddFlowScenarios {
                 identifier: notes, changedFields: [.filename], newParentIdentifier: nil,
                 newFilename: "report.txt", newExtendedAttributes: nil, contents: nil)
         }
-        #expect(await waits("report.txt"), "Q45: a refused rename leaves the marker waiting")
+        #expect(await waits("report.txt"), "a refused rename leaves the marker waiting")
 
         // A create the server refuses: the disk is full.
         bed.server.availableBlocks = 0
@@ -3860,9 +3858,9 @@ extension AgentScenarios.AddFlowScenarios {
                 parentIdentifier: IndexWriter.rootIdentifier, filename: "report.txt",
                 isDirectory: false, symlinkTarget: nil,
                 contents: try AgentScenarios.WriteScenarios.handle(
-                    harness, name: "q45-full", bytes: Data("draft one\n".utf8)))
+                    harness, name: "disk-full", bytes: Data("draft one\n".utf8)))
         }
-        #expect(await waits("report.txt"), "Q45: a refused create leaves the marker waiting")
+        #expect(await waits("report.txt"), "a refused create leaves the marker waiting")
         #expect(try written().contains(["report.txt", "pinned"]))
 
         // The same create with room on the disk.
@@ -3871,10 +3869,10 @@ extension AgentScenarios.AddFlowScenarios {
             parentIdentifier: IndexWriter.rootIdentifier, filename: "report.txt",
             isDirectory: false, symlinkTarget: nil,
             contents: try AgentScenarios.WriteScenarios.handle(
-                harness, name: "q45-room", bytes: Data("draft one\n".utf8)))
+                harness, name: "disk-room", bytes: Data("draft one\n".utf8)))
         let reportRow = try await runtime.identifier(forPath: "report.txt").row
         #expect(reportRow.identifier == report.identifier)
-        #expect(reportRow.hidden == 0 && reportRow.pinState == 0, "Q45: a new item, no marker")
+        #expect(reportRow.hidden == 0 && reportRow.pinState == 0, "a new item, no marker")
 
         // A rename the server makes takes the marker at its destination.
         let todo = try await runtime.identifier(forPath: "todo.txt").identifier
@@ -3894,8 +3892,8 @@ extension AgentScenarios.AddFlowScenarios {
         let landed = try await runtime.identifier(forPath: "albums/x.jpg").row
         #expect(
             landed.identifier == inside && landed.hidden == 0 && landed.pinState == 0,
-            "Q45: the moved file took the waiting row's place")
-        #expect(try written().isEmpty, "Q45: pins.json lost the three markers that went")
+            "the moved file took the waiting row's place")
+        #expect(try written().isEmpty, "pins.json lost the three markers that went")
     }
 }
 
@@ -3908,8 +3906,10 @@ extension AgentScenarios.AddFlowScenarios {
     /// The narration is written in the agent and relayed to the terminal, so the agent is
     /// the only place that can hold it back; the CLI's `-v` reaches it as the `verbose`
     /// argument. What the flag does **not** touch is anything the user has to read: the
-    /// prompts of docs/design/secrets.md, and the notes `AddFlow` makes when an attempt fails and
-    /// another is tried, which `q9` asserts arrive with no flag at all.
+    /// prompts of docs/design/secrets.md, and the notes `AddFlow` makes when an attempt
+    /// fails and another is tried, which
+    /// `theCollectConnectionRunsIdentityAgentNoneFirstAndAtThreeHundredSeconds` asserts
+    /// arrive with no flag at all.
     @Test func addNarratesOnlyUnderVerbose() async throws {
         let bed = try await Bed(profile: .debian) { server in
             server.put("notes.txt", contents: Data("hello".utf8))

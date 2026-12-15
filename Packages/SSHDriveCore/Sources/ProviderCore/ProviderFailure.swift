@@ -7,28 +7,30 @@ import XPCProtocols
 /// **Which error** is a rule, not an adapter detail. Answering `.serverUnreachable` from
 /// the working set for any reader it cannot use is enough to take a mount's change stream
 /// out for tens of minutes, because fileproviderd throttles a change enumeration that keeps
-/// failing (`MQ-005`). Every rule about which error to return is a rule about
-/// `ProviderFailure`, and each case carries the Apple domain and code the adapter must
-/// produce, so a drift is one assert away in `MirroredProviderConstantsTests`.
+/// failing. Every rule about which error to return is a rule about `ProviderFailure`, and
+/// each case carries the Apple domain and code the adapter must produce, so a drift is one
+/// assert away in `MirroredProviderConstantsTests`.
 public enum ProviderFailure: Error, Equatable, Hashable, Sendable {
     /// The one honest "there is nothing to say": the agent could not be reached at all.
-    /// Never for a reader that is merely not ready - see `MQ-005`.
+    /// Never for a reader that is merely not ready: fileproviderd throttles a change
+    /// enumeration that keeps failing, and the throttle stops server-side changes
+    /// reaching Finder.
     case serverUnreachable
     /// A real answer about a real identifier. From `item(for:)` the system deletes the
-    /// user's file (`MQ-011`), so it is never the answer to a reader that failed.
+    /// user's file, so it is never the answer to a reader that failed.
     case noSuchItem
     /// The remote state moved, a held deletion, a refusal we cannot express otherwise.
     case cannotSynchronize
     /// The anchor the system holds is older than the oldest row we still have; it re-asks
-    /// from a fresh one (`MQ-006`).
+    /// from a fresh one.
     case syncAnchorExpired
-    /// The name is taken. Retried for ever with no alert (`MQ-014`), so it is only ever
-    /// the answer where the name is about to free itself.
+    /// The name is taken. Retried for ever with no alert, so it is only ever the answer
+    /// where the name is about to free itself.
     case filenameCollision
     case notAuthenticated
     case insufficientQuota
     /// `-2008`: refused for a pending upload and for a kept item alike, so the code says
-    /// nothing about why (`MQ-018`).
+    /// nothing about why.
     case nonEvictable
     /// A delete the agent will not perform - a non-empty directory the system did not ask
     /// to remove recursively (docs/design/writes.md).
@@ -37,8 +39,8 @@ public enum ProviderFailure: Error, Equatable, Hashable, Sendable {
     /// `NSCocoaErrorDomain` / `NSFeatureUnsupportedError`. The trash contract
     /// (docs/design/names-and-attributes.md): answering `.noSuchItem` to
     /// `enumerator(for: .trashContainer)` makes the system delete, fail, re-materialize
-    /// and ask again for ever (`MQ-009`), while this one makes it give up after two
-    /// attempts and remove `.Trash` (`MQ-010`).
+    /// and ask again for ever, while this one makes it give up after two attempts and
+    /// remove `.Trash`.
     case featureUnsupported
 
     /// The error domain the adapter must raise this in.

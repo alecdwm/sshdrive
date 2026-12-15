@@ -4,7 +4,8 @@ import ProviderCore
 
 /// What the model saw itself do. The journal is one of the assertions a scenario has: not
 /// only "did the row reach the replica" but "how many times was the extension asked", which
-/// is how `MQ-001` and `MQ-003` are tested at all.
+/// is how "a folder is enumerated once, ever" and "every working-set signal starts a fresh
+/// extension instance" are tested at all.
 public enum ModelCall: Equatable, Sendable {
     case instanceLaunched(Int)
     case instanceInvalidated
@@ -16,28 +17,28 @@ public enum ModelCall: Equatable, Sendable {
     case itemFor(String)
     case enumerationFailed(String)
     case trashEnumeratorRefused(String)
-    /// The system was told the error is resolved and lifted the backoff (`MQ-037`).
+    /// The system was told the error is resolved and lifted the backoff.
     case signalErrorResolved
     case disconnect
     case reconnect
     /// A working-set signal that never reached the extension because the domain's
-    /// fetch-event stream was throttled (`MQ-005`). This is the shipped symptom.
+    /// fetch-event stream was throttled. This is the shipped symptom.
     case signalDroppedByThrottle
-    /// One offer of a queued write, on the fresh instance `MQ-003` gives it.
+    /// One offer of a queued write, on the fresh extension instance the system starts
+    /// for every retry of one.
     case createItem(filename: String, attempt: Int)
     case modifyItem(identifier: String, changedFields: UInt, attempt: Int)
     case deleteItem(identifier: String)
-    /// One `fetchContents`. `MQ-036`: a failed one is never re-issued, so the count of
+    /// One `fetchContents`. The system never re-issues a failed one, so the count of
     /// these per identifier is an assertion in itself.
     case fetchContents(identifier: String, foreground: Bool)
     case evictItem(identifier: String)
-    /// The trash node the system made for itself, and each time it asked us about it
-    /// (`MQ-075`, `MQ-009`, `MQ-010`).
+    /// The trash node the system made for itself, and each time it asked us about it.
     case trashNodeCreated
     case trashRemovedFromMount
-    /// `add(domain)` with an identifier the system already holds (`MQ-051`).
+    /// `add(domain)` with an identifier the system already holds.
     case domainRenamedInPlace(from: String, to: String)
-    /// `reimportItems(below:)` on an item (`MQ-089`).
+    /// `reimportItems(below:)` on an item.
     case reimportItems(below: String)
 }
 
@@ -45,17 +46,19 @@ public enum ModelCall: Equatable, Sendable {
 ///
 /// It owns the domains and their replicas and drives `ProviderCore` through exactly the
 /// protocols `Apps/FileProvider` implements, so a scenario exercises the shipping decision
-/// and not a paraphrase of it. Every rule below cites the quirk id in
-/// `docs/quirks/macos.md` it comes from; a version whose table says otherwise gets the
-/// other behaviour.
+/// and not a paraphrase of it. Every rule below reads its values through a `QuirkID`
+/// constant, one per row of `docs/quirks/macos.md`, and its comment says what macOS does;
+/// a version whose table says otherwise gets the other behaviour.
 public final class FileProviderD {
     public let clock: VirtualClock
     public let quirks: QuirkTable
     public let version: MacOSVersion
     public private(set) var domains: [String: ModelDomain] = [:]
-    /// launchd, the login item and LaunchServices, which is where `MQ-061`, `MQ-062` and
-    /// `MQ-063` live. It is on fileproviderd because the appex it can or cannot find is
-    /// what decides whether a domain comes up at all.
+    /// launchd, the login item and LaunchServices: a quarantined bundle's plugin left
+    /// unregistered, a `register()` that does not repair a replaced bundle, and an
+    /// `unregister()` that returns before launchd drops the job. It is on fileproviderd
+    /// because the appex it can or cannot find is what decides whether a domain comes up
+    /// at all.
     public let launchd: Launchd
 
     public init(macOS version: MacOSVersion = .v26_4, clock: VirtualClock = VirtualClock()) {
@@ -65,8 +68,9 @@ public final class FileProviderD {
         self.launchd = Launchd(clock: clock, quirks: self.quirks)
     }
 
-    /// What `add(domain)` can answer with. `MQ-052`'s 4099 is the case where the call
-    /// reports a failure the domain list contradicts.
+    /// What `add(domain)` can answer with. A 4099 reported after the call has landed
+    /// (measured on macOS 26.4, 2026-09-05) is the case where the call reports a
+    /// failure the domain list contradicts.
     public struct DomainError: Error, Equatable {
         public let domain: String
         public let code: Int
@@ -83,30 +87,29 @@ public final class FileProviderD {
         }
     }
 
-    /// Staged by a scenario: the next `addDomain` reports this even though it worked
-    /// (`MQ-052`).
+    /// Staged by a scenario: the next `addDomain` reports this even though it worked.
     public var nextAddReportsError: DomainError?
 
     /// `add(domain)`. The system creates the domain, launches a provider instance and asks
     /// the working-set enumerator for the anchor it should start from, and it creates the
-    /// trash node and asks about it (`MQ-075`, `MQ-009`, `MQ-010`).
+    /// trash node and asks about it.
     @discardableResult
     public func addDomain(
         identifier: String, displayName: String, supportsSyncingTrash: Bool? = nil,
         makeProvider: @escaping (ModelDomain) -> ProviderService
     ) throws -> ModelDomain {
-        // `MQ-061`: with no plugin registered the appex does not exist as far as
-        // fileproviderd is concerned, and the domain is refused before anything of ours
-        // is asked anything.
+        // With no plugin registered the appex does not exist as far as
+        // fileproviderd is concerned, and the domain is refused before anything of
+        // ours is asked anything.
         guard launchd.providerPluginIsRegistered else {
             throw DomainError(
                 domain: "NSFileProviderErrorDomain", code: -2001,
                 message: "The File Provider extension could not be found (underlying FP -2014).",
                 landedAnyway: false)
         }
-        // `MQ-051`: the same identifier with a new display name renames the domain in
-        // place. Nothing about the replica moves - not the materialized set, not the
-        // pending writes, not one byte on disk.
+        // The same identifier with a new display name renames the domain in place.
+        // Nothing about the replica moves - not the materialized set, not the pending
+        // writes, not one byte on disk.
         if let existing = domains[identifier] {
             if existing.displayName != displayName {
                 existing.rename(to: displayName)
@@ -132,7 +135,7 @@ public final class FileProviderD {
     }
 
     /// Re-reading the domain list, which is the only way to tell a 4099 that landed from
-    /// one that did not (`MQ-052`).
+    /// one that did not.
     public func domainList() -> [String] { domains.keys.sorted() }
 
     public func domain(_ identifier: String) -> ModelDomain {
@@ -148,37 +151,37 @@ public final class FileProviderD {
 /// One domain: its replica, its provider instances, its anchors and its throttle.
 public final class ModelDomain: ProviderDomainSignalling {
     public let identifier: String
-    /// `MQ-050`: the bare nickname. The mount directory and the sidebar label are derived
-    /// from it and nowhere else, which is why a nickname that repeats the app name
-    /// stutters. `MQ-051` moves it in place.
+    /// The bare nickname. The mount directory and the sidebar label are derived from it
+    /// and nowhere else, which is why a nickname that repeats the app name stutters. An
+    /// `add(domain)` with the same identifier and a new name renames it in place.
     public private(set) var displayName: String
     public let replica = Replica()
     let clock: VirtualClock
     let quirks: QuirkTable
     private let makeProvider: (ModelDomain) -> ProviderService
 
-    /// What the domain was added with. `MQ-008`: it defaults to YES, and `B2` is the
-    /// finding that setting it to NO changes nothing the model can see - the trash node
-    /// is created and asked about either way.
+    /// What the domain was added with. It defaults to YES, and setting it to NO changes
+    /// nothing the model can see - the trash node is created and asked about either way
+    /// (`testTheFlagAloneDoesNotStopTheTrashBeingCreatedOrAsked`).
     public let supportsSyncingTrash: Bool
 
     /// Finder, the user.
     public private(set) lazy var finder = Finder(domain: self)
 
-    // MARK: The write queue (`MQ-035`, `MQ-014`, `MQ-003`)
+    // MARK: The write queue
 
     public internal(set) var queued: [PendingWrite] = []
     /// Writes that failed `.cannotSynchronize`, held until the provider signals that
-    /// error resolved (`MQ-087`).
+    /// error resolved.
     public internal(set) var throttledWrites: [PendingWrite] = []
-    /// Containers whose listing failed `.cannotSynchronize`, held the same way (`MQ-087`).
+    /// Containers whose listing failed `.cannotSynchronize`, held the same way.
     public internal(set) var heldListings: [ProviderItemIdentifier] = []
     var nextWriteSequence = 0
     var nextLocalIdentifier = 0
     /// Every offer of every write, in order, for a scenario to read the schedule off.
     public internal(set) var writeOffers: [WriteOffer] = []
 
-    // MARK: Reimports (`MQ-089`)
+    // MARK: Reimports
 
     /// The items a reimport has still to offer, by the identifier the replica held each
     /// under when the reimport started.
@@ -187,33 +190,33 @@ public final class ModelDomain: ProviderDomainSignalling {
     /// it, so the listing that ends the reimport starts in the right place.
     var reimportTops: [ProviderItemIdentifier] = []
 
-    // MARK: Downloads (`MQ-031`, `MQ-032`, `MQ-036`)
+    // MARK: Downloads
 
     public internal(set) var fetchesInFlight = 0
     public var peakFetchesInFlight = 0
-    /// Every batch boundary the eager pass produced, so `G8` can assert "strict batches of
-    /// six, never seven".
+    /// Every batch boundary the eager pass produced, so a scenario can assert "strict
+    /// batches of six, never seven".
     public internal(set) var fetchBatchSizes: [Int] = []
     public internal(set) var fetchesIssued: [ProviderItemIdentifier] = []
     public internal(set) var fetchFailures: [ProviderItemIdentifier] = []
     var eagerQueue: [ProviderItemIdentifier] = []
     var eagerBatchOutstanding = 0
 
-    // MARK: Eviction (`MQ-017`-`MQ-021`, `MQ-033`, `MQ-034`)
+    // MARK: Eviction
 
     /// The identifiers whose `modifyItem` reply the system is still finishing, which is
-    /// what refuses the eviction issued straight after one (`MQ-017`).
+    /// what refuses the eviction issued straight after one.
     var settlingAfterModify: Set<ProviderItemIdentifier> = []
     /// When the last pin was removed, for the 5-10 s window in which the system has not
-    /// re-read the rows whose policy changed (`MQ-034`).
+    /// re-read the rows whose policy changed.
     public internal(set) var lastUnpinAt: Double?
     public internal(set) var evictionAttempts: [(identifier: ProviderItemIdentifier, outcome: EvictionOutcome)] = []
 
-    // MARK: The trash (`MQ-075`, `MQ-009`, `MQ-010`)
+    // MARK: The trash
 
     public internal(set) var trash = TrashNode()
     /// Answers the trash question with this instead of asking the provider. A model seam
-    /// for `B1`'s bite-proof and nothing else.
+    /// for proving the trash scenarios fail against a wrong answer, and nothing else.
     public var trashAnswerOverride: ProviderFailure?
 
     /// The live extension instance, or nil between a teardown and the next call.
@@ -226,25 +229,26 @@ public final class ModelDomain: ProviderDomainSignalling {
     /// invents one - every value here came out of the provider.
     public private(set) var anchors: [String: ProviderSyncAnchor] = [:]
 
-    /// `MQ-001`: a folder is enumerated once, ever. This is the set that makes it so.
+    /// A folder is enumerated once, ever. This is the set that makes it so.
     public internal(set) var enumeratedContainers: Set<ProviderItemIdentifier> = []
 
     public private(set) var throttle: ErrorThrottle
     private var throttledUntil: Double?
 
-    /// How many times the provider has answered "nothing has changed since the anchor you
-    /// hold" (`MQ-004`). It must stay at zero: that answer is read as "up to date" and the
+    /// How many times the provider has answered "nothing has changed since the anchor
+    /// you hold". It must stay at zero: that answer is read as "up to date" and the
     /// change is dropped.
     public private(set) var emptyChangeSetsAtHeldAnchor = 0
 
-    /// Whether the domain is disconnected (`MQ-040`); the extension can put it here
-    /// itself and only a reconnect or a re-launch lifts it (`MQ-074`).
+    /// Whether the domain is disconnected; the extension can put it here itself and
+    /// only a reconnect or a re-launch lifts it.
     public private(set) var isDisconnected = false
     public private(set) var disconnectReason: String?
 
     /// A test seam of the **model**, not of the product: it lets a scenario hand
     /// fileproviderd a working-set enumerator other than the shipping one, which is how
-    /// `A2` proves it bites by driving the 0.1.2 logic through the same model.
+    /// the `.serverUnreachable` storm scenario proves it bites by driving the 0.1.2
+    /// logic through the same model.
     public var workingSetEnumeratorOverride: ((ProviderService) -> ProviderEnumerating)?
 
     public static let workingSetEnumeratorKey = "workingSet"
@@ -267,10 +271,10 @@ public final class ModelDomain: ProviderDomainSignalling {
 
     // MARK: Instances
 
-    /// `MQ-003`: the system launches a **fresh** extension instance for every working-set
-    /// signal, and an `indexReady` lands in the same millisecond as each call. Modelling
-    /// this is what makes the readiness race real rather than theoretical: an instance
-    /// never gets to learn anything from the one before it.
+    /// The system launches a **fresh** extension instance for every working-set signal,
+    /// and an `indexReady` lands in the same millisecond as each call. Modelling this is
+    /// what makes the readiness race real rather than theoretical: an instance never gets
+    /// to learn anything from the one before it.
     @discardableResult
     public func launchInstance() -> ProviderService {
         if let existing = provider {
@@ -286,8 +290,8 @@ public final class ModelDomain: ProviderDomainSignalling {
         return service
     }
 
-    /// `MQ-073`: the system kills an idle instance, and the XPC connection invalidates as
-    /// part of that teardown - which an invalidation handler must not read as "the agent
+    /// The system kills an idle instance, and the XPC connection invalidates as part
+    /// of that teardown - which an invalidation handler must not read as "the agent
     /// has gone".
     public func killIdleInstance() {
         provider?.invalidate()
@@ -302,19 +306,18 @@ public final class ModelDomain: ProviderDomainSignalling {
 
     // MARK: Start
 
-    /// `MQ-051`: a rename in place. The mount directory moves and nothing else does.
+    /// A rename in place. The mount directory moves and nothing else does.
     func rename(to newName: String) {
         calls.append(.domainRenamedInPlace(from: displayName, to: newName))
         displayName = newName
     }
 
-    /// Where the domain is mounted, derived from the display name and nothing else
-    /// (`MQ-050`).
+    /// Where the domain is mounted, derived from the display name and nothing else.
     public var mountDirectoryName: String {
         "SSHDrive-" + displayName.replacingOccurrences(of: " ", with: "")
     }
 
-    /// What the Finder sidebar reads (`MQ-050`).
+    /// What the Finder sidebar reads.
     public var sidebarLabel: String { "SSH Drive - " + displayName }
 
     func start() {
@@ -327,9 +330,9 @@ public final class ModelDomain: ProviderDomainSignalling {
             self?.anchors[Self.workingSetEnumeratorKey] = anchor ?? ProviderSyncAnchor("0")
         }
         clock.drain()
-        // `MQ-075`: the system makes the trash node itself at `add(domain)` time and then
-        // asks the extension for its children - whatever `supportsSyncingTrash` said
-        // (`MQ-008`, and `B2` is that the flag alone changes nothing).
+        // The system makes the trash node itself at `add(domain)` time and then asks the
+        // extension for its children - whatever `supportsSyncingTrash` said (and the flag
+        // alone changes nothing).
         createTrashNodeAndAsk()
     }
 
@@ -341,9 +344,10 @@ public final class ModelDomain: ProviderDomainSignalling {
 
     // MARK: Enumeration
 
-    /// Finder showing a folder. `MQ-001`: the first view is one `enumerateItems`; every
-    /// later view, and a remote change landing while the window is open, is served from
-    /// the replica and reaches the extension not at all (`MQ-039`).
+    /// Finder showing a folder. A folder is enumerated once, ever (measured on macOS
+    /// 26.4, 2026-09-04): the first view is one `enumerateItems`; every later view, and
+    /// a remote change landing while the window is open, is served from the replica and
+    /// reaches the extension not at all.
     public func openFolder(_ container: ProviderItemIdentifier = .rootContainer) {
         guard !enumeratedContainers.contains(container) else { return }
         enumeratedContainers.insert(container)
@@ -370,7 +374,7 @@ public final class ModelDomain: ProviderDomainSignalling {
                 }
                 self.heldListings.removeAll { $0 == container }
                 // The container enumerator is given an anchor of its own, which the system
-                // holds and, in practice, never comes back with (`MQ-001`).
+                // holds and, in practice, never comes back with.
                 self.calls.append(.currentSyncAnchor(enumerator: container.rawValue))
                 enumerator.currentSyncAnchor { anchor in
                     self.anchors[container.rawValue] = anchor ?? ProviderSyncAnchor("0")
@@ -379,9 +383,10 @@ public final class ModelDomain: ProviderDomainSignalling {
             onFailure: { [weak self] failure in
                 guard let self else { return }
                 self.calls.append(.enumerationFailed(String(describing: failure)))
-                // `MQ-087`: a listing that fails `.cannotSynchronize` is not asked for again,
-                // by a signal, a new instance or time, until the provider signals that error
-                // resolved. confidence: measured on 27.2 alone.
+                // A listing that fails `.cannotSynchronize` is not asked for
+                // again, by a signal, a new instance or time, until the provider
+                // signals that error resolved. confidence: measured on macOS 27.2
+                // alone (2026-12-08).
                 if failure == .cannotSynchronize,
                     self.quirks.bool(.cannotSynchronizeIsHeldUntilSignalled),
                     !self.heldListings.contains(container)
@@ -389,16 +394,16 @@ public final class ModelDomain: ProviderDomainSignalling {
                     self.heldListings.append(container)
                 }
             })
-        // `MQ-007`: the system does not time out an enumerateItems held the full 60 s, it
-        // takes the answer, and it leaves the extension process running. The model has no
-        // timeout at all and never tears the instance down for a slow call - which is the
+        // The system does not time out an enumerateItems held the full 60 s, it takes the
+        // answer, and it leaves the extension process running. The model has no timeout
+        // at all and never tears the instance down for a slow call - which is the
         // assertion, not a tolerance.
         enumerator.enumerateItems(for: observer, startingAt: page)
         clock.drain()
     }
 
-    /// One retry of a held listing, from its first page (`MQ-087`). A failure holds it
-    /// again and a listing that finishes takes it out of the pending set.
+    /// One retry of a held listing, from its first page. A failure holds it again and
+    /// a listing that finishes takes it out of the pending set.
     func retryHeldListing(_ container: ProviderItemIdentifier) {
         guard heldListings.contains(container) else { return }
         let service = liveProvider()
@@ -406,9 +411,9 @@ public final class ModelDomain: ProviderDomainSignalling {
         enumeratePages(enumerator, container: container, page: nil)
     }
 
-    /// Lists a container the system has listed before, as it does when a reimport ends
-    /// (`MQ-089`). Apart from that and a held listing's retry, a container is listed once,
-    /// through `openFolder` (`MQ-001`).
+    /// Lists a container the system has listed before, as it does when a reimport
+    /// ends (measured on macOS 27.2, 2026-12-09). Apart from that and a held
+    /// listing's retry, a container is listed once, through `openFolder`.
     func relist(_ container: ProviderItemIdentifier) {
         enumeratedContainers.remove(container)
         openFolder(container)
@@ -421,9 +426,9 @@ public final class ModelDomain: ProviderDomainSignalling {
         public var finishedUpTo: ProviderPageToken?
     }
 
-    /// `enumerateItems` on the working set. `MQ-002`: it is only a change stream, so this
-    /// returns nothing and the system ingests nothing from it - the model deliberately
-    /// does not put what it sees into the replica, because the system does not either.
+    /// `enumerateItems` on the working set. It is only a change stream, so this returns
+    /// nothing and the system ingests nothing from it - the model deliberately does not
+    /// put what it sees into the replica, because the system does not either.
     public func enumerateWorkingSetItems() -> Listing {
         let service = liveProvider()
         let enumerator = workingSetEnumerator(of: service)
@@ -444,9 +449,10 @@ public final class ModelDomain: ProviderDomainSignalling {
     }
 
     /// The system asking the working-set enumerator for the anchor it should hold. It
-    /// does this when it creates the enumerator, and `A4` is about what comes back when
-    /// the extension's reader cannot answer: a `0` is an expired anchor as soon as the
-    /// oldest surviving row is past it.
+    /// does this when it creates the enumerator, and
+    /// `testCurrentSyncAnchorComesFromTheAgentAndNotZero` checks what comes back when the
+    /// extension's reader cannot answer: a `0` is an expired anchor as soon as the oldest
+    /// surviving row is past it.
     @discardableResult
     public func askWorkingSetAnchor() -> ProviderSyncAnchor? {
         let service = liveProvider()
@@ -459,20 +465,20 @@ public final class ModelDomain: ProviderDomainSignalling {
         return answer
     }
 
-    /// `signalEnumerator(.workingSet)` - the agent telling the system there is something
-    /// new. Everything server-side comes this way, because a folder is enumerated once,
-    /// ever (`MQ-001`).
+    /// `signalEnumerator(.workingSet)` - the agent telling the system there is
+    /// something new. Everything server-side comes this way, because a folder is
+    /// enumerated once, ever.
     ///
-    /// `MQ-037`: a signalled enumerator is re-**scheduled**, not un-throttled, and it
-    /// flushes no queued write. So while the fetch-event stream is backing off (`MQ-005`)
-    /// this call reaches the extension not at all, which is precisely the shipped symptom:
+    /// A signalled enumerator is re-**scheduled**, not un-throttled, and it flushes no
+    /// queued write. So while the fetch-event stream is backing off this call reaches the
+    /// extension not at all, which is precisely the shipped symptom:
     /// `sshdrive debug signal` did nothing and the log showed no extension line.
     public func signalWorkingSet() {
         if let until = throttledUntil, clock.now() < until {
             calls.append(.signalDroppedByThrottle)
             return
         }
-        // `MQ-003`: a fresh instance for every signal.
+        // A fresh instance for every signal.
         let service = launchInstance()
         runWorkingSetChanges(on: service, allowExpiryRetry: true)
     }
@@ -484,9 +490,9 @@ public final class ModelDomain: ProviderDomainSignalling {
     ///
     /// It is the only path on which the extension can see a failure and a success in one
     /// life, and therefore the only path on which it can make the `signalErrorResolved`
-    /// call that lifts the backoff (`MQ-037`). A backoff left behind by a *previous
-    /// version* is not reachable from here at all, which is why the agent makes the same
-    /// call once per mounted location at start.
+    /// call that lifts the backoff. A backoff left behind by a *previous version* is not
+    /// reachable from here at all, which is why the agent makes the same call once per
+    /// mounted location at start.
     public func retryWorkingSetOnLiveInstance() {
         let service = liveProvider()
         runWorkingSetChanges(on: service, allowExpiryRetry: true)
@@ -508,11 +514,11 @@ public final class ModelDomain: ProviderDomainSignalling {
             },
             onFinished: { [weak self] anchor, moreComing in
                 guard let self else { return }
-                // `MQ-004`: an empty change set at the anchor the system already holds is
-                // read as "up to date", and the change is dropped until something else
-                // signals - which is exactly how a deletion sat in Finder for ten minutes.
-                // The model counts them rather than pretending otherwise, and `A1` asserts
-                // the count stays at zero.
+                // An empty change set at the anchor the system already holds is read as
+                // "up to date" (measured on macOS 26.4, 2026-09-04), and the change is
+                // dropped until something else signals - which is exactly how a deletion
+                // sat in Finder for ten minutes. The model counts them rather than
+                // pretending otherwise, and a scenario asserts the count stays at zero.
                 if carried == 0 && anchor == held {
                     self.emptyChangeSetsAtHeldAnchor += 1
                 }
@@ -526,8 +532,8 @@ public final class ModelDomain: ProviderDomainSignalling {
                 guard let self else { return }
                 self.calls.append(.enumerationFailed(String(describing: failure)))
                 if failure == .syncAnchorExpired, allowExpiryRetry {
-                    // `MQ-006`: the system re-asks from a fresh anchor rather than giving
-                    // up, and an expiry is not an error the stream is throttled for.
+                    // The system re-asks from a fresh anchor rather than giving up, and
+                    // an expiry is not an error the stream is throttled for.
                     self.anchors[Self.workingSetEnumeratorKey] = nil
                     let fresh = self.workingSetEnumerator(of: service)
                     self.calls.append(
@@ -540,8 +546,8 @@ public final class ModelDomain: ProviderDomainSignalling {
                     self.runWorkingSetChanges(on: service, allowExpiryRetry: false)
                     return
                 }
-                // `MQ-005`: every other failure counts against the domain's fetch-event
-                // stream, and the backoff grows to the measured 47 minutes at 27 errors.
+                // Every other failure counts against the domain's fetch-event stream,
+                // and the backoff grows to the measured 47 minutes at 27 errors.
                 self.throttle.recordError()
                 self.throttledUntil = self.clock.now() + self.throttle.nextRetryIn
             })
@@ -551,36 +557,36 @@ public final class ModelDomain: ProviderDomainSignalling {
 
     /// What the working set may put in the replica.
     ///
-    /// `MQ-029`: **ancestors reported through the working set are not ingested.** Neither
-    /// the signal nor a `signalEnumerator` on each new ancestor's container starts
-    /// anything; a lookup of the path in the replica is what does. The model expresses
-    /// that as: the change stream updates what the replica holds and adds items to
-    /// containers it holds, but it never brings a **new container** into being - a
-    /// directory enters the replica through an `enumerateItems` of its parent or through
-    /// `getUserVisibleURL` plus an `lstat`, and by no other route.
+    /// **Ancestors reported through the working set are not ingested.** Neither the
+    /// signal nor a `signalEnumerator` on each new ancestor's container starts anything;
+    /// a lookup of the path in the replica is what does. The model expresses that as: the
+    /// change stream updates what the replica holds and adds items to containers it
+    /// holds, but it never brings a **new container** into being - a directory enters the
+    /// replica through an `enumerateItems` of its parent or through `getUserVisibleURL`
+    /// plus an `lstat`, and by no other route.
     ///
-    /// confidence: `MQ-029` measured the *outcome* three times (nothing downloads, and
-    /// the path lookup is what starts it); that the new-directory case is the dividing
-    /// line is the model's reading of it, not a separate measurement.
+    /// confidence: the measurement (macOS 26.4, 2026-09-04) saw the *outcome* three
+    /// times (nothing downloads, and the path lookup is what starts it); that the
+    /// new-directory case is the dividing line is the model's reading of it, not a
+    /// separate measurement.
     func ingestFromWorkingSet(_ view: ItemView) {
         let existing = replica.item(view.identifier)
         if existing == nil, view.contentTypeHint == .folder, view.identifier != .rootContainer {
             replicaDroppedContainers += 1
             return
         }
-        // `MQ-034`: a policy that stopped being eager is not re-read at once, and an
-        // eviction inside the settle window fails naming no reason. The clock on that
-        // window starts when the change arrives.
+        // A policy that stopped being eager is not re-read at once, and an eviction
+        // inside the settle window fails naming no reason. The clock on that window
+        // starts when the change arrives.
         if let existing, existing.kept, !view.kept { lastUnpinAt = clock.now() }
         replica.ingest(view)
     }
 
-    /// How many new containers the working set was told about and did not create
-    /// (`MQ-029`).
+    /// How many new containers the working set was told about and did not create.
     public internal(set) var replicaDroppedContainers = 0
 
-    /// A container's `enumerateChanges`. `MQ-001` says the system does not ask for one, so
-    /// nothing but a scenario about that fact calls this.
+    /// A container's `enumerateChanges`. The system does not ask for one, because a folder
+    /// is enumerated once, ever, so nothing but a scenario about that fact calls this.
     public func enumerateContainerChanges(_ container: ProviderItemIdentifier) {
         let service = liveProvider()
         guard let enumerator = try? service.enumerator(for: container) else { return }
@@ -608,16 +614,16 @@ public final class ModelDomain: ProviderDomainSignalling {
         service.item(for: identifier) { answer = $0 }
         clock.drain()
         guard let answer else { fatalError("item(for:) never answered") }
-        // `MQ-011`: `.noSuchItem` from here makes the system consider the item deleted and
-        // delete it from disk. The model does the same, because that is the cost of
-        // getting the error wrong.
+        // `.noSuchItem` from here makes the system consider the item deleted and delete it
+        // from disk. The model does the same, because that is the cost of getting the
+        // error wrong.
         if case .failure(.noSuchItem) = answer { replica.remove(identifier) }
         if case .success(let view) = answer { replica.ingest(view) }
         return answer
     }
 
     /// Asking the extension for the trash container, which the system does whether or not
-    /// the domain was added with `supportsSyncingTrash = false` (`MQ-008`, `MQ-075`).
+    /// the domain was added with `supportsSyncingTrash = false`.
     public func askForTrashEnumerator() -> ProviderFailure? {
         let service = liveProvider()
         do {
@@ -633,9 +639,8 @@ public final class ModelDomain: ProviderDomainSignalling {
 
     // MARK: ProviderDomainSignalling - what the extension calls on us
 
-    /// `MQ-037`: this, and only this, lifts the backoff. For `.cannotSynchronize` it
-    /// retries the writes and the listings that failed with it, and nothing else
-    /// (`MQ-087`).
+    /// This, and only this, lifts the backoff. For `.cannotSynchronize` it retries
+    /// the writes and the listings that failed with it, and nothing else.
     public func signalErrorResolved(_ failure: ProviderFailure) {
         calls.append(.signalErrorResolved)
         if failure == .cannotSynchronize {
@@ -645,8 +650,8 @@ public final class ModelDomain: ProviderDomainSignalling {
         guard failure == .serverUnreachable else { return }
         throttle.clear()
         throttledUntil = nil
-        // `MQ-037`: and this is also the only thing that flushes a queued write. The
-        // `modifyItem` arrived 20 ms after it; a `signalEnumerator` did nothing in 60 s.
+        // And this is also the only thing that flushes a queued write. The `modifyItem`
+        // arrived 20 ms after it; a `signalEnumerator` did nothing in 60 s.
         flushQueuedWritesAfterErrorResolved()
     }
 

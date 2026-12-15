@@ -10,11 +10,11 @@ import XPCProtocols
 ///
 /// `Apps/FileProvider` is the adapter above it - Apple types in, these types out - and
 /// `SystemModel.FileProviderD` drives the very same object on Linux, which is what makes
-/// scenario A2 a test rather than an afternoon on a VM.
+/// `testTheServerUnreachableStormDoesNotHappen` a test rather than an afternoon on a VM.
 public final class ProviderService {
 
     public let domainIdentifier: String
-    /// The domain's display name, which is the root item's filename (`MQ-050`).
+    /// The domain's display name, which is the root item's filename.
     public let displayName: String
     public let reader: ReaderStoring
     public let agent: AgentChannel
@@ -77,9 +77,8 @@ public final class ProviderService {
     /// domain state (docs/design/components.md).
     ///
     /// A dropped connection is *not* on its own a missing agent: the system kills an idle
-    /// extension instance (`MQ-073`), and disconnecting the domain from the invalidation
-    /// that follows our own teardown would answer every later request `.serverUnreachable`
-    /// for good.
+    /// extension instance, and disconnecting the domain from the invalidation that follows
+    /// our own teardown would answer every later request `.serverUnreachable` for good.
     public func noteAgentUnreachable() {
         reachabilityLock.lock()
         let already = disconnected
@@ -89,8 +88,8 @@ public final class ProviderService {
         signalling?.disconnect(reason: Self.agentMissingMessage)
     }
 
-    /// The agent answered, so lift the disconnect this instance made, and only that one
-    /// (`MQ-074`).
+    /// The agent answered, so lift the disconnect this instance made, and only
+    /// that one.
     ///
     /// The agent disconnects a domain too, while its location is stopped on something
     /// only the user can end, and an instance that was already running when it did hears
@@ -116,7 +115,7 @@ public final class ProviderService {
     /// A working-set change enumeration answered normally. If the last one did not,
     /// fileproviderd is holding this domain's event stream on a throttle that only
     /// `signalErrorResolved` clears - a signalled enumerator is re-scheduled, not
-    /// un-throttled (`MQ-037`) - so one call goes out here, once per recovery.
+    /// un-throttled - so one call goes out here, once per recovery.
     public func noteWorkingSetSucceeded() {
         workingSetLock.lock()
         let recovering = workingSetFailing
@@ -176,8 +175,7 @@ public final class ProviderService {
         // No trash (docs/design/names-and-attributes.md). Answered here, from nothing, so
         // that neither the reader nor the agent is asked for a row that can never exist: a
         // domain added before `supportsSyncingTrash = false` still has a trash the system
-        // may stat (`MQ-008`, `MQ-075`), and a slow answer to that is what a `ls -la` waits
-        // on.
+        // may stat, and a slow answer to that is what a `ls -la` waits on.
         if identifier == .trashContainer {
             completion(.failure(.noSuchItem))
             return
@@ -205,9 +203,9 @@ public final class ProviderService {
     /// `NSFeatureUnsupportedError` is what `NSFileProviderReplicatedExtension.h` prescribes
     /// for an extension that does not support trashing. It must not be `.noSuchItem`: the
     /// system reads that as "the container was deleted", tries to delete it from disk,
-    /// fails because the trash is its own, and retries about once a second for ever
-    /// (`MQ-009`), which hangs `ls -la` on the mount. The feature error makes it give up
-    /// after two attempts and remove `.Trash` (`MQ-010`).
+    /// fails because the trash is its own, and retries about once a second for ever, which
+    /// hangs `ls -la` on the mount. The feature error makes it give up after two attempts
+    /// and remove `.Trash`.
     public func enumerator(for container: ProviderItemIdentifier) throws -> ProviderEnumerating {
         if container == .workingSet {
             return WorkingSetEnumeration(service: self)
@@ -306,7 +304,8 @@ public final class ProviderService {
         // Contents the extension could not open are not an empty file: sent on without
         // them, the upload would replace the server's file with nothing. Every content
         // change comes with contents, a file emptied to nothing as an empty one
-        // (`MQ-092`), so the change fails, and the system offers it again.
+        // (measured on macOS 27.2, 2026-12-09), so the change fails, and the system
+        // offers it again.
         if changedFields.contains(.contents), changes.contentsOffered, contents == nil {
             Log.extensionLog.error(
                 "\(self.domainIdentifier, privacy: .public): modifyItem \(identifier.rawValue, privacy: .public): the contents the system passed could not be opened; failing the change so the system offers it again"

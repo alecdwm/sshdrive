@@ -4,24 +4,22 @@ import Index
 import ProviderCore
 import SystemModel
 
-/// **Suite A - the working set, anchors and enumeration**
-/// (docs/design/testing.md).
+/// **The working set, anchors and enumeration** (docs/design/testing.md).
 ///
 /// Ten scenarios, all of them on Linux with nothing attached: a real index, the shipping
-/// `ProviderCore`, and a fileproviderd built out of `docs/quirks/macos.md`. `A2` is the
-/// 0.1.2 regression and is the reason the whole harness exists.
-///
-/// Ids are stable for ever; a scenario is never renumbered, only retired with a reason.
+/// `ProviderCore`, and a fileproviderd built out of `docs/quirks/macos.md`. The
+/// `.serverUnreachable` storm is the 0.1.2 regression and is the reason the whole
+/// harness exists.
 final class WorkingSetScenarios: XCTestCase {
 
-    // MARK: A1 - Empty change set at the held anchor
+    // MARK: Empty change set at the held anchor
 
     /// A domain with rows and a reader deliberately not usable; a file is deleted on the
     /// server and the deletion is applied to the index; the working set is signalled.
     ///
     /// The provider must **never** answer `finishEnumeratingChanges(upTo: theSameAnchor)`
-    /// with nothing (`MQ-004`), and the deletion must reach the replica within one signal.
-    func testA1_EmptyChangeSetAtTheHeldAnchorIsNeverAnswered() throws {
+    /// with nothing, and the deletion must reach the replica within one signal.
+    func testEmptyChangeSetAtTheHeldAnchorIsNeverAnswered() throws {
         let harness = try ScenarioHarness()
         let doomed = try harness.serverCreates("gone.txt")
         try harness.serverCreates("stays.txt")
@@ -42,16 +40,17 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertEqual(domain.throttleState, .none)
     }
 
-    // MARK: A2 - The `.serverUnreachable` storm (the 0.1.2 regression)
+    // MARK: The `.serverUnreachable` storm (the 0.1.2 regression)
 
     /// A healthy agent, the reader not ready on the first instance of each signal, and
     /// forty working-set signals in a row.
     ///
-    /// The system launches a fresh instance for every signal (`MQ-003`), so every one of
-    /// those forty enumerations meets a reader that has just been told "no" and has not
-    /// been told anything else yet. Fewer than the throttle threshold (`MQ-005`: 27)
-    /// consecutive failures, `throttleState` stays `.none`, and every change lands.
-    func testA2_TheServerUnreachableStormDoesNotHappen() throws {
+    /// The system launches a fresh instance for every signal, so every one of those
+    /// forty enumerations meets a reader that has just been told "no" and has not been
+    /// told anything else yet. Fewer than the throttle threshold (27, measured on macOS
+    /// 26.6, 2026-09-08) consecutive failures, `throttleState` stays `.none`, and every
+    /// change lands.
+    func testTheServerUnreachableStormDoesNotHappen() throws {
         let harness = try ScenarioHarness()
         harness.agent.indexReadyAnswer = false
         let domain = try harness.addDomain()
@@ -65,11 +64,11 @@ final class WorkingSetScenarios: XCTestCase {
             domain.signalWorkingSet()
         }
 
-        XCTAssertEqual(domain.throttleState, .none, "MQ-005: no throttle on a healthy domain")
+        XCTAssertEqual(domain.throttleState, .none, "no throttle on a healthy domain")
         XCTAssertEqual(domain.consecutiveErrors, 0)
         XCTAssertEqual(domain.errorGeneration, 0)
         XCTAssertEqual(domain.emptyChangeSetsAtHeldAnchor, 0)
-        XCTAssertEqual(domain.instancesLaunched, 41, "MQ-003: one fresh instance per signal")
+        XCTAssertEqual(domain.instancesLaunched, 41, "one fresh instance per signal")
         XCTAssertEqual(harness.finderListing().count, 40, "every change lands")
         XCTAssertFalse(
             domain.calls.contains(.signalDroppedByThrottle),
@@ -84,10 +83,11 @@ final class WorkingSetScenarios: XCTestCase {
     /// working-set enumerator (`LegacyWorkingSetEnumeration`), which had one answer for a
     /// reader it could not use.
     ///
-    /// Everything `A2` asserts is false here: the throttle engages, it climbs to the
-    /// measured schedule, and not one of the forty rows reaches the replica. If this test
-    /// ever passes, `A2` above has stopped testing anything.
-    func testA2_TheOldEnumeratorFailsTheSameScenario() throws {
+    /// Everything the storm scenario above asserts is false here: the throttle
+    /// engages, it climbs to the measured schedule, and not one of the forty rows
+    /// reaches the replica. If this test ever passes, the scenario above has stopped
+    /// testing anything.
+    func testTheOldEnumeratorFailsTheSameScenario() throws {
         let harness = try ScenarioHarness()
         harness.workingSetEnumeratorOverride = { LegacyWorkingSetEnumeration(service: $0) }
         harness.agent.indexReadyAnswer = false
@@ -102,11 +102,11 @@ final class WorkingSetScenarios: XCTestCase {
 
         XCTAssertNotEqual(domain.throttleState, .none, "the throttle is exactly what shipped")
         XCTAssertGreaterThanOrEqual(
-            domain.consecutiveErrors, 27, "MQ-005: the measured threshold is reached")
+            domain.consecutiveErrors, 27, "the measured threshold is reached")
         XCTAssertEqual(domain.errorGeneration, 40)
         XCTAssertEqual(
             domain.throttleState, .backingOff(nextRetryIn: 47 * 60),
-            "MQ-005: 27 errors took the fetch-event stream to a 47-minute retry")
+            "27 errors took the fetch-event stream to a 47-minute retry")
         XCTAssertEqual(harness.finderListing(), [], "nothing from the server reaches Finder")
         XCTAssertTrue(
             harness.agent.calls.filter { $0.hasPrefix("enumerateWorkingSetChanges") }.isEmpty,
@@ -114,15 +114,15 @@ final class WorkingSetScenarios: XCTestCase {
     }
 
     /// The other half of the fix: a backoff is lifted only by
-    /// `signalErrorResolved(.serverUnreachable)` - a signalled enumerator is re-scheduled,
-    /// not un-throttled (`MQ-037`) - and the extension makes that call on its first
+    /// `signalErrorResolved(.serverUnreachable)` - a signalled enumerator is
+    /// re-scheduled, not un-throttled - and the extension makes that call on its first
     /// success after a failure.
     ///
     /// The failure here is the one case where `.serverUnreachable` is honest and neither
     /// source can answer: the agent is mid-reconcile, so it answers `indexReady` no *and*
     /// refuses the change stream itself (docs/design/item-index.md). The recovery is on
     /// the same instance, which is the only life in which the extension can see both.
-    func testA2_TheThrottleIsClearedOnTheFirstSuccessAfterAFailure() throws {
+    func testTheThrottleIsClearedOnTheFirstSuccessAfterAFailure() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
         try harness.serverCreates("late.txt")
@@ -139,7 +139,9 @@ final class WorkingSetScenarios: XCTestCase {
         // which is what `sshdrive debug signal` did on the field machine, and why the log
         // showed no extension line.
         domain.signalWorkingSet()
-        XCTAssertTrue(domain.calls.contains(.signalDroppedByThrottle), "MQ-005/MQ-037")
+        XCTAssertTrue(
+            domain.calls.contains(.signalDroppedByThrottle),
+            "a signal does not lift the backoff, so it is dropped")
 
         // The reconcile finishes. The live instance re-asks readiness, gets a yes, answers
         // from its own reader, notices it is recovering and makes the one call that lifts
@@ -149,7 +151,8 @@ final class WorkingSetScenarios: XCTestCase {
         harness.system.advance(60 * 60)
         domain.retryWorkingSetOnLiveInstance()
 
-        XCTAssertTrue(domain.calls.contains(.signalErrorResolved), "MQ-037")
+        XCTAssertTrue(
+            domain.calls.contains(.signalErrorResolved), "the extension lifted the backoff")
         XCTAssertEqual(domain.throttleState, .none)
         XCTAssertEqual(harness.finderListing(), ["late.txt"])
         // The generation does not fall: fileproviderd counts errors for ever and only the
@@ -157,13 +160,13 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertEqual(domain.errorGeneration, 1)
     }
 
-    // MARK: A3 - Reader-not-ready on a fresh instance
+    // MARK: Reader-not-ready on a fresh instance
 
     /// `indexReady` delayed past the first `enumerateChanges`; one working-set signal.
     ///
     /// The provider asks the agent over `AgentChannel` instead of failing, and the change
     /// is delivered from the agent's identical query - both sides run `IndexChangeStream`.
-    func testA3_AFreshInstanceWithANotReadyReaderAsksTheAgent() throws {
+    func testAFreshInstanceWithANotReadyReaderAsksTheAgent() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
         // The first ask of the instance the signal launches answers no; a later one would
@@ -180,12 +183,12 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertFalse(domain.calls.contains(.enumerationFailed("serverUnreachable")))
     }
 
-    // MARK: A4 - `currentSyncAnchor` must not invent 0
+    // MARK: `currentSyncAnchor` must not invent 0
 
     /// The reader not usable, rows past sequence 0, and the system asking for the current
     /// anchor. The answer comes from the agent, not `0`, and no `syncAnchorExpired` is
     /// provoked.
-    func testA4_CurrentSyncAnchorComesFromTheAgentAndNotZero() throws {
+    func testCurrentSyncAnchorComesFromTheAgentAndNotZero() throws {
         let harness = try ScenarioHarness()
         for index in 0..<5 { try harness.serverCreates("f\(index).txt") }
         try harness.writer.pruneAnchors(maximumRows: 2)
@@ -208,12 +211,12 @@ final class WorkingSetScenarios: XCTestCase {
         }
     }
 
-    // MARK: A5 - Anchor expiry reports once and sweeps once
+    // MARK: Anchor expiry reports once and sweeps once
 
     /// Rows trimmed past the system's anchor, then `enumerateChanges` from the stale
     /// anchor. `.syncAnchorExpired` is answered, `reportAnchorExpired` is called exactly
-    /// once, and exactly one full sweep runs (`MQ-006`).
-    func testA5_AnchorExpiryReportsOnceAndSweepsOnce() throws {
+    /// once, and exactly one full sweep runs.
+    func testAnchorExpiryReportsOnceAndSweepsOnce() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
         XCTAssertEqual(domain.heldWorkingSetAnchor?.sequence, 0)
@@ -228,8 +231,8 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertTrue(
             domain.calls.contains(.enumerationFailed("syncAnchorExpired")),
             "the system has to be told, or it keeps the dead anchor")
-        // MQ-006: the system re-asks from a fresh anchor rather than giving up, and an
-        // expiry is not something the fetch-event stream is throttled for.
+        // The system re-asks from a fresh anchor rather than giving up, and an expiry
+        // is not something the fetch-event stream is throttled for.
         XCTAssertEqual(domain.throttleState, .none)
         XCTAssertEqual(
             domain.heldWorkingSetAnchor?.sequence, try harness.writer.currentSequence())
@@ -242,7 +245,7 @@ final class WorkingSetScenarios: XCTestCase {
     /// The same expiry with the reader not ready, so the agent answers it. Its answer
     /// carries no anchor, and the report still names the fresh one the system is handed,
     /// never the anchor that expired.
-    func testA5_AnExpiryTheAgentAnswersReportsTheFreshAnchor() throws {
+    func testAnExpiryTheAgentAnswersReportsTheFreshAnchor() throws {
         let harness = try ScenarioHarness()
         harness.agent.indexReadyAnswer = false
         let domain = try harness.addDomain()
@@ -263,12 +266,12 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertEqual(domain.heldWorkingSetAnchor?.sequence, current)
     }
 
-    // MARK: A6 - A folder is enumerated once, ever
+    // MARK: A folder is enumerated once, ever
 
     /// A listed folder, revisited, changed on the server, revisited again. Exactly one
     /// `enumerateItems`, no `enumerateChanges` on the container, and the change arrives
-    /// through the working set (`MQ-001`).
-    func testA6_AFolderIsEnumeratedOnceEver() throws {
+    /// through the working set.
+    func testAFolderIsEnumeratedOnceEver() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("a.txt")
         let domain = try harness.addDomain()
@@ -284,7 +287,7 @@ final class WorkingSetScenarios: XCTestCase {
             }
             return false
         }
-        XCTAssertEqual(enumerations, 1, "MQ-001")
+        XCTAssertEqual(enumerations, 1, "a folder is enumerated once, ever")
         XCTAssertEqual(
             domain.callCount {
                 if case .enumerateContainerChanges = $0 { return true }
@@ -296,11 +299,11 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertEqual(harness.finderListing(), ["a.txt", "b.txt"])
     }
 
-    // MARK: A7 - A new sibling needs a working-set signal
+    // MARK: A new sibling needs a working-set signal
 
     /// A folder already listed; the agent creates a conflict copy in it. Without the
     /// signal Finder never shows it; with it, it appears.
-    func testA7_ANewSiblingNeedsAWorkingSetSignal() throws {
+    func testANewSiblingNeedsAWorkingSetSignal() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("report.txt")
         let domain = try harness.addDomain()
@@ -321,12 +324,12 @@ final class WorkingSetScenarios: XCTestCase {
             harness.finderListing(), ["report (conflicted copy).txt", "report.txt"])
     }
 
-    // MARK: A8 - A 60 s `enumerateItems` is not taken away
+    // MARK: A 60 s `enumerateItems` is not taken away
 
     /// A transport hang of 60 s under one `enumerateItems`. The call completes at ~60 s,
-    /// the answer is taken, and the provider instance survives (`MQ-007`, measured at
-    /// 60.19 s).
-    func testA8_ASixtySecondEnumerateItemsIsNotTakenAway() throws {
+    /// the answer is taken, and the provider instance survives (the system was measured
+    /// not to time out a call held 60.19 s, on macOS 26.4, 2026-09-04).
+    func testASixtySecondEnumerateItemsIsNotTakenAway() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("slow.txt")
         let domain = try harness.addDomain()
@@ -343,11 +346,11 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertFalse(domain.calls.contains(.enumerationFailed("serverUnreachable")))
     }
 
-    // MARK: A9 - The working set enumerates no items
+    // MARK: The working set enumerates no items
 
-    /// `enumerateItems` on the working set: zero items, `finishEnumerating(upTo: nil)`
-    /// (`MQ-002`).
-    func testA9_TheWorkingSetEnumeratesNoItems() throws {
+    /// `enumerateItems` on the working set: zero items,
+    /// `finishEnumerating(upTo: nil)`.
+    func testTheWorkingSetEnumeratesNoItems() throws {
         let harness = try ScenarioHarness()
         for index in 0..<3 { try harness.serverCreates("f\(index).txt") }
         let domain = try harness.addDomain()
@@ -359,20 +362,21 @@ final class WorkingSetScenarios: XCTestCase {
         XCTAssertEqual(domain.replica.count, 0, "and the system ingests nothing from it")
     }
 
-    // MARK: A11 - A listing refused `.cannotSynchronize` waits for the signal
+    // MARK: A listing refused `.cannotSynchronize` waits for the signal
 
     /// A pinned directory holding a subdirectory nothing has listed, whose listing the
     /// agent refuses `.cannotSynchronize`, as it refuses one the account cannot read. The
     /// agent has no row for what the subdirectory holds until it can read it.
     ///
-    /// `MQ-088`: the eager pass lists it once, and from then on it sits in the pending set
-    /// as a download with no error. `MQ-087`: nothing lists it again - not an hour, a
-    /// working-set signal, `signalErrorResolved(.serverUnreachable)` or another eager pass
-    /// - until `signalErrorResolved(.cannotSynchronize)`, which lists it once, 15-66 ms
-    /// later. A listing that fails again is held again. Once the cause has gone, the next
-    /// signal lists it, its file comes down and it leaves the pending set. When the agent
-    /// sends the signal is `G17` in `AgentRuntimeTests`.
-    func testA11_AListingRefusedCannotSynchronizeWaitsForTheSignal() throws {
+    /// The eager pass lists it once, and from then on it sits in the pending set as a
+    /// download with no error. Nothing lists it again - not an hour, a working-set signal,
+    /// `signalErrorResolved(.serverUnreachable)` or another eager pass - until
+    /// `signalErrorResolved(.cannotSynchronize)`, which lists it once, 15-66 ms later. A
+    /// listing that fails again is held again. Once the cause has gone, the next signal
+    /// lists it, its file comes down and it leaves the pending set. When the agent sends
+    /// the signal is tested in `AgentRuntimeTests`, with a pinned directory whose listing
+    /// is refused. confidence: measured on macOS 27.2 alone, 2026-12-08.
+    func testAListingRefusedCannotSynchronizeWaitsForTheSignal() throws {
         let harness = try ScenarioHarness()
         let documents = try harness.serverCreatesDirectory("Documents")
         let locked = try harness.serverCreatesDirectory(
@@ -389,30 +393,30 @@ final class WorkingSetScenarios: XCTestCase {
         try harness.agent.pin(identifier: documents)
         domain.signalWorkingSet()
         domain.runEagerPass()
-        XCTAssertEqual(listings(), 1, "MQ-028: the eager pass lists the subdirectory")
+        XCTAssertEqual(listings(), 1, "the eager pass lists the subdirectory")
         XCTAssertEqual(
             domain.pendingItems,
             [
                 PendingSetItem(
                     identifier: harness.id(locked), isUploading: false, isDownloading: true)
             ],
-            "MQ-088: the held listing is pending as a download, with no error")
+            "the held listing is pending as a download, with no error")
 
         harness.system.advance(60 * 60)
         domain.signalWorkingSet()
         domain.signalErrorResolved(.serverUnreachable)
         harness.system.advance(60)
         domain.runEagerPass()
-        XCTAssertEqual(listings(), 1, "MQ-087: nothing else lists it again")
+        XCTAssertEqual(listings(), 1, "nothing else lists it again")
 
         domain.signalErrorResolved(.cannotSynchronize)
         harness.system.advance(retryDelay - 0.001)
         XCTAssertEqual(listings(), 1)
         harness.system.advance(0.001)
-        XCTAssertEqual(listings(), 2, "MQ-088: once, 15-66 ms after the signal")
+        XCTAssertEqual(listings(), 2, "it is listed once, 15-66 ms after the signal")
         harness.system.advance(60 * 60)
         domain.runEagerPass()
-        XCTAssertEqual(listings(), 2, "MQ-087: a listing that fails again is held again")
+        XCTAssertEqual(listings(), 2, "a listing that fails again is held again")
         XCTAssertEqual(domain.pendingItems.map(\.identifier), [harness.id(locked)])
 
         harness.agent.listingFailures[locked] = nil
@@ -421,9 +425,9 @@ final class WorkingSetScenarios: XCTestCase {
         harness.system.advance(retryDelay)
         domain.runEagerPass()
         XCTAssertEqual(listings(), 3)
-        XCTAssertEqual(domain.pendingItems, [], "MQ-088: it left the pending set")
+        XCTAssertEqual(domain.pendingItems, [], "it left the pending set")
         XCTAssertTrue(
             try XCTUnwrap(domain.replica.item(harness.id(inside))).isDownloaded,
-            "MQ-028: and the file it holds came down")
+            "and the file it holds came down")
     }
 }

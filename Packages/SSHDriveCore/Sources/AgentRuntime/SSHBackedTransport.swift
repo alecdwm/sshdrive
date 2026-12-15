@@ -531,8 +531,8 @@ public final class SSHBackedTransport: SFTPTransport, LiveConnection, @unchecked
 /// It is in the package rather than in `Apps/Agent` because everything under it - the argv
 /// assembly, the control socket, the exit classification, the mux clients - is already
 /// platform-free in `SSHProcess`. What stands in for a server on Linux is the *binary*
-/// (`ServerModel.FakeSSH`), not this code, which is the whole point of `SQ-035`'s argv
-/// scenarios exercising the real assembly.
+/// (`ServerModel.FakeSSH`), not this code, which is the whole point of the argv scenarios
+/// exercising the real assembly.
 public struct SSHTransportLauncher: TransportLauncher {
     private let clock: any AgentClock
 

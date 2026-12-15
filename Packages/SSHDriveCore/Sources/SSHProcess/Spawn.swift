@@ -160,7 +160,7 @@ public enum Spawn {
         // both ends of a pipe another thread is setting up for a child of its own. A pipe
         // end held by a second child keeps the pipe open for as long as that child runs,
         // and a channel's end of file, or the end of the input written to it, then waits
-        // for a process that has nothing to do with it (K15).
+        // for a process that has nothing to do with it.
         #if canImport(Darwin)
             // `POSIX_SPAWN_CLOEXEC_DEFAULT`, among the flags below, closes in the child
             // every descriptor these actions do not name, the standard three included.
@@ -188,12 +188,12 @@ public enum Spawn {
         // action, as a session sshd starts does. Without the two flags it inherits the
         // spawning thread's mask - a libdispatch worker blocks nearly every signal,
         // SIGTERM and SIGCHLD among them - and every signal this process ignores, which
-        // in the agent includes SIGTERM, taken on a dispatch source instead (`MQ-085`).
-        // `ssh` neither unblocks a signal nor handles one it starts out ignoring, so
-        // `terminate`'s TERM would reach no master and no mux client, only the KILL
-        // after it; and a shell started with SIGCHLD blocked may never reap a
-        // background child, which keeps the heartbeat wrapper's `kill -0` answering
-        // for a zombie (`SQ-087`).
+        // in the agent includes SIGTERM, taken on a dispatch source instead (measured
+        // on macOS 27.2, 2026-12-08). `ssh` neither unblocks a signal nor handles one
+        // it starts out ignoring, so `terminate`'s TERM would reach no master and no
+        // mux client, only the KILL after it; and a shell started with SIGCHLD blocked
+        // may never reap a background child, which keeps the heartbeat wrapper's
+        // `kill -0` answering for a zombie.
         var noSignals = sigset_t()
         sigemptyset(&noSignals)
         posix_spawnattr_setsigmask(&attributes, &noSignals)
@@ -207,9 +207,10 @@ public enum Spawn {
         #endif
         // `joinProcessGroup` is the one test seam here: `ServerModel.FakeExecChannel`
         // puts every session of a `.sharedWith("tailscaled")` profile into one existing
-        // group, which is the whole of `SQ-010` and the only way `kill -TERM -$$` versus
-        // `kill -TERM 0` can be told apart by running them for real. Nothing in the
-        // product passes it; `newProcessGroup` behaves exactly as before.
+        // group, as Tailscale SSH puts every session of every client in `tailscaled`'s
+        // process group, and is the only way `kill -TERM -$$` versus `kill -TERM 0` can
+        // be told apart by running them for real. Nothing in the product passes it;
+        // `newProcessGroup` behaves exactly as before.
         if let joinProcessGroup {
             flags |= Int32(POSIX_SPAWN_SETPGROUP)
             posix_spawnattr_setpgroup(&attributes, joinProcessGroup)

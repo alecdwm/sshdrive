@@ -9,28 +9,27 @@ import Foundation
 ///
 /// Two things make the predicate more than `subsystem == …`:
 ///
-/// - **fileproviderd is half the story.** Everything the *system* decides about a domain
-///   - the enumerations it asks for, the items it refuses, `FP -2011`, the disconnection
-///   states - is logged by `fileproviderd`, under Apple's own subsystem, and never
-///   reaches ours. Diagnosing anything on the File Provider path means reading the two
-///   side by side, so `logs` reads them side by side too. The filter for those
-///   lines is our own bundle identifier, which fileproviderd prints because it is the
-///   provider's. It is **not** narrowed by location, and cannot be: fileproviderd
-///   obfuscates domain identifiers in its messages (`uuid:63...0B`, `domain: 1{34}1
-///   (n{1}s)`), so a predicate naming the UUID matches none of its 500-odd lines while
-///   the provider identifier matches all of them (measured 2026-09-05). Naming a location
-///   therefore narrows our half and leaves the system's whole.
-/// - **A location is named by its UUID.** Every line of ours about a location, the
-///   agent's and the extension's alike, carries it
-///   (`Log.agent.notice("\(location.id, privacy: .public): …")`, `N14`), and a few that
-///   are addressed to a person carry the display name beside it. The display name is not
-///   a needle of its own: `CONTAINS[c]` finds it inside other words, and a one-letter
-///   nickname is in nearly every line. It is matched only inside the one line that named
-///   a location by its display name alone before 0.1.19, the extension's start line
-///   (`legacyStartLine`), so a query still finds those for as long as the log keeps
-///   them. Lines about the agent as a whole - its start and exit, the login item, sleep
-///   and wake, the network path, `doctor` - name no location and are left to the unnamed
-///   query.
+/// - **fileproviderd is half the story.** Everything the *system* decides about a domain -
+///   the enumerations it asks for, the items it refuses, `FP -2011`, the disconnection
+///   states - is logged by `fileproviderd`, under Apple's own subsystem, and never reaches
+///   ours. Diagnosing anything on the File Provider path means reading the two side by
+///   side, so `logs` reads them side by side too. The filter for those lines is our own
+///   bundle identifier, which fileproviderd prints because it is the provider's. It is
+///   **not** narrowed by location, and cannot be: fileproviderd obfuscates domain
+///   identifiers in its messages (`uuid:63...0B`, `domain: 1{34}1 (n{1}s)`), so a predicate
+///   naming the UUID matches none of its 500-odd lines while the provider identifier
+///   matches all of them (measured 2026-09-05). Naming a location therefore narrows our
+///   half and leaves the system's whole.
+/// - **A location is named by its UUID.** Every line of ours about a location, the agent's
+///   and the extension's alike, carries it (`Log.agent.notice("\(location.id, privacy:
+///   .public): …")`), and a few that are addressed to a person carry the display name
+///   beside it. The display name is not a needle of its own: `CONTAINS[c]` finds it inside
+///   other words, and a one-letter nickname is in nearly every line. It is matched only
+///   inside the one line that named a location by its display name alone before 0.1.19, the
+///   extension's start line (`legacyStartLine`), so a query still finds those for as long
+///   as the log keeps them. Lines about the agent as a whole - its start and exit, the
+///   login item, sleep and wake, the network path, `doctor` - name no location and are left
+///   to the unnamed query.
 ///
 /// Everything here is a pure string builder so the predicate can be tested without a Mac.
 public enum LogQuery {
@@ -89,9 +88,9 @@ public enum LogQuery {
         "extension instance for \(displayName) started"
     }
 
-    /// Whether the named query shows a line of ours: what `eventMessage CONTAINS[c]` answers
-    /// for one of the needles, so a scenario can hold the lines it captured to the
-    /// predicate without `log show` (`N14`). `[c]` folds case and nothing else.
+    /// Whether the named query shows a line of ours: what `eventMessage CONTAINS[c]`
+    /// answers for one of the needles, so a scenario can hold the lines it captured
+    /// to the predicate without `log show`. `[c]` folds case and nothing else.
     public static func shows(
         _ message: String, domainIdentifier: String, displayName: String? = nil
     ) -> Bool {

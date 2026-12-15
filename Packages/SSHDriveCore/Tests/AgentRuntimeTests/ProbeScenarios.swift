@@ -5,13 +5,13 @@ import Config
 import Foundation
 import Testing
 
-/// Suite K's channel-budget half on the agent's side (`docs/design/testing.md`): what a
-/// refused channel is evidence of, and what is done with the cache when a connection dies.
+/// The channel budget on the agent's side (`docs/design/testing.md`): what a refused
+/// channel is evidence of, and what is done with the cache when a connection dies.
 extension AgentScenarios {
 
     @Suite struct ProbeScenarios {
 
-        /// **K13** - a dying connection records no budget.
+        /// A dying connection records no budget.
         ///
         /// The probe (docs/design/ssh.md) opens channels until one is refused and turns the count
         /// into the location's whole channel budget, cached in `capabilities.json` where "an
@@ -20,7 +20,7 @@ extension AgentScenarios {
         /// under a running agent the location came up reporting "MaxSessions 1 … SFTP-only",
         /// with no helper and no shell, against a healthy `deb` - and stayed that way across
         /// every restart, because nothing re-probes.
-        @Test func k13ADyingConnectionRecordsNoBudget() async throws {
+        @Test func aDyingConnectionRecordsNoBudget() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
 
@@ -56,7 +56,7 @@ extension AgentScenarios {
             #expect(harness.capabilityCache.channelBudget(locationID: location.id)?.concurrentChannels == 2)
         }
 
-        /// **K14** - an abrupt loss makes the cached budget suspect.
+        /// An abrupt loss makes the cached budget suspect.
         ///
         /// docs/design/ssh.md's cache invalidates only on an explicit re-probe, which assumes
         /// the only way to get a wrong answer is a server that changes its mind - so a location
@@ -66,7 +66,7 @@ extension AgentScenarios {
         /// cached budget suspect, and the next connect probes again. Two extra channel opens is
         /// the whole cost, and the values stay in the file so an offline `status` still prints
         /// something.
-        @Test func k14AnAbruptLossMakesTheCachedBudgetSuspect() async throws {
+        @Test func anAbruptLossMakesTheCachedBudgetSuspect() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
 
@@ -81,11 +81,11 @@ extension AgentScenarios {
 
             #expect(
                 harness.capabilityCache.channelBudget(locationID: location.id) == nil,
-                "K14: the cache is not believed after an abrupt loss")
+                "the cache is not believed after an abrupt loss")
             let stored = harness.capabilityCache.read(locationID: location.id)["channels"] as? [String: Any]
             #expect(
                 stored?["concurrentChannels"] as? Int == 1,
-                "K14: the values stay in the file, so an offline status still has something to print")
+                "the values stay in the file, so an offline status still has something to print")
             #expect(stored?["suspect"] as? Bool == true)
 
             // And the will-sleep drop does it too, which is the other abrupt loss.

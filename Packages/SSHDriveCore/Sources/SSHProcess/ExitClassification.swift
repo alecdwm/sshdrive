@@ -109,8 +109,8 @@ public enum SSHExitClassifier {
     ///   - keyAgentSocketFailed: the key agent's socket was missing or refused a
     ///     connection when it was checked (`IdentityAgentCheck`). stderr cannot tell a
     ///     missing or dead agent from a key the server refused - both end in a bare
-    ///     `Permission denied (publickey)` (gotcha 40) - so only with this set is that line
-    ///     a key agent that is not ready. Without it the line is a refusal.
+    ///     `Permission denied (publickey)` - so only with this set is that line a key
+    ///     agent that is not ready. Without it the line is a refusal.
     ///   - sentPassword: the askpass broker served this connection a password or
     ///     keyboard-interactive prompt, so the server saw an answer (an empty one, when
     ///     nothing was stored). A refusal is then `passwordRefused`. The method list in

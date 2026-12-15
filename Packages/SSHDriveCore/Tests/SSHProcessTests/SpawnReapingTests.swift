@@ -42,8 +42,9 @@ final class SpawnReapingTests: XCTestCase {
     /// A child starts with no signal blocked and none ignored, whatever the thread that
     /// spawns it blocks and whatever this process ignores. Staged on SIGTERM, the signal
     /// `terminate` sends first: a libdispatch worker blocks it, and the agent ignores it
-    /// to take it on a dispatch source (`MQ-085`). Either one passed on is a child TERM
-    /// never reaches. `sleep` is spawned directly because a shell may clear its own mask.
+    /// to take it on a dispatch source (measured on macOS 27.2, 2026-12-08). Either one
+    /// passed on is a child TERM never reaches. `sleep` is spawned directly because a
+    /// shell may clear its own mask.
     func testAChildStartsWithNothingBlockedOrIgnored() throws {
         var term = sigset_t()
         sigemptyset(&term)

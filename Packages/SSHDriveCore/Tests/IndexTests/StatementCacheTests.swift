@@ -198,7 +198,7 @@ final class StatementCacheTests: XCTestCase {
     /// Every check the collapsed `checkMeta` still makes, and in the order it made them:
     /// a schema newer than this build first, then a reconcile in progress. Both answer
     /// before any row is read, which is what stops a rebuild ever looking like a deletion
-    /// (docs/design/item-index.md, gotchas 27 and 76).
+    /// (docs/design/item-index.md).
     func testTheOneStatementMetaCheckKeepsEveryAnswerItHad() throws {
         let writer = try IndexWriter(path: indexPath)
         try writer.ensureRoot()

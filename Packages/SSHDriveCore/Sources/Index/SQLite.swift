@@ -104,8 +104,10 @@ public final class SQLiteConnection {
     /// Set by a test only, and nil in the shipping agent: called with every statement's SQL
     /// and the transaction depth it was issued at. It is the only way to assert "a
     /// directory listing is written in one transaction", and that the transaction wraps the
-    /// **writes** and nothing else, from outside SQLite (`E2` in `docs/design/testing.md`).
-    /// One optional test per statement, off every path that matters.
+    /// **writes** and nothing else, from outside SQLite
+    /// (`theTransactionHoldsTheWritesAlone` in
+    /// Tests/AgentRuntimeTests/ListingScenarios.swift). One optional test per statement,
+    /// off every path that matters.
     ///
     /// It fires once per *execution*: every `execute` and every `prepare`, whether the
     /// statement was compiled or taken from the cache below. `compileObserver` is the
@@ -249,7 +251,8 @@ public final class SQLiteConnection {
     /// `prepare` reports one, which is right when a statement is prepared, bound, stepped
     /// and dropped. A hoisted statement - the listing's row read, its row write and its
     /// anchor, each compiled once and bound ten thousand times - is prepared once and
-    /// executed many times, and `E2` counts executions. So each reuse says so.
+    /// executed many times, and `aLargeListingCompilesAConstantNumberOfStatements` counts
+    /// executions. So each reuse says so.
     func noteExecution(_ sql: String) { statementObserver?(sql, transactionDepth) }
 
     public var lastErrorMessage: String {

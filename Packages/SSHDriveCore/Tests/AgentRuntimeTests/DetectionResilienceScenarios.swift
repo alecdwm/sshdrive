@@ -10,7 +10,8 @@ import Testing
 
 /// The change-detection half of the resilience suite: faults that reach the helper's
 /// stream, the ladder or the sweep rather than the connection, each followed by the
-/// convergence checks C1-C8 (docs/design/change-detection.md, "Tiers and the ladder").
+/// convergence checks of `ResilienceHarness.converged()`
+/// (docs/design/change-detection.md, "Tiers and the ladder").
 ///
 /// What every one of them defends is the same sentence: once the fault is gone the
 /// location is back at the best tier the server supports, without anyone running a
@@ -33,31 +34,31 @@ extension AgentScenarios {
             await harness.detectorStatus()["downgrades"] as? [[String: Any]] ?? []
         }
 
-        // MARK: R10 - a slow `ready`
+        // MARK: A slow `ready`
 
-        /// **R10** - the helper's first walk of a large pinned tree takes 40 s before its
-        /// `ready` line. That is a helper starting, not one failing, and the location
-        /// settles at tier 2 on the first attempt.
-        @Test func r10AFortySecondReadyIsWaitedFor() async throws {
+        /// The helper's first walk of a large pinned tree takes 40 s before its `ready`
+        /// line. That is a helper starting, not one failing, and the location settles at
+        /// tier 2 on the first attempt.
+        @Test func aFortySecondReadyIsWaitedFor() async throws {
             let harness = try ResilienceHarness()
             do {
                 harness.host.helperReadyDelay = 40
                 let settled = try await harness.start(within: 120)
-                #expect(settled, "R10: the helper is running 120 s after the add")
+                #expect(settled, "the helper is running 120 s after the add")
                 let downgrades = await Self.downgrades(harness)
-                #expect(downgrades.isEmpty, "R10: a 40 s ready costs nothing: \(downgrades)")
+                #expect(downgrades.isEmpty, "a 40 s ready costs nothing: \(downgrades)")
                 try await harness.run(for: 30)
-                await Self.expectConverged(harness, "R10 (40 s)")
+                await Self.expectConverged(harness, "a 40 s ready")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R10** - a helper that does not say `ready` within the 120 s deadline, for
-        /// 130 s, and then does. The miss is transient: the stream is retried on the
-        /// ladder's backoff and the location is back at tier 2 once the helper answers.
-        @Test func r10AHelperThatNeverSaysReadyThenDoesIsRetried() async throws {
+        /// A helper that does not say `ready` within the 120 s deadline, for 130 s, and
+        /// then does. The miss is transient: the stream is retried on the ladder's
+        /// backoff and the location is back at tier 2 once the helper answers.
+        @Test func aHelperThatNeverSaysReadyThenDoesIsRetried() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -69,22 +70,22 @@ extension AgentScenarios {
                 let during = await Self.downgrades(harness)
                 #expect(
                     during.allSatisfy { $0["permanence"] as? String == "transient" },
-                    "R10: a missing ready is never a verdict: \(during)")
+                    "a missing ready is never a verdict: \(during)")
                 harness.host.helperNeverReady = false
                 try await harness.run(for: 180)
-                await Self.expectConverged(harness, "R10 (never ready, then ready)")
+                await Self.expectConverged(harness, "never ready, then ready")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R11 - the helper killed under a live connection
+        // MARK: The helper killed under a live connection
 
-        /// **R11** - the helper is killed on the server while the connection stays up.
-        /// The stream's death is a transient tier failure: the location sweeps for the
+        /// The helper is killed on the server while the connection stays up. The
+        /// stream's death is a transient tier failure: the location sweeps for the
         /// hold, climbs back, and starts a new helper on the same connection.
-        @Test func r11AKilledHelperIsRestartedOnTheSameConnection() async throws {
+        @Test func aKilledHelperIsRestartedOnTheSameConnection() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -95,15 +96,15 @@ extension AgentScenarios {
                 try await harness.run(for: 180)
                 #expect(
                     harness.host.attempts.count == attempts,
-                    "R11: the connection was never replaced")
-                await Self.expectConverged(harness, "R11")
+                    "the connection was never replaced")
+                await Self.expectConverged(harness, "a helper killed under a live connection")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R27 - a helper the Mac's sleep explains (MQ-084)
+        // MARK: A helper the Mac's sleep explains
 
         /// Whether the agent logged the notice a death the sleep explains gets.
         private static func loggedSleepNotice(_ harness: ResilienceHarness, _ tail: String)
@@ -124,12 +125,13 @@ extension AgentScenarios {
             }
         }
 
-        /// **R27** - the Mac sleeps ten minutes with no power message - in and out of a dark wake -
-        /// over a connection that survives it, and the wrapper on the server gives up on the helper
-        /// meanwhile and ends its channel: the clock that counts sleep moves 10 minutes, uptime
-        /// a few seconds. None of that is the tier failing: no downgrade, no hold and no note. The
-        /// helper is restarted at once on the same connection, well before the schedule's next
-        /// cycle, and a full sweep finds what changed on the server while nothing was watching.
+        /// The Mac sleeps ten minutes with no power message - in and out of a dark wake -
+        /// over a connection that survives it, and the wrapper on the server gives up on
+        /// the helper meanwhile and ends its channel: the clock that counts sleep moves 10
+        /// minutes, uptime a few seconds. None of that is the tier failing: no downgrade,
+        /// no hold and no note. The helper is restarted at once on the same connection,
+        /// well before the schedule's next cycle, and a full sweep finds what changed on
+        /// the server while nothing was watching.
         @Test func aHelperKilledWhileTheMacSleptIsRestartedWithNoDowngrade() async throws {
             let harness = try ResilienceHarness()
             do {
@@ -183,11 +185,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R27**, the control - the same death on a Mac that stayed awake: the wrapper ended
-        /// the channel and nothing explains it. That is a transient failure of the tier: the
-        /// location sweeps for the ladder's hold, says why, and climbs back. On `deb` the
-        /// wrapper leads its process group and its last kill takes it, so the channel exits
-        /// 255 with nothing on stderr (`SQ-089`), with the connection still up.
+        /// The control for `aHelperKilledWhileTheMacSleptIsRestartedWithNoDowngrade`: the
+        /// same death on a Mac that stayed awake: the wrapper ended the channel and nothing
+        /// explains it. That is a transient failure of the tier: the location sweeps for
+        /// the ladder's hold, says why, and climbs back. On `deb` the wrapper leads its
+        /// process group and its last kill takes it, so the channel exits 255 with nothing
+        /// on stderr, with the connection still up.
         @Test func theSameDeathWithNoSleepIsATransientFailure() async throws {
             let harness = try ResilienceHarness()
             do {
@@ -222,10 +225,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R27** with the connection - the Mac sleeps ten minutes with no power message and the
-        /// server drops the connection meanwhile, so the helper's channel exits 255 along with
-        /// everything else on the master. The sleep explains that too: no downgrade and no note.
-        /// The connection is gone, so the restart is the reconnect's.
+        /// The same sleep, taking the connection with it: the Mac sleeps ten minutes
+        /// with no power message and the server drops the connection meanwhile, so
+        /// the helper's channel exits 255 along with everything else on the master.
+        /// The sleep explains that too: no downgrade and no note. The connection is
+        /// gone, so the restart is the reconnect's.
         @Test func aHelperWhoseConnectionDiedWhileTheMacSleptRestartsOnTheReconnect()
             async throws
         {
@@ -264,14 +268,15 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R28 - a step of the wall clock is not a sleep
+        // MARK: A step of the wall clock is not a sleep
 
-        /// **R28** - the Mac's wall clock steps ten minutes forward while the Mac is awake,
-        /// as NTP correcting a drifted clock or the user setting the date does, and then the
+        /// The Mac's wall clock steps ten minutes forward while the Mac is awake, as NTP
+        /// correcting a drifted clock or the user setting the date does, and then the
         /// wrapper on the server gives up on the helper for a reason of its own. The clocks
         /// that measure a sleep do not move with the wall clock, so nothing explains the
-        /// death: it is `R27`'s control again, a transient failure of the tier with its hold
-        /// and its note, and the location climbs back from it.
+        /// death: it is `theSameDeathWithNoSleepIsATransientFailure` again, a transient
+        /// failure of the tier with its hold and its note, and the location climbs back
+        /// from it.
         @Test func aWallClockStepIsNotASleep() async throws {
             let harness = try ResilienceHarness()
             do {
@@ -310,14 +315,15 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R30-R33 - a step of the wall clock moves no interval
+        // MARK: A step of the wall clock moves no interval
 
-        /// **R30** - the ladder's hold. The wrapper gives up on the helper and the location
-        /// sweeps for the ladder's 2 s; the Mac's wall clock then steps an hour forward, and
-        /// the hold is still there with its own seconds left, and ends on them. A second
-        /// death holds for 4 s, the wall clock steps two hours back, and the location is at
-        /// the helper again within seconds rather than two hours.
-        @Test func r30AStepOfTheWallClockMovesNoLadderHold() async throws {
+        /// A step of the wall clock moves no ladder hold. The wrapper gives up on the
+        /// helper and the location sweeps for the ladder's 2 s; the Mac's wall clock
+        /// then steps an hour forward, and the hold is still there with its own seconds
+        /// left, and ends on them. A second death holds for 4 s, the wall clock steps
+        /// two hours back, and the location is at the helper again within seconds rather
+        /// than two hours.
+        @Test func aStepOfTheWallClockMovesNoLadderHold() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -327,44 +333,44 @@ extension AgentScenarios {
                 harness.maxStep = 0.25
                 let recorded = try await harness.run(
                     until: { !(await Self.downgrades(harness)).isEmpty }, within: 1.5)
-                #expect(recorded, "R30: the death was recorded")
+                #expect(recorded, "the death was recorded")
 
                 harness.jumpMacWallClock(by: 3600)
                 let forward = await harness.detectorStatus()
-                #expect(forward["tier"] as? String == "sweep", "R30: an hour forward ended the hold")
+                #expect(forward["tier"] as? String == "sweep", "an hour forward ended the hold")
                 let left = forward["retryingHigherTierInSeconds"] as? Double ?? 0
-                #expect(left > 0 && left <= 2, "R30: the hold keeps its own 2 s: \(left) s left")
+                #expect(left > 0 && left <= 2, "the hold keeps its own 2 s: \(left) s left")
                 let climbed = try await harness.run(
                     until: { await harness.helperIsRunning() }, within: 10)
-                #expect(climbed, "R30: and the location climbs back when they are up")
+                #expect(climbed, "and the location climbs back when they are up")
 
                 harness.host.expireHelperWrappers()
                 let held = try await harness.run(
                     until: { await harness.detectorStatus()["tier"] as? String == "sweep" },
                     within: 1.5)
-                #expect(held, "R30: the second death was recorded")
+                #expect(held, "the second death was recorded")
                 harness.jumpMacWallClock(by: -7200)
                 harness.maxStep = 1
                 let back = try await harness.run(
                     until: { await harness.helperIsRunning() }, within: 10)
-                #expect(back, "R30: two hours back on the wall clock stretched the hold")
+                #expect(back, "two hours back on the wall clock stretched the hold")
 
                 ResilienceScenarios.changeTheServer(harness)
                 harness.maxStep = 5
                 try await harness.run(for: 180)
-                await Self.expectConverged(harness, "R30")
+                await Self.expectConverged(harness, "a wall-clock step and the ladder's hold")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R31** - the poll schedule and the eviction loop. At the sweep tier a location
-        /// the user has touched sweeps every minute; the Mac's wall clock stepping an hour
-        /// back costs it no sweep, and the eviction pass still comes within its five
-        /// minutes. Two hours forward do not end the touch's ten minutes, which end when
-        /// ten minutes have passed.
-        @Test func r31AStepOfTheWallClockMovesNoCadence() async throws {
+        /// A step of the wall clock moves neither the poll schedule nor the eviction loop.
+        /// At the sweep tier a location the user has touched sweeps every minute; the
+        /// Mac's wall clock stepping an hour back costs it no sweep, and the eviction pass
+        /// still comes within its five minutes. Two hours forward do not end the touch's
+        /// ten minutes, which end when ten minutes have passed.
+        @Test func aStepOfTheWallClockMovesNoCadence() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
@@ -376,51 +382,51 @@ extension AgentScenarios {
                 let first = harness.host.sweepCount
                 let swept = try await harness.run(
                     until: { harness.host.sweepCount > first }, within: 65)
-                #expect(swept, "R31: a touched location sweeps within the minute")
+                #expect(swept, "a touched location sweeps within the minute")
 
                 harness.jumpMacWallClock(by: -3600)
                 let afterBack = harness.host.sweepCount
                 let again = try await harness.run(
                     until: { harness.host.sweepCount > afterBack }, within: 65)
-                #expect(again, "R31: an hour back on the wall clock put off the next sweep")
+                #expect(again, "an hour back on the wall clock put off the next sweep")
                 let passBefore = await evictor.lastPass["at"] as? Double
                 let wait = await evictor.secondsUntilNextPass()
-                #expect(wait <= CacheEvictor.interval, "R31: the next eviction pass is \(wait) s away")
+                #expect(wait <= CacheEvictor.interval, "the next eviction pass is \(wait) s away")
                 try await harness.run(for: wait + 5)
                 let passAfter = await evictor.lastPass["at"] as? Double
                 #expect(
                     passAfter != nil && passAfter != passBefore,
-                    "R31: the eviction pass ran on its five minutes")
+                    "the eviction pass ran on its five minutes")
 
                 harness.manager.noteDomainTouched(id)
                 try await harness.run(for: 1)
                 harness.jumpMacWallClock(by: 7200)
                 let forward = await harness.detectorStatus()
-                #expect(forward["active"] as? Bool == true, "R31: two hours forward ended the touch")
+                #expect(forward["active"] as? Bool == true, "two hours forward ended the touch")
                 #expect(
                     forward["intervalSeconds"] as? Double == PollSchedule.activeInterval,
-                    "R31: and with it the minute's cadence: \(forward["intervalSeconds"] ?? "?")")
+                    "and with it the minute's cadence: \(forward["intervalSeconds"] ?? "?")")
                 let afterForward = harness.host.sweepCount
                 let still = try await harness.run(
                     until: { harness.host.sweepCount > afterForward }, within: 65)
-                #expect(still, "R31: the sweeps go on every minute")
+                #expect(still, "the sweeps go on every minute")
 
                 try await harness.run(for: PollSchedule.touchWindow)
                 let idle = await harness.detectorStatus()
-                #expect(idle["active"] as? Bool == false, "R31: the ten minutes end on time")
-                await Self.expectConverged(harness, "R31")
+                #expect(idle["active"] as? Bool == false, "the ten minutes end on time")
+                await Self.expectConverged(harness, "a wall-clock step and the cadence")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R32** - the permanent verdict's 30 minutes. A refusal about the server holds the
-        /// location at the sweep for the connection, and an hour forward on the wall clock
-        /// neither lifts it nor makes it decided again. Once the server is fixed, two hours
-        /// back do not put the re-decision off: it comes at the 30 minutes, on the same
-        /// connection.
-        @Test func r32AStepOfTheWallClockMovesNoPermanentVerdict() async throws {
+        /// A step of the wall clock moves no permanent verdict's 30 minutes. A refusal
+        /// about the server holds the location at the sweep for the connection, and an hour
+        /// forward on the wall clock neither lifts it nor makes it decided again. Once the
+        /// server is fixed, two hours back do not put the re-decision off: it comes at the
+        /// 30 minutes, on the same connection.
+        @Test func aStepOfTheWallClockMovesNoPermanentVerdict() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -434,40 +440,41 @@ extension AgentScenarios {
                 harness.jumpMacWallClock(by: 3600)
                 try await harness.run(for: 120)
                 let forward = await harness.detectorStatus()
-                #expect(forward["tier"] as? String == "sweep", "R32: still held")
+                #expect(forward["tier"] as? String == "sweep", "still held")
                 let permanent = await Self.downgrades(harness).filter {
                     $0["permanence"] as? String == "permanent"
                 }
                 #expect(
                     permanent.count == 1 && permanent.first?["count"] as? Int == 1,
-                    "R32: an hour forward lifted the verdict and it was made again: \(permanent)")
+                    "an hour forward lifted the verdict and it was made again: \(permanent)")
                 let recheck = forward["permanentRecheckInSeconds"] as? Double ?? 0
                 #expect(
                     recheck > 25 * 60 && recheck < 28 * 60,
-                    "R32: the re-decision is still most of 30 minutes away: \(recheck) s")
+                    "the re-decision is still most of 30 minutes away: \(recheck) s")
 
                 Self.setCacheOwner(harness, uid: harness.host.uid)
                 harness.jumpMacWallClock(by: -7200)
                 try await harness.run(for: 22 * 60)
                 let held = await harness.detectorStatus()["tier"] as? String
-                #expect(held == "sweep", "R32: held until the 30 minutes are up")
+                #expect(held == "sweep", "held until the 30 minutes are up")
                 try await harness.run(for: 8 * 60)
                 #expect(
                     harness.host.attempts.count == attempts,
                     "the connection was never replaced, so only the expiry can have lifted it")
-                await Self.expectConverged(harness, "R32")
+                await Self.expectConverged(harness, "a wall-clock step and a permanent verdict")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R33** - the sweep's window, which is the time since the last sweep's server
-        /// stamp as the Mac measures it. The server changes just after a sweep, five minutes
-        /// pass with no other, and the Mac's wall clock steps an hour back: the next sweep
-        /// still reaches back over the five minutes and finds the change, rather than looking
-        /// at the last minute alone and leaving it to the 30-minute insurance pass.
-        @Test func r33AStepOfTheWallClockNarrowsNoSweepWindow() async throws {
+        /// A step of the wall clock narrows no sweep window, which is the time since the
+        /// last sweep's server stamp as the Mac measures it. The server changes just after
+        /// a sweep, five minutes pass with no other, and the Mac's wall clock steps an
+        /// hour back: the next sweep still reaches back over the five minutes and finds
+        /// the change, rather than looking at the last minute alone and leaving it to the
+        /// 30-minute insurance pass.
+        @Test func aStepOfTheWallClockNarrowsNoSweepWindow() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
@@ -482,7 +489,7 @@ extension AgentScenarios {
                 }
                 ResilienceScenarios.changeTheServer(harness)
                 try await harness.run(for: 300)
-                #expect(await harness.indexRow("during-outage.txt") == nil, "R33: not swept yet")
+                #expect(await harness.indexRow("during-outage.txt") == nil, "not swept yet")
 
                 harness.jumpMacWallClock(by: -3600)
                 let sweeps = harness.host.sweepCount
@@ -490,19 +497,19 @@ extension AgentScenarios {
                 #expect(harness.host.sweepCount == sweeps + 1)
                 #expect(
                     await harness.indexRow("during-outage.txt") != nil,
-                    "R33: an hour back on the wall clock narrowed the window to its last minute")
-                #expect(await harness.indexRow("old.txt") == nil, "R33: and the deletion")
+                    "an hour back on the wall clock narrowed the window to its last minute")
+                #expect(await harness.indexRow("old.txt") == nil, "and the deletion")
 
                 await detector.setPaused(false)
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "R33")
+                await Self.expectConverged(harness, "a wall-clock step and the sweep window")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R35 - the sweep's window across an agent restart and a reboot
+        // MARK: The sweep's window across an agent restart and a reboot
 
         /// `docs` opened in Finder, so it is a root of its own, and a sweep on the paused
         /// detector, so the stamp it stores is the scenario's. Then the change the next
@@ -550,68 +557,68 @@ extension AgentScenarios {
             return swept
         }
 
-        /// **R35** - the sweep's window after an agent restart. The window is the time since
-        /// the last sweep's server stamp, and the index keeps that moment on the clock that
-        /// counts sleep as well as the wall clock, with the boot it was read in, so the next
-        /// run of the agent measures it on the same clock as the run that stored it. The
-        /// server changes just after a sweep, five minutes pass, the Mac's wall clock steps
-        /// an hour back and the agent restarts: its first sweep still reaches back over the
+        /// The sweep's window after an agent restart. The window is the time since the last
+        /// sweep's server stamp, and the index keeps that moment on the clock that counts
+        /// sleep as well as the wall clock, with the boot it was read in, so the next run
+        /// of the agent measures it on the same clock as the run that stored it. The server
+        /// changes just after a sweep, five minutes pass, the Mac's wall clock steps an
+        /// hour back and the agent restarts: its first sweep still reaches back over the
         /// five minutes, rather than looking at the last minute alone.
-        @Test func r35AStepOfTheWallClockAcrossARestartNarrowsNoSweepWindow() async throws {
+        @Test func aStepOfTheWallClockAcrossARestartNarrowsNoSweepWindow() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
                 #expect(settled)
                 try await harness.run(for: 10)
-                try await Self.storeAStampAndChangeTheServer(harness, "R35")
+                try await Self.storeAStampAndChangeTheServer(harness, "across a restart")
 
                 harness.jumpMacWallClock(by: -3600)
                 let sweeps = harness.host.sweepCount
                 try await harness.restartAgent()
                 let swept = try await Self.runTheFirstSweep(harness, after: sweeps)
-                #expect(swept, "R35: the restarted agent sweeps")
+                #expect(swept, "the restarted agent sweeps")
                 await Self.expectTheChangeSwept(
-                    harness, "R35: an hour back on the wall clock across the restart")
+                    harness, "an hour back on the wall clock across the restart")
 
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "R35 (restart)")
+                await Self.expectConverged(harness, "the sweep window across a restart")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R35** across a reboot. The clock that counts sleep starts again at boot, so a
-        /// reading stored before one cannot be subtracted from one taken after it, and the
-        /// window is measured on the wall clock instead: the Mac is off for two minutes, and
-        /// the first sweep after the reboot reaches back over those and the five before
-        /// them. Subtracting one reading from the other regardless measures nothing real:
-        /// here it is negative, and the window stays at its one-minute floor. The agent
-        /// comes up 30 s after the boot, and its first cycle runs at once all the same,
-        /// rather than when the boot is ten minutes old.
-        @Test func r35AcrossARebootTheWallClockMeasuresTheSweepWindow() async throws {
+        /// The same window across a reboot. The clock that counts sleep starts again at
+        /// boot, so a reading stored before one cannot be subtracted from one taken after
+        /// it, and the window is measured on the wall clock instead: the Mac is off for
+        /// two minutes, and the first sweep after the reboot reaches back over those and
+        /// the five before them. Subtracting one reading from the other regardless
+        /// measures nothing real: here it is negative, and the window stays at its
+        /// one-minute floor. The agent comes up 30 s after the boot, and its first cycle
+        /// runs at once all the same, rather than when the boot is ten minutes old.
+        @Test func acrossARebootTheWallClockMeasuresTheSweepWindow() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
                 #expect(settled)
                 try await harness.run(for: 10)
-                try await Self.storeAStampAndChangeTheServer(harness, "R35")
+                try await Self.storeAStampAndChangeTheServer(harness, "across a reboot")
 
                 let sweeps = harness.host.sweepCount
                 try await harness.rebootMac(downFor: 120)
                 let swept = try await Self.runTheFirstSweep(harness, after: sweeps)
-                #expect(swept, "R35: the agent sweeps as soon as it is up after the reboot")
-                await Self.expectTheChangeSwept(harness, "R35: across the reboot")
+                #expect(swept, "the agent sweeps as soon as it is up after the reboot")
+                await Self.expectTheChangeSwept(harness, "across the reboot")
 
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "R35 (reboot)")
+                await Self.expectConverged(harness, "the sweep window across a reboot")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R36 - the guard's re-checks across steps of the wall clock and a restart
+        // MARK: The guard's re-checks across steps of the wall clock and a restart
 
         /// The held rows, by path, as `debug held` gives them.
         private static func held(_ harness: ResilienceHarness) async throws -> [String: [String: Any]] {
@@ -621,7 +628,7 @@ extension AgentScenarios {
             return out
         }
 
-        /// **R36** - the mass-deletion guard's two re-checks are 5 and 30 minutes after the
+        /// The mass-deletion guard's two re-checks are 5 and 30 minutes after the
         /// deletions were first held, on the clock that counts sleep, and the `held` rows
         /// keep that moment across an agent restart. Twenty of thirty files in a directory
         /// go from the server and the guard holds them. The Mac's wall clock then steps an
@@ -630,7 +637,7 @@ extension AgentScenarios {
         /// stays five minutes away. It runs at five minutes, the agent restarts, the wall
         /// clock steps two hours back, and the deletions are applied at thirty minutes,
         /// not two hours later.
-        @Test func r36AStepOfTheWallClockMovesNoReCheckOfAHeldDeletion() async throws {
+        @Test func aStepOfTheWallClockMovesNoReCheckOfAHeldDeletion() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
@@ -653,7 +660,7 @@ extension AgentScenarios {
                 try await harness.run(for: 10)
                 try await harness.perform("the cycle that holds them") { _ = await detector.runCycle() }
                 var rows = try await Self.held(harness)
-                #expect(rows.count == 20, "R36: the guard holds the twenty")
+                #expect(rows.count == 20, "the guard holds the twenty")
                 let firstMissing = try #require(rows["bulk/f0.txt"]?["firstMissing"] as? Double)
                 let firstAbsence = harness.clock.continuousTime()
 
@@ -663,77 +670,77 @@ extension AgentScenarios {
                     _ = await detector.runCycle()
                 }
                 rows = try await Self.held(harness)
-                #expect(rows.count == 20, "R36: an hour forward on the wall clock applied the deletions")
-                #expect(rows["bulk/f0.txt"]?["checks"] as? Int64 == 0, "R36: and ran a re-check early")
+                #expect(rows.count == 20, "an hour forward on the wall clock applied the deletions")
+                #expect(rows["bulk/f0.txt"]?["checks"] as? Int64 == 0, "and ran a re-check early")
                 #expect(await harness.indexRow("bulk/f0.txt") != nil)
                 // `status` places both on the wall clock as it reads now: an hour later than
                 // they were, and the re-check still five minutes after the first absence.
                 let placed = rows["bulk/f0.txt"]?["firstMissing"] as? Double ?? 0
                 let recheck = rows["bulk/f0.txt"]?["recheckAt"] as? Double ?? 0
-                #expect(abs(placed - (firstMissing + 3600)) < 0.001, "R36: \(placed)")
+                #expect(abs(placed - (firstMissing + 3600)) < 0.001, "\(placed)")
                 #expect(
                     abs(recheck - (placed + MassDeletionGuard.firstRecheck)) < 0.001,
-                    "R36: \(recheck)")
+                    "\(recheck)")
 
                 try await harness.run(for: MassDeletionGuard.firstRecheck - 60)
                 try await harness.perform("the first re-check") { _ = await detector.runCycle() }
                 rows = try await Self.held(harness)
-                #expect(rows.count == 20, "R36: one re-check is not two")
-                #expect(rows["bulk/f0.txt"]?["checks"] as? Int64 == 1, "R36: the first re-check ran")
+                #expect(rows.count == 20, "one re-check is not two")
+                #expect(rows["bulk/f0.txt"]?["checks"] as? Int64 == 1, "the first re-check ran")
 
                 try await harness.restartAgent()
                 harness.jumpMacWallClock(by: -7200)
                 let applied = try await harness.run(
                     until: { await harness.indexRow("bulk/f0.txt") == nil },
                     within: MassDeletionGuard.secondRecheck + PollSchedule.idleInterval)
-                #expect(applied, "R36: two hours back on the wall clock held the deletions")
+                #expect(applied, "two hours back on the wall clock held the deletions")
                 let elapsed = harness.clock.continuousTime() - firstAbsence
                 #expect(
                     elapsed >= MassDeletionGuard.secondRecheck,
-                    "R36: applied \(Int(elapsed)) s after the first absence, before the second re-check")
+                    "applied \(Int(elapsed)) s after the first absence, before the second re-check")
                 #expect(try await Self.held(harness).isEmpty)
 
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "R36")
+                await Self.expectConverged(harness, "a wall-clock step and the guard's re-checks")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R37 - a read's deadline across a sleep
+        // MARK: A read's deadline across a sleep
 
-        /// **R37** - a read's deadline counts the time asleep. A sweep hangs in `find` - an
-        /// NFS mount under the root stopped answering - and a minute into it the Mac sleeps
-        /// for an hour with no power message, over a connection that is left as it was. The
+        /// A read's deadline counts the time asleep. A sweep hangs in `find` - an NFS mount
+        /// under the root stopped answering - and a minute into it the Mac sleeps for an
+        /// hour with no power message, over a connection that is left as it was. The
         /// sweep's 300 s ran out while the Mac slept, so its read gives up at the wake, and
         /// the next cycle finds what the server changed meanwhile. A read on uptime would
         /// owe the last four minutes of its 300 s of time awake first.
-        @Test func r37AHungSweepGivesUpAtTheWakeFromASleepThatOutlastedIt() async throws {
+        @Test func aHungSweepGivesUpAtTheWakeFromASleepThatOutlastedIt() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
                 #expect(settled)
                 harness.host.stallScript(.sweep, count: 1)
                 let hung = try await ResilienceScenarios.runUntilOpen(.sweep, harness, within: 180)
-                #expect(hung, "R37: no sweep started")
+                #expect(hung, "no sweep started")
                 try await harness.run(for: 60)
 
                 harness.sleepUnannounced(for: 3600)
                 harness.host.writeFile("while-asleep.txt", text: "written while the Mac slept\n")
                 let caught = try await harness.run(
                     until: { await harness.indexRow("while-asleep.txt") != nil }, within: 120)
-                #expect(caught, "R37: the hung sweep's read outlived the wake")
+                #expect(caught, "the hung sweep's read outlived the wake")
 
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "R37")
+                await Self.expectConverged(harness, "a hung sweep across a sleep")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R38 - a step of the wall clock reorders no root
+        // MARK: A step of the wall clock reorders no root
 
         /// The paths the index holds a `viewed` reason for.
         private static func viewedPaths(_ harness: ResilienceHarness) async throws -> Set<String> {
@@ -758,13 +765,15 @@ extension AgentScenarios {
             }
         }
 
-        /// **R38** - the viewed cap. 256 folders are open, the location root the first of them,
-        /// and the Mac's wall clock steps a day back: the folder opened next is the newest of
-        /// 257, so the cap takes the location root's `viewed` reason and keeps the new folder.
-        /// After an agent restart the next folder opened takes `v`, the next oldest, and after
-        /// a reboot and two more days back on the wall clock the next takes `v/d000`. An order
-        /// read off the wall clock would evict each new folder as it was opened.
-        @Test func r38AStepOfTheWallClockEvictsNoNewerViewedFolder() async throws {
+        /// A step of the wall clock and the `viewed` cap. 256 folders are open,
+        /// the location root the first of them, and the Mac's wall clock steps a
+        /// day back: the folder opened next is the newest of 257, so the cap takes
+        /// the location root's `viewed` reason and keeps the new folder. After an
+        /// agent restart the next folder opened takes `v`, the next oldest, and
+        /// after a reboot and two more days back on the wall clock the next takes
+        /// `v/d000`. An order read off the wall clock would evict each new folder
+        /// as it was opened.
+        @Test func aStepOfTheWallClockEvictsNoNewerViewedFolder() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let folders = (0 ..< 256).map { String(format: "v/d%03d", $0) }
@@ -774,13 +783,13 @@ extension AgentScenarios {
                 // The location root is open already; `v` and 254 of its folders make 256.
                 try await Self.open(["v"] + folders.prefix(254), harness)
                 let full = try await Self.viewedPaths(harness)
-                #expect(full.count == RootSet.viewedCap, "R38: \(full.count) folders open")
+                #expect(full.count == RootSet.viewedCap, "\(full.count) folders open")
 
                 harness.jumpMacWallClock(by: -86400)
                 try await Self.open([folders[254]], harness)
                 var viewed = try await Self.viewedPaths(harness)
-                #expect(viewed.contains(folders[254]), "R38: a day back evicted the newest folder")
-                #expect(!viewed.contains(""), "R38: the cap takes the least recently opened")
+                #expect(viewed.contains(folders[254]), "a day back evicted the newest folder")
+                #expect(!viewed.contains(""), "the cap takes the least recently opened")
                 #expect(viewed.count == RootSet.viewedCap)
 
                 try await harness.restartAgent()
@@ -788,8 +797,8 @@ extension AgentScenarios {
                 viewed = try await Self.viewedPaths(harness)
                 #expect(
                     viewed.isSuperset(of: [folders[254], folders[255]]),
-                    "R38: after a restart the order runs on")
-                #expect(!viewed.contains("v"), "R38: and the next oldest goes")
+                    "after a restart the order runs on")
+                #expect(!viewed.contains("v"), "and the next oldest goes")
 
                 try await harness.rebootMac(downFor: 600)
                 harness.jumpMacWallClock(by: -2 * 86400)
@@ -797,8 +806,8 @@ extension AgentScenarios {
                 viewed = try await Self.viewedPaths(harness)
                 #expect(
                     viewed.isSuperset(of: [folders[254], folders[255], "v/later"]),
-                    "R38: after a reboot the order runs on")
-                #expect(!viewed.contains(folders[0]), "R38: and the next oldest goes")
+                    "after a reboot the order runs on")
+                #expect(!viewed.contains(folders[0]), "and the next oldest goes")
                 #expect(viewed.count == RootSet.viewedCap)
             } catch {
                 Issue.record(error)
@@ -806,14 +815,14 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R38** - the tier 0 rotation. Seventy folders hold cached files and nothing else,
-        /// so a cycle lists 64 of them and any two cycles in a row list all seventy. The
-        /// Mac's wall clock steps a day back after the first cycle; the agent restarts; the
-        /// Mac reboots and the wall clock steps two more days back. After each, the next
-        /// two cycles still list every one of the seventy. An order read off the wall
-        /// clock puts the folders listed after the step at the front, lists them again
-        /// cycle after cycle, and leaves six folders unlisted for a day.
-        @Test func r38AStepOfTheWallClockStarvesNoRotatingFolder() async throws {
+        /// A step of the wall clock and the tier 0 rotation. Seventy folders hold cached
+        /// files and nothing else, so a cycle lists 64 of them and any two cycles in a row
+        /// list all seventy. The Mac's wall clock steps a day back after the first cycle;
+        /// the agent restarts; the Mac reboots and the wall clock steps two more days back.
+        /// After each, the next two cycles still list every one of the seventy. An order
+        /// read off the wall clock puts the folders listed after the step at the front,
+        /// lists them again cycle after cycle, and leaves six folders unlisted for a day.
+        @Test func aStepOfTheWallClockStarvesNoRotatingFolder() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let folders = (0 ..< 70).map { String(format: "m/d%02d", $0) }
@@ -855,20 +864,20 @@ extension AgentScenarios {
                 var runtime = try await prepare()
                 #expect(try await runtime.currentRootSet().rotationPeriod() == 2)
                 let first = try await cycle(runtime)
-                #expect(first.count == RootSet.materializedPerCycle, "R38: \(first.count) listed")
+                #expect(first.count == RootSet.materializedPerCycle, "\(first.count) listed")
 
                 harness.jumpMacWallClock(by: -86400)
                 var listed = try await twoCycles(runtime)
                 #expect(
                     listed == all,
-                    "R38: a day back on the wall clock left \(all.subtracting(listed).sorted()) unlisted")
+                    "a day back on the wall clock left \(all.subtracting(listed).sorted()) unlisted")
 
                 try await harness.restartAgent()
                 runtime = try await prepare()
                 listed = try await twoCycles(runtime)
                 #expect(
                     listed == all,
-                    "R38: after a restart \(all.subtracting(listed).sorted()) went unlisted")
+                    "after a restart \(all.subtracting(listed).sorted()) went unlisted")
 
                 try await harness.rebootMac(downFor: 600)
                 harness.jumpMacWallClock(by: -2 * 86400)
@@ -876,24 +885,25 @@ extension AgentScenarios {
                 listed = try await twoCycles(runtime)
                 #expect(
                     listed == all,
-                    "R38: after a reboot \(all.subtracting(listed).sorted()) went unlisted")
+                    "after a reboot \(all.subtracting(listed).sorted()) went unlisted")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R39 - a wake-up between the loop's look and its sleep
+        // MARK: A wake-up between the loop's look and its sleep
 
-        /// **R39** - the loop's wake-up. Something that wakes the loop - a hold the ladder
-        /// records when a helper dies, a cycle asked for - either lands before the loop
-        /// looks at its schedule, which then reads it, or ends the sleep that follows the
-        /// look. Nothing may land between the two: there it is in neither, and the loop
-        /// sleeps out an interval it no longer owes, a minute where a helper's hold is 4 s.
-        /// Each round asks a fresh, paused loop for a cycle a different number of scheduler
-        /// turns after starting it, which walks the request across the loop's first look
-        /// and sleep, and the cycle must run with the clock where it is.
-        @Test func r39AWakeUpBetweenTheLoopsLookAndItsSleepIsKept() async throws {
+        /// A wake-up between the loop's look and its sleep is kept. Something that wakes
+        /// the loop - a hold the ladder records when a helper dies, a cycle asked for -
+        /// either lands before the loop looks at its schedule, which then reads it, or ends
+        /// the sleep that follows the look. Nothing may land between the two: there it is
+        /// in neither, and the loop sleeps out an interval it no longer owes, a minute
+        /// where a helper's hold is 4 s. Each round asks a fresh, paused loop for a cycle a
+        /// different number of scheduler turns after starting it, which walks the request
+        /// across the loop's first look and sleep, and the cycle must run with the clock
+        /// where it is.
+        @Test func aWakeUpBetweenTheLoopsLookAndItsSleepIsKept() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let runtime = try harness.makeRuntime(
@@ -915,17 +925,17 @@ extension AgentScenarios {
                 }
                 let cycles = await detector.status()["cycles"] as? Int ?? 0
                 await detector.stop()
-                #expect(cycles > 0, "R39: round \(round): the loop slept through the request")
+                #expect(cycles > 0, "round \(round): the loop slept through the request")
                 guard cycles > 0 else { break }
             }
         }
 
-        // MARK: R4 - one stream per connection
+        // MARK: One stream per connection
 
-        /// **R4**, twenty times - the master killed abruptly. The reconnect and the cycle
+        /// The master killed abruptly, twenty times over. The reconnect and the cycle
         /// that climbs back from the stream's death both want a helper, and exactly one
         /// may run: a second stream holds an exec session on the server for nothing.
-        @Test func r4NeverLeavesTwoHelpersOnOneConnection() async throws {
+        @Test func neverLeavesTwoHelpersOnOneConnection() async throws {
             for round in 1 ... 20 {
                 let harness = try ResilienceHarness()
                 do {
@@ -934,9 +944,9 @@ extension AgentScenarios {
                     harness.host.severConnections()
                     ResilienceScenarios.changeTheServer(harness)
                     try await harness.run(for: 180)
-                    await Self.expectConverged(harness, "R4 round \(round)")
+                    await Self.expectConverged(harness, "a killed master, round \(round)")
                 } catch {
-                    Issue.record(error, "R4 round \(round)")
+                    Issue.record(error, "a killed master, round \(round)")
                 }
                 await harness.tearDown()
             }
@@ -1063,13 +1073,14 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R15 - a sweep that times out
+        // MARK: A sweep that times out
 
-        /// **R15** at tier 2 - the reconnect's full sweep hangs on the server (a `find`
-        /// stuck on an NFS mount) and times out, while the helper cannot start either.
-        /// Neither costs the location anything once both are well: a sweep failure is a
-        /// note on that cycle, never a verdict and never the helper tier.
-        @Test func r15ASweepTimeoutAtTheHelperTierIsOnlyACycleNote() async throws {
+        /// A sweep that times out, at tier 2: the reconnect's full sweep hangs on the
+        /// server (a `find` stuck on an NFS mount) and times out, while the helper
+        /// cannot start either. Neither costs the location anything once both are well:
+        /// a sweep failure is a note on that cycle, never a verdict and never the
+        /// helper tier.
+        @Test func aSweepTimeoutAtTheHelperTierIsOnlyACycleNote() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -1082,22 +1093,23 @@ extension AgentScenarios {
                 let during = await Self.downgrades(harness)
                 #expect(
                     during.allSatisfy { $0["permanence"] as? String == "transient" },
-                    "R15: a sweep timeout is not a verdict: \(during)")
+                    "a sweep timeout is not a verdict: \(during)")
                 harness.host.clearScriptStalls()
                 harness.host.helperNeverReady = false
                 try await harness.run(for: 240)
-                await Self.expectConverged(harness, "R15 at tier 2")
+                await Self.expectConverged(harness, "a sweep timeout at tier 2")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R15** at tier 1, for hours - a `find` stuck on a hung NFS mount under a root,
-        /// every time. Each timeout is a note on its cycle and never a verdict, but the
-        /// sweep backs off: one paced interval after the first, doubling to 30 minutes, with
-        /// those cycles polling instead. The first sweep that completes ends the backoff.
-        @Test func r15ASweepThatAlwaysTimesOutBacksOff() async throws {
+        /// A sweep that times out, at tier 1, for hours: a `find` stuck on a hung NFS
+        /// mount under a root, every time. Each timeout is a note on its cycle and never a
+        /// verdict, but the sweep backs off: one paced interval after the first, doubling
+        /// to 30 minutes, with those cycles polling instead. The first sweep that
+        /// completes ends the backoff.
+        @Test func aSweepThatAlwaysTimesOutBacksOff() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
@@ -1110,33 +1122,33 @@ extension AgentScenarios {
                 let sweeps = harness.host.sweepsStarted - before
                 // At a fixed 900 s pace - the 300 s timeout times three - three hours is
                 // twelve sweeps; the backoff makes it six or fewer.
-                #expect(sweeps <= 7, "R15: \(sweeps) sweeps in three hours of timeouts")
+                #expect(sweeps <= 7, "\(sweeps) sweeps in three hours of timeouts")
                 let downgrades = await Self.downgrades(harness)
                 #expect(
                     downgrades.allSatisfy { $0["permanence"] as? String == "transient" },
-                    "R15: a sweep timeout is not a verdict: \(downgrades)")
+                    "a sweep timeout is not a verdict: \(downgrades)")
                 harness.host.clearScriptStalls()
                 harness.host.resumeStalledScripts()
                 ResilienceScenarios.changeTheServer(harness)
                 try await harness.run(for: SweepTimeoutBackoff.capSeconds + 300)
                 harness.maxStep = 5
                 try await harness.run(for: 60)
-                await Self.expectConverged(harness, "R15 at tier 1")
+                await Self.expectConverged(harness, "a sweep that always times out at tier 1")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R34 - a full sweep that cannot run beside a running helper
+        // MARK: A full sweep that cannot run beside a running helper
 
-        /// **R34** - the helper is running, and the full sweep a cycle owes to a request
-        /// cannot open its exec channel. That costs the cycle a listing of every root at
-        /// tier 0 and nothing more: no downgrade, no hold, the same helper still running.
-        /// The cycle's note names the sweep by what asked for it and the failure in the
+        /// The helper is running, and the full sweep a cycle owes to a request cannot
+        /// open its exec channel. That costs the cycle a listing of every root at tier 0
+        /// and nothing more: no downgrade, no hold, the same helper still running. The
+        /// cycle's note names the sweep by what asked for it and the failure in the
         /// error's own words, and the agent logs it, which is where a user reading
         /// `sshdrive logs` finds it.
-        @Test func r34AFullSweepThatCannotRunBesideTheHelperNamesItsReason() async throws {
+        @Test func aFullSweepThatCannotRunBesideTheHelperNamesItsReason() async throws {
             let harness = try ResilienceHarness()
             let capture = LogCapture()
             capture.install()
@@ -1144,7 +1156,7 @@ extension AgentScenarios {
             do {
                 try await harness.start()
                 try await harness.run(for: 10)
-                #expect(await harness.helperIsRunning(), "R34: tier 2 is up")
+                #expect(await harness.helperIsRunning(), "tier 2 is up")
                 let detector = try #require(
                     await harness.manager.detector(locationID: harness.location.id))
                 let starts = harness.host.helperStarts
@@ -1160,7 +1172,7 @@ extension AgentScenarios {
                         return (last?["reason"] as? String)?.contains("network up") == true
                     },
                     within: PollSchedule.idleInterval + 60)
-                #expect(answered, "R34: a cycle took the request")
+                #expect(answered, "a cycle took the request")
 
                 let status = await harness.detectorStatus()
                 let last = status["lastCycle"] as? [String: Any] ?? [:]
@@ -1168,24 +1180,24 @@ extension AgentScenarios {
                 let note = last["note"] as? String ?? ""
                 #expect(
                     note.hasPrefix("the full sweep (\(reason)) could not run: no exec channel"),
-                    "R34: the note names what asked for the sweep: \(last)")
+                    "the note names what asked for the sweep: \(last)")
                 #expect(
                     note == note.trimmingCharacters(in: .whitespacesAndNewlines),
-                    "R34: without ssh's CRLF: \(note.debugDescription)")
-                #expect(last["full"] as? Bool == true, "R34: \(last)")
-                #expect(last["tier"] as? String == "helper", "R34: \(last)")
-                #expect(harness.host.sweepCount == sweeps, "R34: no sweep ran")
-                #expect(await Self.downgrades(harness).isEmpty, "R34: not a tier failure")
-                #expect(status["retryingHigherTierInSeconds"] == nil, "R34: no hold")
+                    "without ssh's CRLF: \(note.debugDescription)")
+                #expect(last["full"] as? Bool == true, "\(last)")
+                #expect(last["tier"] as? String == "helper", "\(last)")
+                #expect(harness.host.sweepCount == sweeps, "no sweep ran")
+                #expect(await Self.downgrades(harness).isEmpty, "not a tier failure")
+                #expect(status["retryingHigherTierInSeconds"] == nil, "no hold")
                 #expect(await harness.helperIsRunning())
-                #expect(harness.host.helperStarts == starts, "R34: the same helper")
+                #expect(harness.host.helperStarts == starts, "the same helper")
                 // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
                 // (`Logging/LogCapture.swift`), so this half is the Linux build's.
                 #if !canImport(os)
                     let lines = capture.messages(category: Log.Category.agent)
                     #expect(
                         lines.contains { $0.contains(note) && !note.isEmpty },
-                        "R34: \(lines.filter { $0.contains("full sweep") })")
+                        "\(lines.filter { $0.contains("full sweep") })")
                 #endif
 
                 // The refusal was one channel's: the next full sweep runs.
@@ -1193,8 +1205,8 @@ extension AgentScenarios {
                 let swept = try await harness.run(
                     until: { harness.host.sweepCount > sweeps },
                     within: PollSchedule.idleInterval + 60)
-                #expect(swept, "R34: the next full sweep runs")
-                await Self.expectConverged(harness, "R34")
+                #expect(swept, "the next full sweep runs")
+                await Self.expectConverged(harness, "a full sweep beside the helper")
             } catch {
                 Issue.record(error)
             }
@@ -1203,25 +1215,25 @@ extension AgentScenarios {
 
         // MARK: The connection going during tier 2's own work
 
-        /// **R12** - the connection drops in the middle of the helper's upload, leaving a
-        /// temp file behind. The failed deployment belongs to a connection that is gone and
-        /// costs nothing; the next connection uploads again.
-        @Test func r12ADropMidUploadIsNotAVerdict() async throws {
+        /// The connection drops in the middle of the helper's upload, leaving a temp file
+        /// behind. The failed deployment belongs to a connection that is gone and costs
+        /// nothing; the next connection uploads again.
+        @Test func aDropMidUploadIsNotAVerdict() async throws {
             let harness = try ResilienceHarness()
             do {
                 harness.host.sever(
                     when: .treeChange(pathContaining: "/.cache/sshdrive/.sshdrive-upload-"))
                 try await harness.start(within: 200)
                 try await harness.run(for: 180)
-                await Self.expectConverged(harness, "R12")
+                await Self.expectConverged(harness, "a drop mid-upload")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R22** - the connection drops while the reconnect is deploying the helper.
-        @Test func r22ADropDuringTheDeploymentIsNotAVerdict() async throws {
+        /// The connection drops while the reconnect is deploying the helper.
+        @Test func aDropDuringTheDeploymentIsNotAVerdict() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -1229,17 +1241,17 @@ extension AgentScenarios {
                 harness.host.sever(when: .scriptOpened(.interrogate))
                 harness.host.severConnections()
                 try await harness.run(for: 180)
-                await Self.expectConverged(harness, "R22 (deploy)")
+                await Self.expectConverged(harness, "a drop during the deployment")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R25** - the location root stops resolving for a minute after a reconnect (an
-        /// autofs mount, a locked dataset). The helper cannot start without its root; that
-        /// is a hold of seconds, not a wait for the next idle cycle.
-        @Test func r25ARootMissingForAWhileHoldsTheHelperBriefly() async throws {
+        /// The location root stops resolving for a minute after a reconnect (an autofs
+        /// mount, a locked dataset). The helper cannot start without its root; that is a
+        /// hold of seconds, not a wait for the next idle cycle.
+        @Test func aRootMissingForAWhileHoldsTheHelperBriefly() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -1249,46 +1261,46 @@ extension AgentScenarios {
                 try await harness.run(for: 60)
                 harness.host.restoreRoot()
                 try await harness.run(for: 180)
-                await Self.expectConverged(harness, "R25")
+                await Self.expectConverged(harness, "a root missing after a reconnect")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: H12 at the helper and the sweep
+        // MARK: A pinned item is watched through its parent, at the helper and the sweep
 
-        /// **H12** at tier 2 - a pinned file and a pinned directory, two levels down in a
-        /// directory nothing else watches. The helper watches the directory each one sits
-        /// in, one level deep, so the file's edit and both deletions on the server arrive
-        /// as events, with no sweep, and each deletion takes its pin and its roots with it.
+        /// At tier 2, a pinned file and a pinned directory, two levels down in a directory
+        /// nothing else watches. The helper watches the directory each one sits in, one
+        /// level deep, so the file's edit and both deletions on the server arrive as
+        /// events, with no sweep, and each deletion takes its pin and its roots with it.
         /// The pinned directory's own deletion is reported there, as a `delete`: its own
-        /// watch writes `root_gone` only where nothing watches its parent (J17).
-        @Test func h12TheHelperWatchesPinnedItemsThroughTheirParents() async throws {
+        /// watch writes `root_gone` only where nothing watches its parent.
+        @Test func theHelperWatchesPinnedItemsThroughTheirParents() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
                 try await Self.pinnedItemsAreWatchedThroughTheirParents(
                     harness, at: .helper, within: 10)
-                await Self.expectConverged(harness, "H12 at tier 2")
+                await Self.expectConverged(harness, "pinned items at tier 2")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **H12** at tier 1 - the same on a server this build carries no helper for. The
-        /// shallow `find` of each parent reports the edited file, and the parent itself
-        /// once a deletion has moved its ctime. A `find` of a root that has gone prints
-        /// nothing at all, and the parents are too deep for the location root's own
-        /// shallow `find` to report.
-        @Test func h12TheSweepWatchesPinnedItemsThroughTheirParents() async throws {
+        /// At tier 1, the same on a server this build carries no helper for. The shallow
+        /// `find` of each parent reports the edited file, and the parent itself once a
+        /// deletion has moved its ctime. A `find` of a root that has gone prints nothing
+        /// at all, and the parents are too deep for the location root's own shallow
+        /// `find` to report.
+        @Test func theSweepWatchesPinnedItemsThroughTheirParents() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
                 try await Self.pinnedItemsAreWatchedThroughTheirParents(
                     harness, at: .sweep, within: 700)
-                await Self.expectConverged(harness, "H12 at tier 1")
+                await Self.expectConverged(harness, "pinned items at tier 1")
             } catch {
                 Issue.record(error)
             }
@@ -1320,11 +1332,11 @@ extension AgentScenarios {
             let roots = try await runtime.currentRootSet().sweepRoots()
             #expect(
                 Set(roots.shallow).isSuperset(of: [Data("work/notes".utf8), Data("work/projects".utf8)]),
-                "H12: the directory each pinned item is in is a shallow root: \(roots.shallow)",
+                "the directory each pinned item is in is a shallow root: \(roots.shallow)",
                 sourceLocation: sourceLocation)
             #expect(
                 roots.recursive == [Data(directory.utf8)],
-                "H12: only the pinned directory is a recursive root",
+                "only the pinned directory is a recursive root",
                 sourceLocation: sourceLocation)
             try await harness.run(for: 70)
 
@@ -1334,51 +1346,51 @@ extension AgentScenarios {
             let seen = try await harness.run(
                 until: { await harness.indexRow(file)?.size == Int64(edited.utf8.count) },
                 within: seconds)
-            #expect(seen, "H12: tier \(tier.rawValue) saw the edit", sourceLocation: sourceLocation)
+            #expect(seen, "tier \(tier.rawValue) saw the edit", sourceLocation: sourceLocation)
 
             for path in [file, directory] {
                 harness.host.delete(path)
                 let gone = try await harness.run(
                     until: { await harness.indexRow(path) == nil }, within: seconds)
                 #expect(
-                    gone, "H12: tier \(tier.rawValue) saw \(path) deleted",
+                    gone, "tier \(tier.rawValue) saw \(path) deleted",
                     sourceLocation: sourceLocation)
             }
             #expect(
                 await harness.detectorStatus()["tier"] as? String == tier.rawValue,
-                "H12: at the tier the scenario is about", sourceLocation: sourceLocation)
+                "at the tier the scenario is about", sourceLocation: sourceLocation)
             if tier == .helper {
                 #expect(
-                    harness.host.sweepCount == sweeps, "H12: with no sweep",
+                    harness.host.sweepCount == sweeps, "with no sweep",
                     sourceLocation: sourceLocation)
                 #expect(
                     harness.host.helperEvents.contains("delete \(directory)")
                         && !harness.host.helperEvents.contains { $0.hasPrefix("root_gone") },
-                    "H12: the parent's watch reported the pinned directory: \(harness.host.helperEvents)",
+                    "the parent's watch reported the pinned directory: \(harness.host.helperEvents)",
                     sourceLocation: sourceLocation)
             }
             #expect(
-                try await runtime.pinMarkers().pinRoots.isEmpty, "H12: the pins went with them",
+                try await runtime.pinMarkers().pinRoots.isEmpty, "the pins went with them",
                 sourceLocation: sourceLocation)
             let left = Set(try await runtime.currentRootSet().entries.map(\.path))
             #expect(
                 left.isDisjoint(with: [
                     Data("work/notes".utf8), Data("work/projects".utf8), Data(directory.utf8),
                 ]),
-                "H12: and so did their roots", sourceLocation: sourceLocation)
+                "and so did their roots", sourceLocation: sourceLocation)
         }
 
-        // MARK: J16 - an exclusion at the helper
+        // MARK: An exclusion at the helper
 
-        /// **J16** - a pinned `media` with `media/raw` excluded, at tier 2. The helper is
-        /// sent the exclusion in the index's spelling, which is the spelling of its roots
-        /// and of its events, and the line is byte for byte the one `helper/src/main.rs`
-        /// feeds the real helper. A write two levels inside the exclusion then produces no
-        /// event and leaves its row as it was, and a write beside it in the pinned
-        /// directory arrives with no sweep. A directory inside the exclusion that is a root
-        /// for its own reason - the one a re-pinned file sits in - is still watched: the
-        /// exclusion prunes the pin's walk and nothing else.
-        @Test func j16TheHelperPrunesAnExcludedSubtree() async throws {
+        /// A pinned `media` with `media/raw` excluded, at tier 2. The helper is sent the
+        /// exclusion in the index's spelling, which is the spelling of its roots and of its
+        /// events, and the line is byte for byte the one `helper/src/main.rs` feeds the
+        /// real helper. A write two levels inside the exclusion then produces no event and
+        /// leaves its row as it was, and a write beside it in the pinned directory arrives
+        /// with no sweep. A directory inside the exclusion that is a root for its own
+        /// reason - the one a re-pinned file sits in - is still watched: the exclusion
+        /// prunes the pin's walk and nothing else.
+        @Test func theHelperPrunesAnExcludedSubtree() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -1398,7 +1410,7 @@ extension AgentScenarios {
                 let runtime = try await harness.currentRuntime()
                 #expect(
                     try await runtime.pinMarkers().prunedExclusions() == [Data("media/raw".utf8)],
-                    "J16: the unpin inside the pin is an exclusion")
+                    "the unpin inside the pin is an exclusion")
                 // Rows for everything, listed the way a cycle lists, which makes none of
                 // these directories a root.
                 try await harness.perform("listing media") {
@@ -1409,31 +1421,31 @@ extension AgentScenarios {
                 let sent = try await harness.run(
                     until: { Self.lastRootsLine(host).contains(#""recursive":["media"]"#) },
                     within: 130)
-                #expect(sent, "J16: the next cycle sent the helper the pin")
+                #expect(sent, "the next cycle sent the helper the pin")
                 #expect(
                     Self.lastRootsLine(host)
                         == #"{"excluded":["media\/raw"],"op":"roots","recursive":["media"],"shallow":[""]}"#
                         + "\n",
-                    "J16: the root set the helper was sent")
+                    "the root set the helper was sent")
 
                 var sweeps = host.sweepCount
                 let clip = await harness.indexRow("media/raw/2023/clip.mov")
-                #expect(clip != nil, "J16: the file inside the exclusion has a row")
+                #expect(clip != nil, "the file inside the exclusion has a row")
                 host.writeFile("media/raw/2023/clip.mov", text: "take one, edited on the server\n")
                 let notes = "second, edited on the server\n"
                 host.writeFile("media/notes.txt", text: notes)
                 let seen = try await harness.run(
                     until: { await harness.indexRow("media/notes.txt")?.size == Int64(notes.utf8.count) },
                     within: 10)
-                #expect(seen, "J16: the write beside the exclusion arrived")
-                #expect(host.sweepCount == sweeps, "J16: as an event, with no sweep")
+                #expect(seen, "the write beside the exclusion arrived")
+                #expect(host.sweepCount == sweeps, "as an event, with no sweep")
                 #expect(
                     !host.helperEvents.contains { $0.contains("media/raw/2023") },
-                    "J16: no event from inside the exclusion: \(host.helperEvents)")
+                    "no event from inside the exclusion: \(host.helperEvents)")
                 #expect(
                     await harness.indexRow("media/raw/2023/clip.mov")?.metadataVersion
                         == clip?.metadataVersion,
-                    "J16: and its row as it was")
+                    "and its row as it was")
 
                 let kept = "media/raw/2024/keep.mov"
                 _ = try await harness.perform("sshdrive pin nas \(kept)") {
@@ -1442,39 +1454,39 @@ extension AgentScenarios {
                 #expect(
                     try await runtime.currentRootSet().sweepRoots().shallow
                         .contains(Data("media/raw/2024".utf8)),
-                    "J16: the re-pinned file's directory is a shallow root")
+                    "the re-pinned file's directory is a shallow root")
                 let resent = try await harness.run(
                     until: { Self.lastRootsLine(host).contains(#""media\/raw\/2024""#) },
                     within: 130)
-                #expect(resent, "J16: the next cycle sent the helper that root")
+                #expect(resent, "the next cycle sent the helper that root")
                 sweeps = host.sweepCount
                 let edited = "take two, edited on the server\n"
                 host.writeFile(kept, text: edited)
                 let keptSeen = try await harness.run(
                     until: { await harness.indexRow(kept)?.size == Int64(edited.utf8.count) },
                     within: 10)
-                #expect(keptSeen, "J16: a root inside the exclusion is still watched")
-                #expect(host.sweepCount == sweeps, "J16: by the helper, with no sweep")
+                #expect(keptSeen, "a root inside the exclusion is still watched")
+                #expect(host.sweepCount == sweeps, "by the helper, with no sweep")
                 #expect(
                     await harness.detectorStatus()["tier"] as? String == "helper",
-                    "J16: at tier 2 throughout")
-                await Self.expectConverged(harness, "J16")
+                    "at tier 2 throughout")
+                await Self.expectConverged(harness, "an exclusion at the helper")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: H16 / J17 - a root that has gone where nothing watches its parent
+        // MARK: A root that has gone where nothing watches its parent
 
-        /// **H16** - two `viewed` roots in a directory that is not a root, deleted on the
-        /// server, at tier 1. `find` reports a root that is not there on stderr alone, and
-        /// the deletion moves nothing inside the root, so the sweep's `gone` record is the
+        /// Two `viewed` roots in a directory that is not a root, deleted on the server, at
+        /// tier 1. `find` reports a root that is not there on stderr alone, and the
+        /// deletion moves nothing inside the root, so the sweep's `gone` record is the
         /// only report there is. The agent lists the nearest directory the server still
         /// has, and the deletion goes through the mass-deletion guard there: the root with
         /// a pending change of its own is held until nothing is pending, the other goes at
         /// once, and each takes its roots with it.
-        @Test func h16TheSweepReportsARootThatHasGone() async throws {
+        @Test func theSweepReportsARootThatHasGone() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1485,27 +1497,27 @@ extension AgentScenarios {
                 harness.host.delete("work/projects/lib")
                 let gone = try await harness.run(
                     until: { await harness.indexRow("work/projects/app") == nil }, within: 700)
-                #expect(gone, "H16: the sweep reported the root gone and its parent's listing took it")
-                #expect(harness.host.sweepCount > sweeps, "H16: by a sweep")
+                #expect(gone, "the sweep reported the root gone and its parent's listing took it")
+                #expect(harness.host.sweepCount > sweeps, "by a sweep")
                 #expect(
                     await harness.detectorStatus()["tier"] as? String == "sweep",
-                    "H16: at tier 1")
-                try await Self.expectHeldThenReleased(harness, runtime, "H16")
-                await Self.expectConverged(harness, "H16")
+                    "at tier 1")
+                try await Self.expectHeldThenReleased(harness, runtime, "a root gone at tier 1")
+                await Self.expectConverged(harness, "a root gone at tier 1")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **J17** - the same at tier 2, and a third root renamed. A root's own watch sees
+        /// The same at tier 2, and a third root renamed. A root's own watch sees
         /// `IN_DELETE_SELF` or `IN_MOVE_SELF` and nothing else - not where a renamed root
         /// went - and nothing watches the directory it sat in, so the helper says
         /// `root_gone`, never `delete`, which would apply at once past the guard. The
         /// agent lists the nearest directory the server still has: the deletions go
         /// through the guard as at tier 1, the renamed root is found there under its new
         /// name, and none of it waits for a sweep.
-        @Test func j17TheHelperReportsARootThatHasGone() async throws {
+        @Test func theHelperReportsARootThatHasGone() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -1514,20 +1526,20 @@ extension AgentScenarios {
                 let sent = try await harness.run(
                     until: { Self.lastRootsLine(host).contains(#""work\/projects\/old""#) },
                     within: 130)
-                #expect(sent, "J17: the next cycle sent the helper the three roots")
+                #expect(sent, "the next cycle sent the helper the three roots")
                 let sweeps = host.sweepCount
                 host.delete("work/projects/app")
                 host.delete("work/projects/lib")
                 let gone = try await harness.run(
                     until: { await harness.indexRow("work/projects/app") == nil }, within: 10)
-                #expect(gone, "J17: the helper reported the root gone and its parent's listing took it")
+                #expect(gone, "the helper reported the root gone and its parent's listing took it")
                 #expect(
                     host.helperEvents.contains("root_gone work/projects/app")
                         && host.helperEvents.contains("root_gone work/projects/lib"),
-                    "J17: \(host.helperEvents)")
+                    "\(host.helperEvents)")
                 #expect(
                     !host.helperEvents.contains { $0.hasPrefix("delete work/projects") },
-                    "J17: never a delete: \(host.helperEvents)")
+                    "never a delete: \(host.helperEvents)")
 
                 host.rename("work/projects/old", to: "work/projects/new")
                 let renamed = try await harness.run(
@@ -1537,17 +1549,17 @@ extension AgentScenarios {
                         return new != nil && old == nil
                     },
                     within: 10)
-                #expect(renamed, "J17: the renamed root is found under its new name")
+                #expect(renamed, "the renamed root is found under its new name")
                 #expect(
                     !Set(try await runtime.currentRootSet().entries.map(\.path))
                         .contains(Data("work/projects/old".utf8)),
-                    "J17: and the old name is no longer a root")
-                #expect(host.sweepCount == sweeps, "J17: with no sweep")
+                    "and the old name is no longer a root")
+                #expect(host.sweepCount == sweeps, "with no sweep")
                 #expect(
                     await harness.detectorStatus()["tier"] as? String == "helper",
-                    "J17: at tier 2 throughout")
-                try await Self.expectHeldThenReleased(harness, runtime, "J17")
-                await Self.expectConverged(harness, "J17")
+                    "at tier 2 throughout")
+                try await Self.expectHeldThenReleased(harness, runtime, "a root gone at tier 2")
+                await Self.expectConverged(harness, "a root gone at tier 2")
             } catch {
                 Issue.record(error)
             }
@@ -1627,25 +1639,27 @@ extension AgentScenarios {
                 sourceLocation: sourceLocation)
         }
 
-        // MARK: H22 - a directory the sweep cannot read
+        // MARK: A directory the sweep cannot read
 
-        /// **H22**, the agent's half (`SQ-093`) - a pinned `docs/A/D` at tier 1. `docs/A`
-        /// loses every permission, and a file is created in `docs/A/D` by a process that
-        /// opened the directory before. The sweep cannot reach either directory, names
-        /// both `unreadable`, and its window moves on past the file; the agent keeps both
-        /// in the index, across a restart, and once a sweep can read them again lists
-        /// `docs/A` and the whole of `docs/A/D`, and the file gets its row. Then
-        /// `docs/A/D/G` is given to another owner and group with mode `770`, so the account
-        /// cannot read it, a file is created in it, and the account joins the group:
-        /// nothing a sweep tests by time moves, and the directory is listed because the
-        /// sweep no longer names it.
+        /// What the agent does about a directory the sweep cannot read, with a pinned
+        /// `docs/A/D` at tier 1. `docs/A` loses every permission, and a file is created in
+        /// `docs/A/D` by a process that opened the directory before. The sweep cannot reach
+        /// either directory, names both `unreadable`, and its window moves on past the
+        /// file; the agent keeps both in the index, across a restart, and once a sweep can
+        /// read them again lists `docs/A` and the whole of `docs/A/D`, and the file gets
+        /// its row. Then `docs/A/D/G` is given to another owner and group with mode `770`,
+        /// so the account cannot read it, a file is created in it, and the account joins
+        /// the group: nothing a sweep tests by time moves, and the directory is listed
+        /// because the sweep no longer names it.
         ///
         /// On the modelled server rather than a real `find`: the window is minutes on the
         /// server's clock, so the miss needs sweeps minutes apart, which a driven clock
         /// gives at once and a real one in real minutes. The model runs the script's own
-        /// tests on the SFTP model's permissions (`FakeRemoteHost.runSweep`); H23 holds
-        /// those tests to a real shell and a real `find`.
-        @Test func h22ADirectoryTheSweepCannotReadIsListedOnceItCan() async throws {
+        /// tests on the SFTP model's permissions (`FakeRemoteHost.runSweep`);
+        /// `testASweepNamesEveryDirectoryItCannotRead` in
+        /// `Tests/ServerModelTests/SweepScenarios.swift` holds those tests to a real
+        /// shell and a real `find`.
+        @Test func aDirectoryTheSweepCannotReadIsListedOnceItCan() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1658,67 +1672,67 @@ extension AgentScenarios {
                     _ = try await base.control("pin", ["name": "nas", "path": "docs/A/D"])
                 }
                 try await harness.run(for: 130)
-                #expect(await harness.indexRow("docs/A/D/d.txt") != nil, "H22: the pin was listed")
+                #expect(await harness.indexRow("docs/A/D/d.txt") != nil, "the pin was listed")
 
                 host.changeMode("docs/A", to: 0)
                 host.writeFile("docs/A/D/new.txt", text: "written through a descriptor\n")
                 let blocked = [Data("docs/A".utf8), Data("docs/A/D".utf8)]
                 let kept = try await harness.run(
                     until: { await Self.unreadable(harness) == blocked }, within: 700)
-                #expect(kept, "H22: the agent keeps both directories the sweep could not read")
+                #expect(kept, "the agent keeps both directories the sweep could not read")
                 try await Self.sweepPast("docs/A/D/new.txt", harness)
                 #expect(
-                    await harness.indexRow("docs/A/D/d.txt") != nil, "H22: and no row went with them")
+                    await harness.indexRow("docs/A/D/d.txt") != nil, "and no row went with them")
 
                 try await harness.restartAgent()
                 try await harness.run(for: 130)
-                #expect(await Self.unreadable(harness) == blocked, "H22: an agent restart keeps them")
-                #expect(await harness.indexRow("docs/A/D/new.txt") == nil, "H22: the file is not seen yet")
+                #expect(await Self.unreadable(harness) == blocked, "an agent restart keeps them")
+                #expect(await harness.indexRow("docs/A/D/new.txt") == nil, "the file is not seen yet")
 
                 host.changeMode("docs/A", to: 0o755)
                 let found = try await harness.run(
                     until: { await harness.indexRow("docs/A/D/new.txt") != nil }, within: 700)
-                #expect(found, "H22: the file created while docs/A could not be read has a row")
+                #expect(found, "the file created while docs/A could not be read has a row")
                 #expect(
                     await Self.unreadable(harness).isEmpty,
-                    "H22: and the agent has forgotten both directories")
+                    "and the agent has forgotten both directories")
 
                 host.makeDirectory("docs/A/D/G")
                 host.writeFile("docs/A/D/G/g.txt", text: "golf\n")
                 let listed = try await harness.run(
                     until: { await harness.indexRow("docs/A/D/G/g.txt") != nil }, within: 700)
-                #expect(listed, "H22: the pin's sweep found docs/A/D/G")
+                #expect(listed, "the pin's sweep found docs/A/D/G")
                 host.changeOwner("docs/A/D/G", uid: 2000, gid: 3000)
                 host.changeMode("docs/A/D/G", to: 0o770)
                 host.writeFile("docs/A/D/G/h.txt", text: "hotel\n")
                 let named = try await harness.run(
                     until: { await Self.unreadable(harness) == [Data("docs/A/D/G".utf8)] },
                     within: 700)
-                #expect(named, "H22: a directory of another owner and group is named by the second walk")
+                #expect(named, "a directory of another owner and group is named by the second walk")
                 try await Self.sweepPast("docs/A/D/G/h.txt", harness)
-                #expect(await harness.indexRow("docs/A/D/G/h.txt") == nil, "H22: its new file is not seen yet")
+                #expect(await harness.indexRow("docs/A/D/G/h.txt") == nil, "its new file is not seen yet")
 
                 host.joinGroup(3000)
                 let joined = try await harness.run(
                     until: { await harness.indexRow("docs/A/D/G/h.txt") != nil }, within: 700)
-                #expect(joined, "H22: joining the group, which moves no ctime, lets the file be listed")
-                #expect(await Self.unreadable(harness).isEmpty, "H22: and the directory is forgotten")
+                #expect(joined, "joining the group, which moves no ctime, lets the file be listed")
+                #expect(await Self.unreadable(harness).isEmpty, "and the directory is forgotten")
                 #expect(
-                    await harness.detectorStatus()["tier"] as? String == "sweep", "H22: at tier 1")
-                await Self.expectConverged(harness, "H22")
+                    await harness.detectorStatus()["tier"] as? String == "sweep", "at tier 1")
+                await Self.expectConverged(harness, "a directory the sweep cannot read")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **H22**, a directory below one the sweep can read again that still cannot be
-        /// listed. A BSD `find` skips a directory the account can read but not search
-        /// without a word or a failing exit (`SQ-093`), so no sweep names it; the agent's
-        /// listing of it fails, and it keeps an entry of its own while the directory above
-        /// it is forgotten, so each later sweep lists it alone rather than the whole
-        /// subtree again. Its file arrives once it can be searched.
-        @Test func h22ADirectoryBelowThatStillCannotBeListedKeepsAnEntryOfItsOwn() async throws {
+        /// A directory below one the sweep can read again that still cannot be listed. A
+        /// BSD `find` skips a directory the account can read but not search without a word
+        /// or a failing exit, so no sweep names it; the agent's listing of it fails, and
+        /// it keeps an entry of its own while the directory above it is forgotten, so each
+        /// later sweep lists it alone rather than the whole subtree again. Its file
+        /// arrives once it can be searched.
+        @Test func aDirectoryBelowThatStillCannotBeListedKeepsAnEntryOfItsOwn() async throws {
             let harness = try ResilienceHarness(profile: .freeBSD, shipsHelper: false)
             do {
                 try await harness.start()
@@ -1731,13 +1745,13 @@ extension AgentScenarios {
                     _ = try await base.control("pin", ["name": "nas", "path": "docs"])
                 }
                 try await harness.run(for: 130)
-                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "H22: the pin was listed")
+                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "the pin was listed")
 
                 host.changeMode("docs/A", to: 0)
                 host.writeFile("docs/A/S/new.txt", text: "written through a descriptor\n")
                 let named = try await harness.run(
                     until: { await Self.unreadable(harness) == [Data("docs/A".utf8)] }, within: 700)
-                #expect(named, "H22: the second walk names docs/A")
+                #expect(named, "the second walk names docs/A")
                 try await Self.sweepPast("docs/A/S/new.txt", harness)
 
                 host.changeMode("docs/A/S", to: 0o600)
@@ -1746,31 +1760,31 @@ extension AgentScenarios {
                     until: { await Self.unreadable(harness) == [Data("docs/A/S".utf8)] }, within: 700)
                 #expect(
                     narrowed,
-                    "H22: docs/A is listed and forgotten, and docs/A/S, which cannot be, has an entry of its own")
+                    "docs/A is listed and forgotten, and docs/A/S, which cannot be, has an entry of its own")
                 try await harness.run(for: 130)
                 #expect(
                     await Self.unreadable(harness) == [Data("docs/A/S".utf8)],
-                    "H22: which it keeps while the directory cannot be listed")
-                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "H22: and no row went")
+                    "which it keeps while the directory cannot be listed")
+                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "and no row went")
 
                 host.changeMode("docs/A/S", to: 0o755)
                 let found = try await harness.run(
                     until: { await harness.indexRow("docs/A/S/new.txt") != nil }, within: 700)
-                #expect(found, "H22: the file arrives once docs/A/S can be searched")
-                #expect(await Self.unreadable(harness).isEmpty, "H22: and the entry is forgotten")
-                await Self.expectConverged(harness, "H22")
+                #expect(found, "the file arrives once docs/A/S can be searched")
+                #expect(await Self.unreadable(harness).isEmpty, "and the entry is forgotten")
+                await Self.expectConverged(harness, "a directory below that cannot be listed")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **H22**, a directory the shell's tests call unreadable while `find` reads it.
-        /// busybox's `test` reads the mode bits rather than asking the kernel (`SQ-093`),
-        /// so where an ACL grants what the bits deny, a sweep names a directory and prints
-        /// a change inside it as well. The hit is listed all the same, and the directory
-        /// stays kept while the sweep names it.
-        @Test func h22AHitInADirectoryTheSweepNamesIsStillListed() async throws {
+        /// A directory the shell's tests call unreadable while `find` reads it. busybox's
+        /// `test` reads the mode bits rather than asking the kernel, so where an ACL
+        /// grants what the bits deny, a sweep names a directory and prints a change inside
+        /// it as well. The hit is listed all the same, and the directory stays kept while
+        /// the sweep names it.
+        @Test func aHitInADirectoryTheSweepNamesIsStillListed() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1782,7 +1796,7 @@ extension AgentScenarios {
                     _ = try await base.control("pin", ["name": "nas", "path": "docs"])
                 }
                 try await harness.run(for: 130)
-                #expect(await harness.indexRow("docs/A/a.txt") != nil, "H22: the pin was listed")
+                #expect(await harness.indexRow("docs/A/a.txt") != nil, "the pin was listed")
 
                 host.writeFile("docs/A/new.txt", text: "written where an ACL grants\n")
                 let runtime = try await harness.currentRuntime()
@@ -1791,10 +1805,10 @@ extension AgentScenarios {
                     unreadable: [Data("./docs/A".utf8)])
                 #expect(
                     await harness.indexRow("docs/A/new.txt") != nil,
-                    "H22: the hit in a directory the sweep names is listed")
+                    "the hit in a directory the sweep names is listed")
                 #expect(
                     await Self.unreadable(harness) == [Data("docs/A".utf8)],
-                    "H22: and the directory is kept while the sweep names it")
+                    "and the directory is kept while the sweep names it")
             } catch {
                 Issue.record(error)
             }
@@ -1805,18 +1819,18 @@ extension AgentScenarios {
             (try? await harness.currentRuntime().unreadableDirectories()) ?? []
         }
 
-        // MARK: H24 - a directory's listing error stays until it lists
+        // MARK: A directory's listing error stays until it lists
 
-        /// **H24** - a directory whose listing fails for a reason of its own stays on
-        /// `status` until a listing of it succeeds, it is deleted, or the root set no
-        /// longer watches it, and an agent restart keeps it.
+        /// A directory whose listing fails for a reason of its own stays on `status`
+        /// until a listing of it succeeds, it is deleted, or the root set no longer
+        /// watches it, and an agent restart keeps it.
         ///
         /// At tier 1 a directory is listed only when a sweep finds a change in it, so the
         /// cycles after a failed listing list nothing there, and an error that lasted only
         /// as long as its cycle would be gone from `status` within a minute while the
         /// directory still could not be listed. The SFTP server refuses `docs/A` while the
         /// sweep's `find` reads it, as an ACL or a chroot can arrange.
-        @Test func h24ADirectorysListingErrorStaysUntilItLists() async throws {
+        @Test func aDirectorysListingErrorStaysUntilItLists() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1828,7 +1842,7 @@ extension AgentScenarios {
                 host.writeFile("docs/keep.txt", text: "kept\n")
                 try await Self.control(harness, "pin", ["name": "nas", "path": "docs"])
                 try await harness.run(for: 130)
-                #expect(await harness.indexRow("docs/A/a.txt") != nil, "H24: the pin was listed")
+                #expect(await harness.indexRow("docs/A/a.txt") != nil, "the pin was listed")
 
                 // A file written into docs/A is a hit there, and the listing is refused.
                 let refused = "\(host.root)/docs/A"
@@ -1837,20 +1851,20 @@ extension AgentScenarios {
                 let named = try await harness.run(
                     until: { await Self.listingErrors(harness).map(\.path) == ["docs/A"] },
                     within: 300)
-                #expect(named, "H24: status names docs/A")
+                #expect(named, "status names docs/A")
                 let first = await Self.listingErrors(harness)
-                #expect(first.first?.error == "Permission denied.", "H24: \(first)")
+                #expect(first.first?.error == "Permission denied.", "\(first)")
 
                 // Cycles that list nothing there, and an agent restart, leave it named,
                 // with the time its listing first failed.
                 try await harness.run(for: 700)
                 var now = await Self.listingErrors(harness)
-                #expect(Self.same(now, first), "H24: ten minutes of cycles later: \(now)")
+                #expect(Self.same(now, first), "ten minutes of cycles later: \(now)")
                 try await harness.restartAgent()
                 try await harness.run(for: 130)
                 now = await Self.listingErrors(harness)
-                #expect(Self.same(now, first), "H24: after an agent restart: \(now)")
-                #expect(await harness.indexRow("docs/A/b.txt") == nil, "H24: b.txt not seen yet")
+                #expect(Self.same(now, first), "after an agent restart: \(now)")
+                #expect(await harness.indexRow("docs/A/b.txt") == nil, "b.txt not seen yet")
 
                 // Readable again: the next change found in docs/A lists it, the file it
                 // could not take in arrives, and the error goes.
@@ -1858,9 +1872,9 @@ extension AgentScenarios {
                 host.writeFile("docs/A/c.txt", text: "charlie\n")
                 let listed = try await harness.run(
                     until: { await harness.indexRow("docs/A/c.txt") != nil }, within: 300)
-                #expect(listed, "H24: docs/A is listed once it can be")
-                #expect(await harness.indexRow("docs/A/b.txt") != nil, "H24: with b.txt")
-                #expect(await Self.listingErrors(harness).isEmpty, "H24: and its error has gone")
+                #expect(listed, "docs/A is listed once it can be")
+                #expect(await harness.indexRow("docs/A/b.txt") != nil, "with b.txt")
+                #expect(await Self.listingErrors(harness).isEmpty, "and its error has gone")
 
                 // Refused again, then unpinned with a.txt still cached: docs/A holds a
                 // materialized file, so it is a root of its own and keeps its error. Once
@@ -1877,15 +1891,15 @@ extension AgentScenarios {
                 let again = try await harness.run(
                     until: { await Self.listingErrors(harness).map(\.path) == ["docs/A"] },
                     within: 300)
-                #expect(again, "H24: refused again")
+                #expect(again, "refused again")
                 try await Self.control(harness, "unpin", ["name": "nas", "path": "docs"])
                 try await harness.run(for: 130)
                 now = await Self.listingErrors(harness)
-                #expect(now.map(\.path) == ["docs/A"], "H24: unpinned with a file cached: \(now)")
+                #expect(now.map(\.path) == ["docs/A"], "unpinned with a file cached: \(now)")
                 harness.replica.setMaterialized([readme], locationID: location)
                 await harness.manager.materializedItemsChanged(locationID: location)
                 now = await Self.listingErrors(harness)
-                #expect(now.isEmpty, "H24: evicted, docs/A is no longer watched: \(now)")
+                #expect(now.isEmpty, "evicted, docs/A is no longer watched: \(now)")
 
                 // Pinned and refused once more, then deleted on the server: the listing of
                 // docs takes its row, and its error with it.
@@ -1894,35 +1908,35 @@ extension AgentScenarios {
                 let third = try await harness.run(
                     until: { await Self.listingErrors(harness).map(\.path) == ["docs/A"] },
                     within: 300)
-                #expect(third, "H24: refused once more")
+                #expect(third, "refused once more")
                 host.delete("docs/A")
                 let deleted = try await harness.run(
                     until: { await harness.indexRow("docs/A") == nil }, within: 300)
-                #expect(deleted, "H24: docs/A is deleted")
+                #expect(deleted, "docs/A is deleted")
                 now = await Self.listingErrors(harness)
-                #expect(now.isEmpty, "H24: deleted: \(now)")
+                #expect(now.isEmpty, "deleted: \(now)")
                 host.sftp.denied.remove(refused)
-                await Self.expectConverged(harness, "H24")
+                await Self.expectConverged(harness, "a directory's listing error")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **H24**, a folder directly in a shallow root. The location root is a root of its
-        /// own, since README.txt is cached there, and is watched one level deep: a file
+        /// The same for a folder directly in a shallow root. The location root is a root of
+        /// its own, since README.txt is cached there, and is watched one level deep: a file
         /// written into `private` changes that folder's own entry, the sweep finds it, and
         /// the agent lists `private`, which the server refuses. The folder is no root, but
         /// the next change to it gets it listed all the same, so its error stays through
         /// the cycles that rebuild the root set, and goes when it lists.
-        @Test func h24AFolderInAShallowRootKeepsItsErrorUntilItLists() async throws {
+        @Test func aFolderInAShallowRootKeepsItsErrorUntilItLists() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
                 let host = harness.host
                 host.makeDirectory("private")
                 try await harness.run(for: 130)
-                #expect(await harness.indexRow("private") != nil, "H24: the folder has a row")
+                #expect(await harness.indexRow("private") != nil, "the folder has a row")
 
                 let refused = "\(host.root)/private"
                 host.sftp.denied.insert(refused)
@@ -1930,34 +1944,35 @@ extension AgentScenarios {
                 let named = try await harness.run(
                     until: { await Self.listingErrors(harness).map(\.path) == ["private"] },
                     within: 300)
-                #expect(named, "H24: status names private")
+                #expect(named, "status names private")
                 try await harness.run(for: 300)
                 var now = await Self.listingErrors(harness)
-                #expect(now.map(\.path) == ["private"], "H24: five minutes of cycles later: \(now)")
+                #expect(now.map(\.path) == ["private"], "five minutes of cycles later: \(now)")
 
                 host.sftp.denied.remove(refused)
                 host.writeFile("private/b.txt", text: "bravo\n")
                 let listed = try await harness.run(
                     until: { await harness.indexRow("private/b.txt") != nil }, within: 300)
-                #expect(listed, "H24: private is listed once it can be")
-                #expect(await harness.indexRow("private/a.txt") != nil, "H24: with a.txt")
+                #expect(listed, "private is listed once it can be")
+                #expect(await harness.indexRow("private/a.txt") != nil, "with a.txt")
                 now = await Self.listingErrors(harness)
-                #expect(now.isEmpty, "H24: and its error has gone: \(now)")
-                await Self.expectConverged(harness, "H24")
+                #expect(now.isEmpty, "and its error has gone: \(now)")
+                await Self.expectConverged(harness, "a folder in a shallow root")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: H25 - the directories the sweep cannot read, on status
+        // MARK: The directories the sweep cannot read, on status
 
-        /// **H25** - `status` names each directory a sweep cannot read, with when a sweep
-        /// first named it, until the agent has listed it after a sweep can, and an agent
-        /// restart keeps them. They are H22's `unreadable` entries: a change made in such a
+        /// `status` names each directory a sweep cannot read, with when a sweep first named
+        /// it, until the agent has listed it after a sweep can, and an agent restart keeps
+        /// them. They are the `unreadable` entries
+        /// `aDirectoryTheSweepCannotReadIsListedOnceItCan` keeps: a change made in such a
         /// directory is not found until then, and the user is the one who can give the
         /// account its permission back.
-        @Test func h25StatusNamesTheDirectoriesTheSweepCannotRead() async throws {
+        @Test func statusNamesTheDirectoriesTheSweepCannotRead() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1967,7 +1982,7 @@ extension AgentScenarios {
                 host.writeFile("docs/A/D/d.txt", text: "delta\n")
                 try await Self.control(harness, "pin", ["name": "nas", "path": "docs/A/D"])
                 try await harness.run(for: 130)
-                #expect(await Self.unreadableOnStatus(harness).isEmpty, "H25: nothing named yet")
+                #expect(await Self.unreadableOnStatus(harness).isEmpty, "nothing named yet")
 
                 host.changeMode("docs/A", to: 0)
                 let before = harness.clock.now()
@@ -1976,13 +1991,13 @@ extension AgentScenarios {
                         await Self.unreadableOnStatus(harness).map(\.path) == ["docs/A", "docs/A/D"]
                     },
                     within: 700)
-                #expect(named, "H25: status names both directories")
+                #expect(named, "status names both directories")
                 let first = await Self.unreadableOnStatus(harness)
                 #expect(
                     first.allSatisfy { $0.firstSeen >= before - 1 && $0.firstSeen <= harness.clock.now() + 1 },
-                    "H25: each with the time a sweep first named it: \(first), from \(before)")
+                    "each with the time a sweep first named it: \(first), from \(before)")
                 var watch = (try await Self.status(harness))["watch"] as? [String: Any] ?? [:]
-                #expect(watch["unreadableCount"] as? Int == 2, "H25: \(watch)")
+                #expect(watch["unreadableCount"] as? Int == 2, "\(watch)")
 
                 // Later sweeps that name them again, and an agent restart, move nothing.
                 try await harness.run(for: 700)
@@ -1992,17 +2007,17 @@ extension AgentScenarios {
                 #expect(
                     now.map(\.path) == first.map(\.path)
                         && zip(now, first).allSatisfy { abs($0.firstSeen - $1.firstSeen) < 1 },
-                    "H25: after sweeps and an agent restart: \(now), first \(first)")
+                    "after sweeps and an agent restart: \(now), first \(first)")
 
                 // Readable again: the agent lists both, and status no longer names them.
                 host.changeMode("docs/A", to: 0o755)
                 let listed = try await harness.run(
                     until: { await Self.unreadableOnStatus(harness).isEmpty }, within: 700)
-                #expect(listed, "H25: gone from status once listed")
+                #expect(listed, "gone from status once listed")
                 watch = (try await Self.status(harness))["watch"] as? [String: Any] ?? [:]
-                #expect(watch["unreadable"] == nil && watch["unreadableCount"] == nil, "H25: \(watch)")
-                #expect(await Self.unreadable(harness).isEmpty, "H25: and from the index")
-                await Self.expectConverged(harness, "H25")
+                #expect(watch["unreadable"] == nil && watch["unreadableCount"] == nil, "\(watch)")
+                #expect(await Self.unreadable(harness).isEmpty, "and from the index")
+                await Self.expectConverged(harness, "unreadable directories on status")
             } catch {
                 Issue.record(error)
             }
@@ -2092,25 +2107,26 @@ extension AgentScenarios {
             #expect(past, "a sweep's window has moved past \(path)", sourceLocation: sourceLocation)
         }
 
-        // MARK: H26 - a sweep whose listing the connection failed
+        // MARK: A sweep whose listing the connection failed
 
-        /// **H26** - a sweep stores its server stamp only when every listing its hits asked
-        /// for was made, or failed for a reason of the directory's own. The server changes
-        /// in `docs` five minutes before a sweep, and restarts as that sweep's listing opens
+        /// A sweep stores its server stamp only when every listing its hits asked for was
+        /// made, or failed for a reason of the directory's own. The server changes in
+        /// `docs` five minutes before a sweep, and restarts as that sweep's listing opens
         /// `docs`: the connection goes, and `sshd` refuses the reconnect that the listing's
-        /// one retry waits for (gotcha 59). The stamp stays where it was, and the sweep after
-        /// the reconnect, five minutes on, reaches back over the change and lists `docs`.
+        /// one retry waits for. The stamp stays where it was, and the sweep after the
+        /// reconnect, five minutes on, reaches back over the change and lists `docs`.
         /// Stored, the stamp would open every later window a minute before the sweep that
         /// failed, and no sweep would print the change again. A listing refused for the
-        /// directory's own sake, as in H24, holds nothing back: the index keeps the
-        /// directory's error until it lists, and the stamp moves on.
-        @Test func h26ASweepWhoseListingTheConnectionFailedStoresNoStamp() async throws {
+        /// directory's own sake, as in `aDirectorysListingErrorStaysUntilItLists`, holds
+        /// nothing back: the index keeps the directory's error until it lists, and the
+        /// stamp moves on.
+        @Test func aSweepWhoseListingTheConnectionFailedStoresNoStamp() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
                 #expect(settled)
                 try await harness.run(for: 10)
-                try await Self.storeAStampAndChangeTheServer(harness, "H26")
+                try await Self.storeAStampAndChangeTheServer(harness, "a lost sweep listing")
                 let detector = try #require(
                     await harness.manager.detector(locationID: harness.location.id))
                 let stamp = try await harness.currentRuntime().sweepServerTime()
@@ -2121,19 +2137,19 @@ extension AgentScenarios {
                     await detector.runCycle()
                 }
                 harness.host.sshd = .running
-                #expect(cut.listingsLostToTheConnection == 1, "H26: the listing of docs failed")
-                #expect(await harness.indexRow("docs/c.txt") == nil, "H26: docs was not listed")
+                #expect(cut.listingsLostToTheConnection == 1, "the listing of docs failed")
+                #expect(await harness.indexRow("docs/c.txt") == nil, "docs was not listed")
                 let kept = try await harness.currentRuntime().sweepServerTime()
-                #expect(kept == stamp, "H26: the stamp stays where it was")
+                #expect(kept == stamp, "the stamp stays where it was")
 
                 // The reconnect, and five more minutes before the next sweep.
                 try await harness.run(for: 300)
                 try await harness.perform("the sweep after the reconnect") {
                     _ = await detector.runCycle()
                 }
-                await Self.expectTheChangeSwept(harness, "H26: the sweep after the reconnect")
+                await Self.expectTheChangeSwept(harness, "the sweep after the reconnect")
                 let stored = try await harness.currentRuntime().sweepServerTime()
-                #expect((stored ?? 0) > (stamp ?? 0), "H26: which stores its stamp")
+                #expect((stored ?? 0) > (stamp ?? 0), "which stores its stamp")
 
                 // A listing the server refuses: the directory keeps its error, and the stamp
                 // is stored all the same.
@@ -2147,9 +2163,9 @@ extension AgentScenarios {
                 }
                 #expect(denied.listingsLostToTheConnection == 0)
                 let after = try await harness.currentRuntime().sweepServerTime()
-                #expect((after ?? 0) > (stored ?? 0), "H26: a refused listing holds no stamp")
+                #expect((after ?? 0) > (stored ?? 0), "a refused listing holds no stamp")
                 let errors = await Self.listingErrors(harness).map(\.path)
-                #expect(errors == ["docs"], "H26: docs keeps its error: \(errors)")
+                #expect(errors == ["docs"], "docs keeps its error: \(errors)")
 
                 // Readable again: the next change found there lists it, with the file the
                 // refused listing could not take in.
@@ -2159,42 +2175,42 @@ extension AgentScenarios {
                 try await harness.perform("a sweep that lists docs again") {
                     _ = await detector.runCycle()
                 }
-                #expect(await harness.indexRow("docs/d.txt") != nil, "H26: d.txt arrives")
-                #expect(await Self.listingErrors(harness).isEmpty, "H26: and the error goes")
+                #expect(await harness.indexRow("docs/d.txt") != nil, "d.txt arrives")
+                #expect(await Self.listingErrors(harness).isEmpty, "and the error goes")
 
                 await detector.setPaused(false)
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "H26")
+                await Self.expectConverged(harness, "a lost sweep listing")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: M5 - a `readlink` the connection fails
+        // MARK: A `readlink` the connection fails
 
-        /// **M5** - a `readlink` the connection fails fails the listing it is part of, as a
-        /// `readdir` the connection fails does, and every row in the directory stays as it
-        /// was. `docs` holds a link to the file beside it, listed and shown. The server
-        /// changes in `docs`, and restarts as the sweep's listing reads the link: the
-        /// connection goes, and `sshd` refuses the reconnect that the `readlink`'s one retry
-        /// waits for (gotcha 59). The link keeps its row and its target, nothing in `docs`
-        /// is anchored, the stamp stays where it was (H26), and the sweep after the reconnect
-        /// lists `docs` with the change and the link. Taken for the link's own failure, the
-        /// `readlink` would leave the link without a target: its row hidden and anchored,
-        /// and the link gone from Finder until something listed `docs` again. A `readlink`
-        /// the server refuses for the link's own sake still hides the link and fails
-        /// nothing (M2).
-        @Test func m5AReadlinkTheConnectionFailsFailsTheListing() async throws {
+        /// A `readlink` the connection fails fails the listing it is part of, as a
+        /// `readdir` the connection fails does, and every row in the directory stays as
+        /// it was. `docs` holds a link to the file beside it, listed and shown. The
+        /// server changes in `docs`, and restarts as the sweep's listing reads the link:
+        /// the connection goes, and `sshd` refuses the reconnect that the `readlink`'s
+        /// one retry waits for. The link keeps its row and its target, nothing in `docs`
+        /// is anchored, the stamp stays where it was, and the sweep after the reconnect
+        /// lists `docs` with the change and the link. Taken for the link's own failure,
+        /// the `readlink` would leave the link without a target: its row hidden and
+        /// anchored, and the link gone from Finder until something listed `docs` again. A
+        /// `readlink` the server refuses for the link's own sake still hides the link and
+        /// fails nothing.
+        @Test func aReadlinkTheConnectionFailsFailsTheListing() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
                 #expect(settled)
                 harness.host.sftp.putSymlink("docs/link", target: "a.txt")
                 try await harness.run(for: 10)
-                try await Self.storeAStampAndChangeTheServer(harness, "M5")
+                try await Self.storeAStampAndChangeTheServer(harness, "a lost readlink")
                 let shown = await harness.indexRow("docs/link")
-                #expect(shown?.hidden == 0, "M5: the link is listed and shown")
+                #expect(shown?.hidden == 0, "the link is listed and shown")
                 #expect(shown?.linkTarget == Data("a.txt".utf8))
                 let detector = try #require(
                     await harness.manager.detector(locationID: harness.location.id))
@@ -2212,52 +2228,52 @@ extension AgentScenarios {
                     await detector.runCycle()
                 }
                 harness.host.sshd = .running
-                #expect(cut.listingsLostToTheConnection == 1, "M5: the listing of docs failed")
+                #expect(cut.listingsLostToTheConnection == 1, "the listing of docs failed")
                 let kept = await harness.indexRow("docs/link")
-                #expect(kept?.hidden == 0, "M5: the link is still shown")
-                #expect(kept?.linkTarget == Data("a.txt".utf8), "M5: with its target")
-                #expect(await harness.indexRow("docs/c.txt") == nil, "M5: docs was not listed")
-                #expect(await harness.indexRow("docs/b.txt") != nil, "M5: nor its deletion")
+                #expect(kept?.hidden == 0, "the link is still shown")
+                #expect(kept?.linkTarget == Data("a.txt".utf8), "with its target")
+                #expect(await harness.indexRow("docs/c.txt") == nil, "docs was not listed")
+                #expect(await harness.indexRow("docs/b.txt") != nil, "nor its deletion")
                 // The root's listing, which has no link to read, rewrites `docs`'s own row.
                 let anchored = try await runtime.dumpAnchors(limit: 20)
                     .filter { $0.sequence > anchor }.map(\.identifier)
-                #expect(inDocs.isDisjoint(with: anchored), "M5: nothing in docs is anchored")
+                #expect(inDocs.isDisjoint(with: anchored), "nothing in docs is anchored")
                 let held = await runtime.sweepServerTime()
-                #expect(held == stamp, "M5: the stamp stays where it was")
+                #expect(held == stamp, "the stamp stays where it was")
 
                 // The reconnect, and five more minutes before the next sweep.
                 try await harness.run(for: 300)
                 try await harness.perform("the sweep after the reconnect") {
                     _ = await detector.runCycle()
                 }
-                await Self.expectTheChangeSwept(harness, "M5: the sweep after the reconnect")
+                await Self.expectTheChangeSwept(harness, "the sweep after the reconnect")
                 let listed = await harness.indexRow("docs/link")
-                #expect(listed?.hidden == 0, "M5: the link is shown")
-                #expect(listed?.linkTarget == Data("a.txt".utf8), "M5: with its target")
+                #expect(listed?.hidden == 0, "the link is shown")
+                #expect(listed?.linkTarget == Data("a.txt".utf8), "with its target")
 
                 await detector.setPaused(false)
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "M5")
+                await Self.expectConverged(harness, "a lost readlink")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: H28 - a listing the connection fails below a directory the sweep could not read
+        // MARK: A listing the connection fails below a directory the sweep could not read
 
-        /// **H28** - a listing the connection fails, of a directory below one the sweep
-        /// could not read, is one of the cycle's errors and takes no entry, and the entry it
-        /// was for stays. H22's `docs/A`, which the sweep could not read, under a pinned
-        /// `docs`, with a file created in `docs/A/S` meanwhile: once `docs/A` can be read
-        /// again the agent lists it and walks the pin's subtree, and the server restarts as
-        /// that walk opens `docs/A/S`, with `sshd` refusing the reconnect the listing's one
-        /// retry waits for (gotcha 59). `docs/A` keeps its entry, `docs/A/S` takes none, and
-        /// the cycle reports the listing it lost. The sweep after the reconnect lists both
-        /// again, and the file arrives. Taken for the directory's own failure, the listing
-        /// would give `docs/A/S` an entry of its own, which `status` names as a directory
-        /// the sweep cannot read.
-        @Test func h28AListingTheConnectionFailsBelowAnEntryTakesNoEntry() async throws {
+        /// A listing the connection fails, of a directory below one the sweep could not
+        /// read, is one of the cycle's errors and takes no entry, and the entry it was for
+        /// stays. The `docs/A` of `aDirectoryTheSweepCannotReadIsListedOnceItCan`, which
+        /// the sweep could not read, under a pinned `docs`, with a file created in
+        /// `docs/A/S` meanwhile: once `docs/A` can be read again the agent lists it and
+        /// walks the pin's subtree, and the server restarts as that walk opens `docs/A/S`,
+        /// with `sshd` refusing the reconnect the listing's one retry waits for. `docs/A`
+        /// keeps its entry, `docs/A/S` takes none, and the cycle reports the listing it
+        /// lost. The sweep after the reconnect lists both again, and the file arrives.
+        /// Taken for the directory's own failure, the listing would give `docs/A/S` an
+        /// entry of its own, which `status` names as a directory the sweep cannot read.
+        @Test func aListingTheConnectionFailsBelowAnEntryTakesNoEntry() async throws {
             let harness = try ResilienceHarness(profile: .freeBSD, shipsHelper: false)
             do {
                 try await harness.start()
@@ -2270,14 +2286,14 @@ extension AgentScenarios {
                     _ = try await base.control("pin", ["name": "nas", "path": "docs"])
                 }
                 try await harness.run(for: 130)
-                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "H28: the pin was listed")
+                #expect(await harness.indexRow("docs/A/S/s.txt") != nil, "the pin was listed")
 
                 host.changeMode("docs/A", to: 0)
                 host.writeFile("docs/A/S/new.txt", text: "written through a descriptor\n")
                 let entry = [Data("docs/A".utf8)]
                 let named = try await harness.run(
                     until: { await Self.unreadable(harness) == entry }, within: 700)
-                #expect(named, "H28: the sweep names docs/A")
+                #expect(named, "the sweep names docs/A")
                 try await Self.sweepPast("docs/A/S/new.txt", harness)
 
                 let detector = try #require(
@@ -2292,34 +2308,35 @@ extension AgentScenarios {
                 host.sshd = .running
                 #expect(
                     await Self.unreadable(harness) == entry,
-                    "H28: docs/A keeps its entry, and docs/A/S takes none")
+                    "docs/A keeps its entry, and docs/A/S takes none")
                 #expect(
                     cut.errors.contains { $0.hasPrefix("could not list docs/A/S:") },
-                    "H28: the lost listing is one of the cycle's errors: \(cut.errors)")
-                #expect(cut.listingsLostToTheConnection >= 1, "H28: and is counted as lost")
-                #expect(await harness.indexRow("docs/A/S/new.txt") == nil, "H28: not listed yet")
+                    "the lost listing is one of the cycle's errors: \(cut.errors)")
+                #expect(cut.listingsLostToTheConnection >= 1, "and is counted as lost")
+                #expect(await harness.indexRow("docs/A/S/new.txt") == nil, "not listed yet")
 
                 // The reconnect, and the sweep after it.
                 try await harness.run(for: 300)
                 try await harness.perform("the sweep after the reconnect") {
                     _ = await detector.runCycle()
                 }
-                #expect(await harness.indexRow("docs/A/S/new.txt") != nil, "H28: the file arrives")
-                #expect(await Self.unreadable(harness).isEmpty, "H28: and the entry is forgotten")
+                #expect(await harness.indexRow("docs/A/S/new.txt") != nil, "the file arrives")
+                #expect(await Self.unreadable(harness).isEmpty, "and the entry is forgotten")
 
                 await detector.setPaused(false)
                 try await harness.run(for: 120)
-                await Self.expectConverged(harness, "H28")
+                await Self.expectConverged(harness, "a lost listing below an unreadable directory")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: H30 / H31 - a listing the connection failed at tier 2
+        // MARK: A listing the connection failed at tier 2
 
         /// `docs` pinned and listed, and sent to the helper as a recursive root by the
-        /// next cycle, so a change in it reaches the agent as an event (J20's setup).
+        /// next cycle, so a change in it reaches the agent as an event, as
+        /// `theHelperRescansADirectoryItCannotRead` sets it up.
         private static func pinDocsAtTheHelper(
             _ harness: ResilienceHarness, _ what: String,
             sourceLocation: SourceLocation = #_sourceLocation
@@ -2355,13 +2372,13 @@ extension AgentScenarios {
 
         /// What the last full cycle may name once a lost listing has been answered. The
         /// sweep the listing asks for finds the dead channel and reconnects, and the
-        /// reconnect asks for a full sweep of its own, which runs as soon as that cycle ends
-        /// (H27): the last cycle is either. Without the request neither runs, since at tier
+        /// reconnect asks for a full sweep of its own, which runs as soon as that cycle
+        /// ends: the last cycle is either. Without the request neither runs, since at tier
         /// 2 nothing else goes to the server.
         private static let answeredLostListing = [ChangeDetector.lostListingReason, "reconnect"]
 
-        /// **H30** - a batch of helper events whose listing the connection failed asks for
-        /// a full sweep at once. `docs` is pinned, so the helper watches it, and a file is
+        /// A batch of helper events whose listing the connection failed asks for a full
+        /// sweep at once. `docs` is pinned, so the helper watches it, and a file is
         /// created there: the event reaches the agent, and the `opendir` of the listing it
         /// asks for is never answered. The request misses its deadline, which takes the
         /// SFTP channel and leaves the master and the helper's stream up, so nothing
@@ -2370,11 +2387,11 @@ extension AgentScenarios {
         /// the breaker, and the cycle lists `docs` and gives the file its row. Otherwise
         /// the file would wait for the next event in `docs` or the 30-minute insurance
         /// sweep, since nothing else at tier 2 goes to the server.
-        @Test func h30AHelperBatchWhoseListingTheConnectionFailedAsksForAFullSweep() async throws {
+        @Test func aHelperBatchWhoseListingTheConnectionFailedAsksForAFullSweep() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
-                try await Self.pinDocsAtTheHelper(harness, "H30")
+                try await Self.pinDocsAtTheHelper(harness, "a helper batch whose listing failed")
                 let host = harness.host
                 host.withholdReply(when: .sftpOpendir(pathSuffix: "/docs"))
                 host.writeFile("docs/new.txt", text: "november\n")
@@ -2384,35 +2401,35 @@ extension AgentScenarios {
                         return await Self.lastCycleAnswered(harness, Self.answeredLostListing)
                     },
                     within: 60)
-                #expect(found, "H30: the full cycle the batch asked for listed docs, inside 60 s")
+                #expect(found, "the full cycle the batch asked for listed docs, inside 60 s")
                 // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture.
                 #if !canImport(os)
                     #expect(
                         harness.log.entries.contains {
                             $0.message.contains("SFTP request deadline missed")
-                        }, "H30: the batch's listing missed its deadline")
+                        }, "the batch's listing missed its deadline")
                 #endif
                 try await harness.run(for: 60)
-                await Self.expectConverged(harness, "H30")
+                await Self.expectConverged(harness, "a helper batch whose listing failed")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **H31** - a full sweep at tier 2 whose listing the connection failed asks for
-        /// another at once. A file is written into the pinned `docs` below the model's
-        /// notifications, as a change the helper lost would be, so only a full pass finds
-        /// it. A full sweep prints it, and the `opendir` of its listing of `docs` is never
-        /// answered: the request misses its deadline, the master stays up, and the sweep
-        /// stores no stamp (H26). The full cycle it asks for runs as soon as the detector
-        /// may run one and lists `docs` with the file. Otherwise the file would wait for
-        /// the 30-minute insurance sweep.
-        @Test func h31AFullSweepWhoseListingTheConnectionFailedAsksForAnother() async throws {
+        /// A full sweep at tier 2 whose listing the connection failed asks for another at
+        /// once. A file is written into the pinned `docs` below the model's notifications,
+        /// as a change the helper lost would be, so only a full pass finds it. A full
+        /// sweep prints it, and the `opendir` of its listing of `docs` is never answered:
+        /// the request misses its deadline, the master stays up, and the sweep stores no
+        /// stamp. The full cycle it asks for runs as soon as the detector may run one and
+        /// lists `docs` with the file. Otherwise the file would wait for the 30-minute
+        /// insurance sweep.
+        @Test func aFullSweepWhoseListingTheConnectionFailedAsksForAnother() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
-                try await Self.pinDocsAtTheHelper(harness, "H31")
+                try await Self.pinDocsAtTheHelper(harness, "a full sweep whose listing failed")
                 let host = harness.host
                 let detector = try #require(
                     await harness.manager.detector(locationID: harness.location.id))
@@ -2425,8 +2442,8 @@ extension AgentScenarios {
                 }
                 #expect(
                     cut.listingsLostToTheConnection == 1,
-                    "H31: the listing of docs missed its deadline")
-                #expect(await harness.indexRow("docs/missed.txt") == nil, "H31: no row yet")
+                    "the listing of docs missed its deadline")
+                #expect(await harness.indexRow("docs/missed.txt") == nil, "no row yet")
 
                 await detector.setPaused(false)
                 let found = try await harness.run(
@@ -2437,28 +2454,27 @@ extension AgentScenarios {
                         return await Self.lastCycleAnswered(harness, Self.answeredLostListing)
                     },
                     within: 30)
-                #expect(found, "H31: the full cycle it asked for listed docs, inside 30 s")
+                #expect(found, "the full cycle it asked for listed docs, inside 30 s")
                 try await harness.run(for: 60)
-                await Self.expectConverged(harness, "H31")
+                await Self.expectConverged(harness, "a full sweep whose listing failed")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: J20 - a directory the helper cannot read
+        // MARK: A directory the helper cannot read
 
-        /// **J20** - a pinned `docs` at tier 2 on a server whose helper watches with
-        /// kqueue, which learns what changed in a directory by reading it (`SQ-091`).
-        /// `docs/sub` loses its read permission: the helper says `rescan` for it rather
-        /// than reporting what is in it deleted, which would apply at once past the guard,
-        /// and the agent's listing of it fails and keeps every row. A file deleted and one
-        /// created while it cannot be read arrive once it can, by the helper's comparison
-        /// of its last two complete readings, and the file that stayed keeps its
-        /// identifier. `docs/locked`, which the account could not search when the helper
-        /// began watching it, is listed once it can be read, and its file gets a row.
-        /// None of it waits for a sweep.
-        @Test func j20TheHelperRescansADirectoryItCannotRead() async throws {
+        /// A pinned `docs` at tier 2 on a server whose helper watches with kqueue, which
+        /// learns what changed in a directory by reading it. `docs/sub` loses its read
+        /// permission: the helper says `rescan` for it rather than reporting what is in it
+        /// deleted, which would apply at once past the guard, and the agent's listing of
+        /// it fails and keeps every row. A file deleted and one created while it cannot be
+        /// read arrive once it can, by the helper's comparison of its last two complete
+        /// readings, and the file that stayed keeps its identifier. `docs/locked`, which
+        /// the account could not search when the helper began watching it, is listed once
+        /// it can be read, and its file gets a row. None of it waits for a sweep.
+        @Test func theHelperRescansADirectoryItCannotRead() async throws {
             let harness = try ResilienceHarness(profile: .freeBSD)
             do {
                 try await harness.start()
@@ -2482,13 +2498,13 @@ extension AgentScenarios {
                 let sent = try await harness.run(
                     until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
                     within: 130)
-                #expect(sent, "J20: the next cycle sent the helper the pin")
+                #expect(sent, "the next cycle sent the helper the pin")
                 let kept = await harness.indexRow("docs/sub/c.txt")
                 let deleted = await harness.indexRow("docs/sub/d.txt")
-                #expect(kept != nil && deleted != nil, "J20: the files in docs/sub have rows")
+                #expect(kept != nil && deleted != nil, "the files in docs/sub have rows")
                 #expect(
                     await harness.indexRow("docs/locked/l.txt") == nil,
-                    "J20: the file in docs/locked has none")
+                    "the file in docs/locked has none")
 
                 let sweeps = host.sweepCount
                 let opendir = "opendir \(host.root)/docs/sub"
@@ -2496,23 +2512,23 @@ extension AgentScenarios {
                 host.changeMode("docs/sub", to: 0o311)
                 let listed = try await harness.run(
                     until: { host.sftp.requests.contains(opendir) }, within: 10)
-                #expect(listed, "J20: the agent listed the directory the helper could not read")
+                #expect(listed, "the agent listed the directory the helper could not read")
                 #expect(
                     host.helperEvents.contains("rescan docs/sub"),
-                    "J20: the helper said rescan: \(host.helperEvents)")
+                    "the helper said rescan: \(host.helperEvents)")
                 host.delete("docs/sub/d.txt")
                 host.writeFile("docs/sub/e.txt", text: "echo\n")
                 try await harness.run(for: 5)
                 #expect(
                     !host.helperEvents.contains { $0.hasPrefix("delete docs/sub") },
-                    "J20: never a delete while it cannot be read: \(host.helperEvents)")
+                    "never a delete while it cannot be read: \(host.helperEvents)")
                 let rows = [
                     await harness.indexRow("docs/sub/c.txt"),
                     await harness.indexRow("docs/sub/d.txt"),
                 ]
                 #expect(
                     rows.map { $0?.identifier } == [kept?.identifier, deleted?.identifier],
-                    "J20: the failed listing kept every row")
+                    "the failed listing kept every row")
 
                 host.changeMode("docs/sub", to: 0o755)
                 let caughtUp = try await harness.run(
@@ -2523,38 +2539,38 @@ extension AgentScenarios {
                     },
                     within: 10)
                 #expect(
-                    caughtUp, "J20: what changed while it could not be read arrives once it can")
+                    caughtUp, "what changed while it could not be read arrives once it can")
                 #expect(
                     await harness.indexRow("docs/sub/c.txt")?.identifier == kept?.identifier,
-                    "J20: and the file that stayed keeps its identifier")
+                    "and the file that stayed keeps its identifier")
 
                 host.changeMode("docs/locked", to: 0o755)
                 let found = try await harness.run(
                     until: { await harness.indexRow("docs/locked/l.txt") != nil }, within: 10)
                 #expect(
-                    found, "J20: a directory first read in full after its watch began is listed")
+                    found, "a directory first read in full after its watch began is listed")
                 #expect(
                     host.helperEvents.contains("rescan docs/locked"),
-                    "J20: on the helper's rescan: \(host.helperEvents)")
-                #expect(host.sweepCount == sweeps, "J20: with no sweep")
+                    "on the helper's rescan: \(host.helperEvents)")
+                #expect(host.sweepCount == sweeps, "with no sweep")
                 #expect(
                     await harness.detectorStatus()["tier"] as? String == "helper",
-                    "J20: at tier 2 throughout")
-                await Self.expectConverged(harness, "J20")
+                    "at tier 2 throughout")
+                await Self.expectConverged(harness, "a directory the kqueue helper cannot read")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **J20** on a Linux server, whose helper watches with inotify and names every
-        /// entry whatever the directory's mode (`SQ-091`). `docs/sub` loses its read
-        /// permission: a file deleted in it arrives as a delete and applies, and one created
-        /// in it arrives as a create, but the agent learns about a new name by listing the
+        /// The same on a Linux server, whose helper watches with inotify and names every
+        /// entry whatever the directory's mode. `docs/sub` loses its read permission: a
+        /// file deleted in it arrives as a delete and applies, and one created in it
+        /// arrives as a create, but the agent learns about a new name by listing the
         /// directory, and that listing fails. Once the permission is back the helper says
-        /// `rescan` for the directory, and the new file gets a row. None of it waits for a
-        /// sweep.
-        @Test func j20TheInotifyHelperRescansADirectoryOnceItCanBeRead() async throws {
+        /// `rescan` for the directory, and the new file gets a row. None of it waits for
+        /// a sweep.
+        @Test func theInotifyHelperRescansADirectoryOnceItCanBeRead() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -2575,9 +2591,9 @@ extension AgentScenarios {
                 let sent = try await harness.run(
                     until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
                     within: 130)
-                #expect(sent, "J20: the next cycle sent the helper the pin")
+                #expect(sent, "the next cycle sent the helper the pin")
                 let kept = await harness.indexRow("docs/sub/c.txt")
-                #expect(kept != nil, "J20: the files in docs/sub have rows")
+                #expect(kept != nil, "the files in docs/sub have rows")
 
                 let sweeps = host.sweepCount
                 let opendir = "opendir \(host.root)/docs/sub"
@@ -2587,49 +2603,49 @@ extension AgentScenarios {
                 host.writeFile("docs/sub/e.txt", text: "echo\n")
                 let listed = try await harness.run(
                     until: { host.sftp.requests.contains(opendir) }, within: 10)
-                #expect(listed, "J20: the new name sent the agent to list the directory")
+                #expect(listed, "the new name sent the agent to list the directory")
                 try await harness.run(for: 5)
                 let deleted = await harness.indexRow("docs/sub/d.txt")
                 let unlisted = await harness.indexRow("docs/sub/e.txt")
-                #expect(deleted == nil, "J20: the delete the helper saw applied")
-                #expect(unlisted == nil, "J20: the listing failed, so the new file has no row")
+                #expect(deleted == nil, "the delete the helper saw applied")
+                #expect(unlisted == nil, "the listing failed, so the new file has no row")
                 #expect(
                     !host.helperEvents.contains("rescan docs/sub"),
-                    "J20: no rescan while it cannot be read: \(host.helperEvents)")
+                    "no rescan while it cannot be read: \(host.helperEvents)")
 
                 host.changeMode("docs/sub", to: 0o755)
                 let found = try await harness.run(
                     until: { await harness.indexRow("docs/sub/e.txt") != nil }, within: 10)
-                #expect(found, "J20: the new file gets a row once the directory can be read")
+                #expect(found, "the new file gets a row once the directory can be read")
                 #expect(
                     host.helperEvents.contains("rescan docs/sub"),
-                    "J20: on the helper's rescan: \(host.helperEvents)")
+                    "on the helper's rescan: \(host.helperEvents)")
                 let stayed = await harness.indexRow("docs/sub/c.txt")
                 #expect(
                     stayed?.identifier == kept?.identifier,
-                    "J20: and the file that stayed keeps its identifier")
-                #expect(host.sweepCount == sweeps, "J20: with no sweep")
+                    "and the file that stayed keeps its identifier")
+                #expect(host.sweepCount == sweeps, "with no sweep")
                 let tier = await harness.detectorStatus()["tier"] as? String
-                #expect(tier == "helper", "J20: at tier 2 throughout")
-                await Self.expectConverged(harness, "J20")
+                #expect(tier == "helper", "at tier 2 throughout")
+                await Self.expectConverged(harness, "a directory the inotify helper cannot read")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: J21 - a directory the account cannot search lists as empty
+        // MARK: A directory the account cannot search lists as empty
 
-        /// **J21** - the same pinned `docs` on the kqueue server, and `docs/sub` loses its
-        /// search permission instead. The helper says `rescan` for it, and the agent's
-        /// listing comes back empty with no error, because OpenSSH's `sftp-server` leaves
-        /// out every name it cannot `lstat` (`SQ-091`). Three files are under the guard's
-        /// thresholds, so that listing taken at its word deletes every row at once. The
-        /// agent `lstat`s one of the names it knows instead, which fails
-        /// `PERMISSION_DENIED`, and the listing fails with it and keeps the rows. Once the
-        /// permission is back the helper's two readings agree, nothing is reported, and
-        /// every file still has the identifier it had.
-        @Test func j21AnEmptyListingOfADirectoryTheAccountCannotSearchDeletesNothing() async throws {
+        /// The same pinned `docs` on the kqueue server, and `docs/sub` loses its search
+        /// permission instead. The helper says `rescan` for it, and the agent's listing
+        /// comes back empty with no error, because OpenSSH's `sftp-server` leaves out
+        /// every name it cannot `lstat`. Three files are under the guard's thresholds, so
+        /// that listing taken at its word deletes every row at once. The agent `lstat`s
+        /// one of the names it knows instead, which fails `PERMISSION_DENIED`, and the
+        /// listing fails with it and keeps the rows. Once the permission is back the
+        /// helper's two readings agree, nothing is reported, and every file still has the
+        /// identifier it had.
+        @Test func anEmptyListingOfADirectoryTheAccountCannotSearchDeletesNothing() async throws {
             let harness = try ResilienceHarness(profile: .freeBSD)
             do {
                 try await harness.start()
@@ -2650,10 +2666,10 @@ extension AgentScenarios {
                 let sent = try await harness.run(
                     until: { Self.lastRootsLine(host).contains(#""recursive":["docs"]"#) },
                     within: 130)
-                #expect(sent, "J21: the next cycle sent the helper the pin")
+                #expect(sent, "the next cycle sent the helper the pin")
                 var identifiers: [String?] = []
                 for file in files { identifiers.append(await harness.indexRow(file)?.identifier) }
-                #expect(!identifiers.contains(nil), "J21: the files in docs/sub have rows")
+                #expect(!identifiers.contains(nil), "the files in docs/sub have rows")
 
                 let sweeps = host.sweepCount
                 host.sftp.clearRequestLog()
@@ -2661,25 +2677,25 @@ extension AgentScenarios {
                 let listed = try await harness.run(
                     until: { host.sftp.requests.contains("opendir \(host.root)/docs/sub") },
                     within: 10)
-                #expect(listed, "J21: the agent listed the directory on the helper's rescan")
+                #expect(listed, "the agent listed the directory on the helper's rescan")
                 try await harness.run(for: 5)
                 #expect(
                     host.sftp.requests.contains { $0.hasPrefix("lstat \(host.root)/docs/sub/") },
-                    "J21: and asked about a name it knows: \(host.sftp.requests)")
+                    "and asked about a name it knows: \(host.sftp.requests)")
                 var kept: [String?] = []
                 for file in files { kept.append(await harness.indexRow(file)?.identifier) }
-                #expect(kept == identifiers, "J21: the empty listing deleted nothing")
+                #expect(kept == identifiers, "the empty listing deleted nothing")
 
                 host.changeMode("docs/sub", to: 0o755)
                 try await harness.run(for: 10)
                 var after: [String?] = []
                 for file in files { after.append(await harness.indexRow(file)?.identifier) }
-                #expect(after == identifiers, "J21: every file keeps its identifier")
+                #expect(after == identifiers, "every file keeps its identifier")
                 #expect(
                     !host.helperEvents.contains { $0.hasPrefix("delete docs/sub") },
-                    "J21: the helper reported nothing gone: \(host.helperEvents)")
-                #expect(host.sweepCount == sweeps, "J21: with no sweep")
-                await Self.expectConverged(harness, "J21")
+                    "the helper reported nothing gone: \(host.helperEvents)")
+                #expect(host.sweepCount == sweeps, "with no sweep")
+                await Self.expectConverged(harness, "a directory the account cannot search")
             } catch {
                 Issue.record(error)
             }

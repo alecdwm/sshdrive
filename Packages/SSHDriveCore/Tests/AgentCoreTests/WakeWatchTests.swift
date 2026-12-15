@@ -55,8 +55,8 @@ final class WakeWatchTests: XCTestCase {
         XCTAssertNil(watch.look(at: Reading(continuous: 1_261, uptime: 61)))
     }
 
-    /// A night of dark wakes (MQ-084): every sleep the clocks see runs the wake path, and
-    /// the message of the full wake that ends the night, after the look of the same wake,
+    /// A night of dark wakes: every sleep the clocks see runs the wake path, and the
+    /// message of the full wake that ends the night, after the look of the same wake,
     /// runs nothing.
     func testEveryDarkWakeRunsTheWakePathAndTheFullWakeAddsNothing() {
         var continuous = 0.0

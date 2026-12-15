@@ -24,7 +24,7 @@ import SSHProcess
 /// the index or shown as a time of day.
 public actor ChangeDetector {
     /// How often `settleHelper` looks again while `add` is waiting. On the injected
-    /// clock, so the wait is bounded in model time and costs a scenario nothing (`P9`).
+    /// clock, so the wait is bounded in model time and costs a scenario nothing.
     public static let settlePollSeconds: Double = 0.1
 
     public let locationID: String
@@ -61,8 +61,8 @@ public actor ChangeDetector {
     /// Set while the index is reconciled against the replica, and from the detector's
     /// creation for a location that starts with `meta.reconciling` set. A cycle that comes
     /// due lists nothing and stores nothing, and the helper's events wait in
-    /// `queuedBatches`, until `releaseAfterReconcile` (`E16`). The events are let go first
-    /// and the cycles once they have been applied.
+    /// `queuedBatches`, until `releaseAfterReconcile`. The events are let go first and the
+    /// cycles once they have been applied.
     private var heldForReconcile = false
     private var eventsHeldForReconcile = false
     /// Bumped by every hold, so a release whose drain a new hold overtook leaves the cycles
@@ -193,14 +193,14 @@ public actor ChangeDetector {
     /// which reads it, or after the sleep has started, which `nudge()` ends. A wake-up
     /// landing between a look and a sleep started on a later turn would be in neither: the
     /// schedule was read without it and `nudge()` finds no sleep to end, so the loop would
-    /// sleep out a minute where a dead helper's hold is 4 s (`R39`).
+    /// sleep out a minute where a dead helper's hold is 4 s.
     ///
     /// The sleep is a task of its own, so that `nudge()` ends it without ending the loop,
     /// and a task of its own does not inherit the loop's cancellation. `stop()` can run
     /// between the loop's check for cancellation and this turn: so a cancelled loop starts
     /// no sleep, and a loop cancelled during one passes the cancellation on. Otherwise
-    /// `stop()` waits out the interval, up to a minute with `DomainManager` waiting on it
-    /// (`H19`). A cancelled sleep on the agent's clock returns at once.
+    /// `stop()` waits out the interval, up to a minute with `DomainManager` waiting on it.
+    /// A cancelled sleep on the agent's clock returns at once.
     private func sleepUnlessACycleIsDue() async -> Bool {
         guard !Task.isCancelled else { return true }
         let wait = secondsUntilNextCycle()
@@ -411,9 +411,9 @@ public actor ChangeDetector {
 
         // The cycle's own stopwatch, on the agent's clock like every other time here: a
         // cycle's duration is what paces the next interval, and a scenario that asserts
-        // the pacing has to be able to make a cycle take 56.8 s without taking 56.8 s
-        // (`H10`). Monotonic, so a Mac that slept through a cycle does not read the sleep
-        // as a slow server and stretch the interval to the 30-minute cap.
+        // the pacing has to be able to make a cycle take 56.8 s without taking 56.8 s.
+        // Monotonic, so a Mac that slept through a cycle does not read the sleep as a
+        // slow server and stretch the interval to the 30-minute cap.
         let started = environment.clock.uptime()
 
         // The mass-deletion guard needs the pending set, and the root set needs the
@@ -423,9 +423,9 @@ public actor ChangeDetector {
             locationID: locationID)
         runtime.materialized.record(materialized, at: elapsedNow)
         // A download does not hold a deletion. The pending set lists one that has not
-        // finished as well as an edit (`MQ-086`), and one under a directory deleted on the
-        // server never finishes while the row is there, so a hold for it would last for
-        // ever.
+        // finished as well as an edit (measured on macOS 27.2, 2026-12-08), and one
+        // under a directory deleted on the server never finishes while the row is
+        // there, so a hold for it would last for ever.
         let unsent = (pending ?? []).filter(\.awaitsUpload).map(\.identifier)
         await runtime.setPendingPaths(await runtime.paths(forIdentifiers: unsent))
         _ = try? await runtime.refreshRootSet(materializedIdentifiers: materialized, now: now)
@@ -599,7 +599,7 @@ public actor ChangeDetector {
 
     /// Tells the system that a `.cannotSynchronize` failure may have gone, when
     /// `CannotSynchronizeRetry` says so: the system retries every operation that failed
-    /// with one, once, and never on its own (`MQ-087`).
+    /// with one, once, and never on its own (measured on macOS 27.2, 2026-12-08).
     ///
     /// A directory deleted on the server is the case that needs no change to its cause:
     /// the system removes it from the mount only once the eager listing a pin started
@@ -759,7 +759,7 @@ public actor ChangeDetector {
         // The stream started with the root set as it was then, and a cycle sends a new set
         // only to a stream that is running. A set that changed while the helper walked it -
         // the walk of a rebuild putting the viewed set back, a folder opened - is sent now,
-        // not at the next cycle, which can be ten minutes away (`R42`).
+        // not at the next cycle, which can be ten minutes away.
         await pushRootsToHelper()
         // The stream starts watching *now*, and everything that changed on the server
         // before it did is invisible to it. That is exactly the case the reconnect
@@ -826,11 +826,11 @@ public actor ChangeDetector {
     /// costs `add` a few seconds, and the report then says `deploying` rather than blaming
     /// the server.
     ///
-    /// The elapsed time and the poll interval are both the injected clock's (`P9`), so
-    /// the bound is a value a scenario can drive rather than six real seconds in a test
-    /// suite: `SQ-077` says the deployment and its stream end with the connection, which
-    /// is precisely the case where nothing settles and this has to give up. Both are on
-    /// uptime, the clock the poll interval sleeps on.
+    /// The elapsed time and the poll interval are both the injected clock's, so the
+    /// bound is a value a scenario can drive rather than six real seconds in a test
+    /// suite: the deployment and its stream end with the connection, which is precisely
+    /// the case where nothing settles and this has to give up. Both are on uptime, the
+    /// clock the poll interval sleeps on.
     @discardableResult
     public func settleHelper(timeout: TimeInterval = HelperSettle.addSeconds) async -> Bool {
         let clock = environment.clock
@@ -1117,9 +1117,9 @@ public actor ChangeDetector {
         // A root whose bytes are not valid UTF-8 cannot travel through `set --`, which is
         // a String pipeline end to end (docs/design/security.md). It is listed at tier 0
         // in the same cycle instead, so it is watched rather than dropped; nothing about
-        // the sweep is weakened for the rest of the tree.
-        // `SweepPlan.partitionRoots` is the rule itself (`SQ-055`, `SQ-007`), so the sweep
-        // scenarios and the agent make the same split of the same roots.
+        // the sweep is weakened for the rest of the tree. `SweepPlan.partitionRoots` is
+        // the rule itself, so the sweep scenarios and the agent make the same split of the
+        // same roots.
         let partition = SweepPlan.partitionRoots(
             shallow: split.shallow, recursive: split.recursive)
         let shallow = partition.shallow
@@ -1129,9 +1129,10 @@ public actor ChangeDetector {
         // The window is elapsed time on **our** clock applied to the **server's** stamp,
         // never the Mac's wall clock measured against a server timestamp: the second form
         // folds the whole clock difference into the window, and a server a few minutes
-        // behind would then be swept with a window of nothing. The
-        // arithmetic is `SweepWindow.forCycle`'s, where `H4` exercises it, and the clock
-        // is `sweepServerTimeTaken()`'s.
+        // behind would then be swept with a window of nothing. The arithmetic is
+        // `SweepWindow.forCycle`'s, which the sweep scenarios in
+        // Tests/ServerModelTests/SweepScenarios.swift exercise, and the clock is
+        // `sweepServerTimeTaken()`'s.
         let stored = await runtime.sweepServerTime()
         let taken = await runtime.sweepServerTimeTaken()
         let window = SweepWindow.forCycle(
@@ -1192,10 +1193,10 @@ public actor ChangeDetector {
 
     /// `continuousNow` is a parameter so a scenario can ask what the schedule says at a
     /// moment of its choosing - eleven minutes after the last touch, say - rather than
-    /// living through it (`H9`, `H10`). It is a reading of the clock that counts sleep,
-    /// which the schedule and the ladder are measured on, and every caller in the agent
-    /// takes the default. The history's times are on that clock too and are given as
-    /// wall-clock times of day, counted back from the wall clock as it reads now.
+    /// living through it. It is a reading of the clock that counts sleep, which the
+    /// schedule and the ladder are measured on, and every caller in the agent takes the
+    /// default. The history's times are on that clock too and are given as wall-clock
+    /// times of day, counted back from the wall clock as it reads now.
     public func status(continuousNow: Double? = nil) async -> [String: Any] {
         let now = continuousNow ?? self.continuousNow
         let wallClock = environment.clock.now()

@@ -3,49 +3,48 @@ import ProviderCore
 
 /// One item as the system's replica holds it.
 ///
-/// The replica is the system's copy, not ours: what Finder shows, what `ls` answers
-/// (`MQ-039`), and what a scenario asserts on. It records the version the provider
-/// **returned**, because the system believes whatever version a reply carries and never
-/// re-fetches to check (`MQ-013`).
+/// The replica is the system's copy, not ours: what Finder shows, what `ls` answers,
+/// and what a scenario asserts on. It records the version the provider **returned**,
+/// because the system believes whatever version a reply carries and never re-fetches to
+/// check (measured on macOS 26.4, 2026-09-04).
 public struct ReplicaItem: Equatable, Sendable {
     public var identifier: ProviderItemIdentifier
     public var parentIdentifier: ProviderItemIdentifier
     public var filename: String
     public var isDirectory: Bool
     public var isSymlink: Bool
-    /// The target the system wrote into the real symlink it made under CloudStorage
-    /// (`MQ-076`); a dangling one is indistinguishable from a live one (`MQ-077`).
+    /// The target the system wrote into the real symlink it made under CloudStorage;
+    /// a dangling one is indistinguishable from a live one.
     public var symlinkTarget: String?
     public var size: Int64
     public var contentVersion: String
     public var metadataVersion: String
     /// The policy the item was served. The **effective** one - this or the nearest
-    /// ancestor's - is what refuses an eviction (`MQ-024`), and `Replica` computes that.
+    /// ancestor's - is what refuses an eviction, and `Replica` computes that.
     public var contentPolicy: ProviderContentPolicy
     public var kept: Bool
-    /// Whether the bytes are on disk. Finder's own two menu entries follow it and nothing
-    /// else (`MQ-053`), and so does the `allowsEvicting` bit the system reports back
-    /// whatever we serve (`MQ-025`).
+    /// Whether the bytes are on disk. Finder's own two menu entries follow it and
+    /// nothing else, and so does the `allowsEvicting` bit the system reports back
+    /// whatever we serve.
     public var isDownloaded: Bool
     /// The whole xattr set the replica holds, including the names the extension is never
-    /// told about (`MQ-044`). They survive an eviction (`MQ-045`).
+    /// told about. They survive an eviction.
     public var extendedAttributes: [String: Data] = [:]
-    /// Finder tags, which are never an xattr (`MQ-042`) and are rebuilt from the item's
-    /// own `tagData` on a re-download - so an item that returns none loses them
-    /// (`MQ-043`).
+    /// Finder tags, which are never an xattr and are rebuilt from the item's own
+    /// `tagData` on a re-download - so an item that returns none loses them.
     public var tagData: Data?
     public var atime: Double = 0
     public var mtime: Double = 0
     /// When the bytes last came down, which is what the TTL is measured from and what the
-    /// deferred atime advance is scheduled off (`MQ-022`).
+    /// deferred atime advance is scheduled off.
     public var lastFetch: Double?
-    /// The trash node the system makes for itself (`MQ-075`), and anything else it owns.
+    /// The trash node the system makes for itself, and anything else it owns.
     public var isSystemOwned = false
     /// A local-only item the system keeps and never asks anyone to upload - `.DS_Store`
-    /// is the measured one (`MQ-046`).
+    /// is the measured one.
     public var isLocalOnly = false
     /// The last error a write of this item came back with, which is where a refused
-    /// `ln -s` surfaces and the only place the user can be told (`MQ-078`).
+    /// `ln -s` surfaces and the only place the user can be told.
     public var uploadingErrorCode: Int?
 
     public init(view: ItemView) {
@@ -90,7 +89,7 @@ public struct ReplicaItem: Equatable, Sendable {
         self.lastFetch = isDirectory ? nil : now
     }
 
-    /// `MQ-025`: the capability we serve is ignored and the bit the system reports follows
+    /// The capability we serve is ignored and the bit the system reports follows
     /// `isDownloaded`. A scenario reads this rather than the served capabilities, because
     /// the served ones are not what the menu is driven from.
     public var reportsAllowsEvicting: Bool { isDownloaded }
@@ -101,18 +100,19 @@ public final class Replica {
     private var items: [ProviderItemIdentifier: ReplicaItem] = [:]
 
     /// How many items the system was told about and could not place, because their parent
-    /// was not in the replica. That is `MQ-029` in one number: a working-set report of an
-    /// unseen ancestor chain ingests nothing, and only a path lookup starts it.
+    /// was not in the replica. That is one measured behaviour in one number: a
+    /// working-set report of an unseen ancestor chain ingests nothing, and only a path
+    /// lookup starts it (measured on macOS 26.4, 2026-09-04).
     public private(set) var droppedForUnknownParent = 0
 
     public init() {}
 
-    /// `MQ-013`: the version the provider returned is recorded as it stands. The model
-    /// never re-reads it from anywhere and never asks again.
+    /// The version the provider returned is recorded as it stands. The model never
+    /// re-reads it from anywhere and never asks again.
     ///
-    /// `MQ-029`: an item whose parent the replica does not hold is **not** ingested. The
-    /// system has nowhere to put it, which is why reporting a new ancestor chain through
-    /// the working set starts no download and why the pin path needs the replica lookup.
+    /// An item whose parent the replica does not hold is **not** ingested. The system
+    /// has nowhere to put it, which is why reporting a new ancestor chain through the
+    /// working set starts no download and why the pin path needs the replica lookup.
     public func ingest(_ view: ItemView) {
         guard canPlace(view) else {
             droppedForUnknownParent += 1
@@ -133,12 +133,12 @@ public final class Replica {
             existing.contentPolicy = fresh.contentPolicy
             existing.kept = fresh.kept
             existing.mtime = fresh.mtime
-            // `MQ-043`: the tags xattr is rebuilt from the item's own `tagData`, so an
-            // item that returns none leaves the replica's copy alone here and loses it on
-            // the next re-download, which is what `evict` below models.
+            // The tags xattr is rebuilt from the item's own `tagData`, so an item that
+            // returns none leaves the replica's copy alone here and loses it on the next
+            // re-download, which is what `evict` below models.
             if let tagData = view.tagData { existing.tagData = tagData }
-            // `MQ-044`: only the syncable names cross, so an update carries a subset and
-            // must not delete the rest.
+            // Only the syncable names cross, so an update carries a subset and must not
+            // delete the rest.
             for (name, value) in view.extendedAttributes { existing.extendedAttributes[name] = value }
             items[view.identifier] = existing
             return
@@ -197,7 +197,7 @@ public final class Replica {
     }
 
     /// Everything under a container, the container excluded - which is the set an
-    /// `evictItem` on it touches (`MQ-020`).
+    /// `evictItem` on it touches.
     public func descendants(of container: ProviderItemIdentifier) -> [ReplicaItem] {
         children(of: container).flatMap { [$0] + descendants(of: $0.identifier) }
     }
@@ -218,8 +218,8 @@ public final class Replica {
 
     /// The effective content policy as the *system* resolves it (docs/design/pinning.md):
     /// the nearest explicit value at or above the item. `.unset` and `.inherited` are
-    /// both "say nothing" (`MQ-026`), and an explicit `.downloadLazily` on a child beats
-    /// an eager ancestor (`MQ-027`) because it is nearer.
+    /// both "say nothing", and an explicit `.downloadLazily` on a child beats an eager
+    /// ancestor because it is nearer.
     public func effectivePolicy(of identifier: ProviderItemIdentifier) -> ProviderContentPolicy {
         var cursor: ProviderItemIdentifier? = identifier
         while let current = cursor, let item = items[current] {
@@ -254,7 +254,7 @@ public final class Replica {
     }
 
     /// The names in one container, which is what a `ls` of that folder shows. Answered
-    /// from the replica and never from the extension (`MQ-039`).
+    /// from the replica and never from the extension.
     public func listing(of container: ProviderItemIdentifier) -> [String] {
         children(of: container).map(\.filename).sorted()
     }

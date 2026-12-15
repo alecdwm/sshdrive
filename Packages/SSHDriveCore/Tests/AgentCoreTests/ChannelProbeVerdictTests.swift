@@ -59,8 +59,8 @@ final class ChannelProbeVerdictTests: XCTestCase {
         XCTAssertEqual(classify("channel 2: open failed"), .inconclusive)
     }
 
-    /// A handshake that missed its deadline with nothing on stderr is the stall of `R14`,
-    /// not `MaxSessions`.
+    /// A handshake that missed its deadline with nothing on stderr is a probe channel
+    /// that opened and never answered, not `MaxSessions`.
     func testASilentHandshakeDeadlineIsInconclusive() {
         XCTAssertEqual(classify(""), .inconclusive)
         XCTAssertEqual(classify("deadlineExceeded"), .inconclusive)

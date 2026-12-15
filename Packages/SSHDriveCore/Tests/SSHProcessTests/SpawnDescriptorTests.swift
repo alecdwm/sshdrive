@@ -1,13 +1,12 @@
 import XCTest
 @testable import SSHProcess
 
-/// **K15**: a child of `Spawn.run` holds its own stdin, stdout and stderr and no other
-/// descriptor of this process's. A pipe end that reaches a second child keeps the pipe
-/// open for as long as that child runs, so the end of a channel's input never reaches
-/// the child it was written for, and an end of file arrives only when an unrelated child
-/// exits. Each test below spawns a bystander that lives thirty seconds while a pipe end
-/// is open here, closes that end, and expects the other side to see it closed within
-/// five.
+/// A child of `Spawn.run` holds its own stdin, stdout and stderr and no other descriptor
+/// of this process's. A pipe end that reaches a second child keeps the pipe open for as
+/// long as that child runs, so the end of a channel's input never reaches the child it
+/// was written for, and an end of file arrives only when an unrelated child exits. Each
+/// test below spawns a bystander that lives thirty seconds while a pipe end is open
+/// here, closes that end, and expects the other side to see it closed within five.
 final class SpawnDescriptorTests: XCTestCase {
 
     private func spawnBystander() throws -> SpawnedProcess {

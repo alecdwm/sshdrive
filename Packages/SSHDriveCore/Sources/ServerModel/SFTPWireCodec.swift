@@ -41,7 +41,7 @@ enum SFTPWire {
 
     /// The nine status codes SFTP v3 carries. There is no errno on the wire: OpenSSH's
     /// `errno_to_portable` folds whole families into each of these, so `ENOSPC`,
-    /// `EEXIST`, `ENOTEMPTY` and `EXDEV` all arrive as a bare `failure` (`SQ-028`).
+    /// `EEXIST`, `ENOTEMPTY` and `EXDEV` all arrive as a bare `failure`.
     enum Status: UInt32, Error {
         case ok = 0
         case endOfFile = 1

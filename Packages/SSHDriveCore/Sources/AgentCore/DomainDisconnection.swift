@@ -8,12 +8,13 @@ import SSHProcess
 /// the askpass gave it, its host key changed or is not in `known_hosts`, or the
 /// location's root resolves somewhere other than the path recorded for it (`RootCheck`).
 /// While the domain is disconnected the system answers every request for it itself, draws
-/// the sentence across the top of the mount's Finder window, serves what is downloaded and
-/// queues every write, and the extension is not started at all (`MQ-091`). A host-key stop
-/// is still retried on the slow schedule, which reconnects the domain once `known_hosts`
-/// holds the server's key. Every other stop leaves the domain connected. A refused key is
-/// retried on the slow schedule, and a deadline stop is re-armed by a request that arrives
-/// with the user present, so its requests have to keep arriving (`MQ-038`).
+/// the sentence across the top of the mount's Finder window, serves what is downloaded
+/// and queues every write, and the extension is not started at all (measured on macOS
+/// 27.2, 2026-12-09). A host-key stop is still retried on the slow schedule, which
+/// reconnects the domain once `known_hosts` holds the server's key. Every other stop
+/// leaves the domain connected. A refused key is retried on the slow schedule, and a
+/// deadline stop is re-armed by a request that arrives with the user present, so its
+/// requests have to keep arriving.
 ///
 /// The sentence is the one `sshdrive status` gives for the same stop: the unstored-secret
 /// advice, or the breaker's own sentence, for a refused password, the host-key advice

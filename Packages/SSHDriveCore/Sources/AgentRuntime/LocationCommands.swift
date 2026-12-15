@@ -221,9 +221,9 @@ public enum LocationCommands {
             // is what puts the `NO_SUCH_FILE` of a mistyped `--remote-path` back in front
             // of the catch below, which is the only thing that can name the path.
             //
-            // Confidence: inferred, not measured. Without this line, `add --remote-path
-            // /srv/typo` answers "No row for NSFileProviderRootContainerItemIdentifier."
-            // (Q7).
+            // Confidence: inferred, not measured. Without this line,
+            // `add --remote-path /srv/typo` answers "No row for
+            // NSFileProviderRootContainerItemIdentifier."
             try await runtime.applyConnection()
             let root = try await runtime.rootDescription()
             let items = try await runtime.enumerateItems(
@@ -535,8 +535,8 @@ public enum LocationCommands {
         for location in targets {
             do {
                 // Refuses while uploads are pending unless --force. Under --keep-files the
-                // system keeps the changed files with the downloaded ones (`MQ-096`), so
-                // the refusal says the server never gets them, not that they are lost.
+                // system keeps the changed files with the downloaded ones, so the refusal
+                // says the server never gets them, not that they are lost.
                 if arguments["force"] != "true", await unsentChanges(of: location) > 0 {
                     throw SSHDriveAgentError.notImplemented.asNSError(
                         "\(location.displayName) has changes that are not uploaded yet, which "
@@ -950,8 +950,8 @@ public enum LocationCommands {
     /// or the items in the domain's pending set that wait for an upload, which the system
     /// offers again on its own schedule (docs/design/offline.md), whichever is more.
     /// Removing the domain cancels both. A plain removal loses the changes; under
-    /// `--keep-files` the system keeps the changed files on the Mac, where nothing uploads
-    /// them (`MQ-096`).
+    /// `--keep-files` the system keeps the changed files on the Mac, where nothing
+    /// uploads them (measured on macOS 27.2, 2026-12-09).
     private static func unsentChanges(of location: Location) async -> Int {
         let manager = AgentCommandContext.manager
         var inFlight = 0
@@ -1654,7 +1654,7 @@ public enum LocationCommands {
     }
 
     /// The tail of `add`: the upload sentence, the bounded wait for the first deployment,
-    /// and then the one capability report `add` prints (`P9`, `N1`).
+    /// and then the one capability report `add` prints.
     ///
     /// It is one function rather than three statements inside `add` because the **order**
     /// is the rule and the wait is the bound. The helper notice is printed first - it
@@ -1662,11 +1662,12 @@ public enum LocationCommands {
     /// report comes after `settleHelper`, which is bounded by `HelperSettle.addSeconds` so
     /// a server that never answers costs `add` a few seconds and nothing more. Without the
     /// wait the report describes a sweep and blames the server for it, ten seconds before
-    /// `sshdrive status` says `helper 0.1.0` (`SQ-077`).
+    /// `sshdrive status` says `helper 0.1.0`.
     ///
     /// Confidence: the ordering and the bound are ours and are measured here. That a
-    /// deployment can hang rather than refuse is inferred from `SQ-077` - the stream dies
-    /// with its connection - and is why the wait may not be unbounded.
+    /// deployment can hang rather than refuse is inferred from the helper's stream dying
+    /// with its connection (measured on Debian, 2026-09-08), and is why the wait may not
+    /// be unbounded.
     @discardableResult
     public static func firstDeploymentReport(
         location: Location, runtime: LocationRuntime, detector: ChangeDetector?,
@@ -1695,7 +1696,7 @@ public enum LocationCommands {
     /// - Parameter detector: the location's change-detection ladder, which is the
     ///   authority on the running tier and on where tier 2 has got to. Passed in rather
     ///   than looked up so `add`'s report and `status`'s report are built by the same
-    ///   code from the same source, and so a scenario can hand it one (`N1`, `P9`).
+    ///   code from the same source, and so a scenario can hand it one.
     /// - Parameter facts: what `status` already took from the runtime in its one entry
     ///   (`statusFacts()`). Passing them is what keeps the report from making three more
     ///   hops onto an actor a directory listing may be holding;

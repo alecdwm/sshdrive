@@ -155,9 +155,9 @@ final class AddFlowTests: XCTestCase {
             result.failure!.message(identityHint: nil).contains("known_hosts"))
     }
 
-    /// SQ-049: a changed key raises no question, so nobody declined anything. The flow
-    /// stops the same way, and the message names the entry to remove under the name
-    /// `ssh` gave it, which is what `auth` after a host-key stop needs to say.
+    /// A changed key raises no question, so nobody declined anything. The flow stops
+    /// the same way, and the message names the entry to remove under the name `ssh`
+    /// gave it, which is what `auth` after a host-key stop needs to say.
     func testAChangedHostKeyNamesTheEntryToRemoveAndStopsTheFlow() async {
         let stderr = "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @\r\n"
             + "Host key for [nas.local]:2201 has changed and you have requested strict "

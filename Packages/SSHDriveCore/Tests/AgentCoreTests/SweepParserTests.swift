@@ -156,7 +156,7 @@ final class SweepParserTests: XCTestCase {
         XCTAssertEqual(hits.map(\.path), [Data("a".utf8)])
     }
 
-    // MARK: A root that is no longer a directory (H16)
+    // MARK: A root that is no longer a directory
 
     func testAGoneRecordNamesTheRootAndIsNotAHit() {
         let output = stream(["10", "gone", "./work/app", "./work/notes", "./work/notes/a.txt"])
@@ -200,7 +200,7 @@ final class SweepParserTests: XCTestCase {
         XCTAssertEqual(gone, [], "half a root is a different directory")
     }
 
-    // MARK: A directory the sweep cannot read (H23)
+    // MARK: A directory the sweep cannot read
 
     func testAnUnreadableRecordNamesTheDirectoryAndIsNotAHit() {
         // A root's record ahead of the batch's hits, and the second walk's after them.

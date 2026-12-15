@@ -19,11 +19,12 @@ public enum ReconnectStep: String, Sendable, Equatable, CaseIterable {
     case applyCapabilities
     /// Tier 2's exec channel, and the full sweep every reconnect owes.
     case reopenHelperStream
-    /// `reconnect()`, for a domain the system holds disconnected: one a refused password
-    /// or a changed host key had disconnected, the extension's when it could not reach the
-    /// agent, or one an agent that has exited left behind. It comes before the signals
-    /// because the system answers every request of a disconnected domain itself, and the
-    /// reconnect is what offers the queued writes again (`MQ-091`).
+    /// `reconnect()`, for a domain the system holds disconnected: one a refused
+    /// password or a changed host key had disconnected, the extension's when it could
+    /// not reach the agent, or one an agent that has exited left behind. It comes
+    /// before the signals because the system answers every request of a disconnected
+    /// domain itself, and the reconnect is what offers the queued writes again
+    /// (measured on macOS 27.2, 2026-12-09).
     case reconnectDomain
     /// The system's cue to retry the uploads and fetches it queued
     /// (docs/design/offline.md).
@@ -88,9 +89,9 @@ public enum ReconnectSequence {
         /// Drop the connection and reconnect, which is the only way to add a channel.
         case reconnect
         /// Not now: a download or an upload is running, and dropping the connection under
-        /// it loses it - the system never re-issues a failed `fetchContents` (gotcha 59).
-        /// The next re-check, or the next reconnect that happens anyway, picks up the
-        /// budget, which is on record by then.
+        /// it loses it - the system never re-issues a failed `fetchContents`. The next
+        /// re-check, or the next reconnect that happens anyway, picks up the budget,
+        /// which is on record by then.
         case deferReconnect
     }
 

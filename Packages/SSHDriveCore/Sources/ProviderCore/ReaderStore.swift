@@ -14,11 +14,11 @@ import Logging
 /// whose runtime is not up yet and for any index it cannot read at that instant, so an
 /// instance that asked once in its `init` and kept the answer would serve the working set
 /// `.serverUnreachable` for the whole of its life with nothing to re-ask. fileproviderd
-/// throttles a change enumeration that keeps failing (`MQ-005`), which turns a few seconds
-/// of "not ready" during a domain restart into an event stream backed off to tens of
-/// minutes and a mount that takes no server-side change at all. The rule lives in
-/// `IndexReaderReadiness`, which is a value and has tests; here it is wired to an XPC round
-/// trip and to the file `doctor` reads.
+/// throttles a change enumeration that keeps failing, which turns a few seconds of "not
+/// ready" during a domain restart into an event stream backed off to tens of minutes and a
+/// mount that takes no server-side change at all. The rule lives in `IndexReaderReadiness`,
+/// which is a value and has tests; here it is wired to an XPC round trip and to the file
+/// `doctor` reads.
 public final class IndexReaderStore: ReaderStoring {
     private let locationID: String
     private let rootDisplayName: String
@@ -250,9 +250,9 @@ public final class IndexReaderStore: ReaderStoring {
 
     /// `IndexReader.observeStatements` and `.observeCompilations`, reachable from a
     /// scenario, and kept here so a reader opened later in the store's life is observed
-    /// too. `E7` is what reads them: an `item(for:)` storm must cost one statement a call
-    /// and a constant number of compilations however long it runs.
-    /// Both are nil in the shipping extension.
+    /// too. `aTenThousandEntryFirstListing` is what reads them: an `item(for:)` storm
+    /// must cost one statement a call and a constant number of compilations however long
+    /// it runs. Both are nil in the shipping extension.
     public func observeStatements(_ observer: (@Sendable (_ sql: String, _ depth: Int) -> Void)?) {
         lock.lock()
         statementObserver = observer

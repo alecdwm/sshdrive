@@ -27,14 +27,14 @@ public struct ItemView: Equatable, Sendable {
     public var extendedAttributes: [String: Data]
     /// Finder tags. They are never an xattr: the system excludes
     /// `com.apple.metadata:_kMDItemUserTags` from `extendedAttributes` deliberately
-    /// (`MQ-044`) and rebuilds that xattr from this on every update, so an item that
-    /// returns nothing here loses the user's tags on the next re-download (`MQ-043`).
+    /// and rebuilds that xattr from this on every update, so an item that returns
+    /// nothing here loses the user's tags on the next re-download.
     public var tagData: Data?
     /// The effective content policy (docs/design/pinning.md). The eager one, not
-    /// `allowsEvicting`, is what refuses an eviction (`MQ-024`).
+    /// `allowsEvicting`, is what refuses an eviction.
     public var contentPolicy: ProviderContentPolicy
     /// Effective kept state, which is what the Finder action's activation rule tests
-    /// through `userInfo.kept` (docs/design/pinning.md, `MQ-055`).
+    /// through `userInfo.kept` (docs/design/pinning.md).
     public var kept: Bool
 
     public init(
@@ -75,8 +75,8 @@ public struct ItemView: Equatable, Sendable {
     /// the marker: an excluded folder inside a kept one shows no badge and its kept parent
     /// still does (docs/design/pinning.md). The identifier is declared under
     /// `NSFileProviderDecorations` in the appex's Info.plist and an item that returns one
-    /// that is not declared there gets no badge and no error (`MQ-056`), which is why the
-    /// spelling comes from `SSHDriveIdentifiers` and not from a literal.
+    /// that is not declared there gets no badge and no error, which is why the spelling
+    /// comes from `SSHDriveIdentifiers` and not from a literal.
     public var decorations: [String] {
         kept ? [SSHDriveIdentifiers.keptDecorationID] : []
     }
@@ -143,7 +143,7 @@ public struct ItemTemplate: Equatable, Sendable {
     public var tagData: Data?
     /// Whether the system passed a contents URL with the create. A reimported file whose
     /// bytes are on disk comes with one, an empty file included, and a dataless file, a
-    /// directory or a link without (`MQ-089`).
+    /// directory or a link without (measured on macOS 27.2, 2026-12-09).
     public var contentsOffered: Bool
     /// `NSFileProviderCreateItemMayAlreadyExist`: the system found the item on disk and
     /// does not know whether the server has it, after `reimportItems(below:)` or when two
@@ -203,9 +203,9 @@ public struct ItemChanges: Equatable, Sendable {
     public var newExtendedAttributes: [String: Data]?
     public var newTagData: Data?
     public var newSymlinkTarget: String?
-    /// Whether the system passed a contents URL with the change. A content change comes
-    /// with one, a file emptied to nothing included, and a change to metadata alone
-    /// without (`MQ-092`).
+    /// Whether the system passed a contents URL with the change. A content change
+    /// comes with one, a file emptied to nothing included, and a change to metadata
+    /// alone without (measured on macOS 27.2, 2026-12-09).
     public var contentsOffered: Bool
 
     public init(

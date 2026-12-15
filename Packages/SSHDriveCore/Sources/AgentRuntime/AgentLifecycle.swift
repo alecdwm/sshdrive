@@ -23,11 +23,11 @@ public enum AgentLifecycle {
 
     /// The status the agent exits with when it is asked to go away: **0**, always.
     ///
-    /// The plist sets `KeepAlive` with `SuccessfulExit` false, so any other
-    /// status - including death by an undefaulted SIGTERM - is read as a crash and
-    /// launchd restarts at once, from whatever bundle sits at the path in that moment,
-    /// which mid-upgrade is the old one about to be deleted (`MQ-062` is what that leaves
-    /// behind).
+    /// The plist sets `KeepAlive` with `SuccessfulExit` false, so any other status -
+    /// including death by an undefaulted SIGTERM - is read as a crash and launchd
+    /// restarts at once, from whatever bundle sits at the path in that moment, which
+    /// mid-upgrade is the old one about to be deleted, and leaves a registration that
+    /// `SMAppService.register()` does not repair.
     public static let exitStatus: Int32 = 0
 
     /// The one shutdown: every master down, then exit 0.
@@ -36,13 +36,15 @@ public enum AgentLifecycle {
     /// asking the same question and must not be three answers. Exiting without the
     /// shutdown leaves an `ssh -N` per location holding a connection to a server, with a
     /// control socket the next start unlinks out from under it - and the master a
-    /// restarted location holds without a socket at all (`SQ-043`) is then reachable by
-    /// nothing, since `-O exit` needs the socket (`SQ-044`).
+    /// restarted location holds without a socket at all is then reachable by nothing,
+    /// since `-O exit` needs the socket.
     ///
-    /// Confidence: the ordering and the status are ours and are measured by `P4`. That
-    /// launchd restarts on a non-zero exit is documented `KeepAlive`/`SuccessfulExit`
-    /// behaviour, and the bundle-replacement half of what that costs is `MQ-062`,
-    /// measured on the VM.
+    /// Confidence: the ordering and the status are ours and are measured by
+    /// `terminationShutsEveryMasterAndExitsZero`. That launchd restarts on a non-zero
+    /// exit is documented `KeepAlive`/`SuccessfulExit` behaviour, and the
+    /// bundle-replacement half of what that costs - a registration `register()` keeps
+    /// answering success for while every spawn fails - was measured on the VM (macOS
+    /// 26.4, 2026-09-04).
     @discardableResult
     public static func shutdownAndExit(
         reason: String, manager: DomainManager, environment: AgentEnvironment
@@ -114,7 +116,8 @@ public enum AgentLifecycle {
     /// two, and a `register()` that lands inside that window leaves the job holding a
     /// launch constraint captured from the previous bundle's signature; every spawn then
     /// dies with `Launch Constraint Violation`, launchd retries on a 10 s throttle for
-    /// ever, and the mach service never comes back (measured 2026-09-05, `MQ-063`).
+    /// ever, and the mach service never comes back (measured on macOS 26.4, 2026-09-05,
+    /// and 26.4.1, 2026-09-23).
     ///
     /// So the job itself is asked, not `SMAppService`: `launchctl print` answers non-zero
     /// once the service is gone from the GUI domain, and then the grace below is waited
@@ -143,7 +146,7 @@ public enum AgentLifecycle {
         if gone {
             await clock.sleep(seconds: unregisterGraceSeconds)
             Log.agent.notice(
-                "waited \(unregisterGraceSeconds, privacy: .public) s after launchd let the job go (MQ-063)"
+                "waited \(unregisterGraceSeconds, privacy: .public) s after launchd let the job go; a registration made sooner can carry the previous bundle's launch constraint"
             )
         }
         return (true, gone)
@@ -173,7 +176,7 @@ public enum AgentLifecycle {
     /// Registration is idempotent and is done on every launch rather than checking
     /// `status` first. It is **not** self-repairing: once the bundle has been deleted and
     /// put back, launchd's background-task record still names the old bundle and every
-    /// spawn fails, while `register()` keeps returning success (`MQ-062`).
+    /// spawn fails, while `register()` keeps returning success.
     public static func register(loginItem: any LoginItemControlling) {
         do {
             try loginItem.register()
@@ -192,8 +195,8 @@ public enum AgentLifecycle {
 
     /// How long a single ping of the mach service may take before it counts as no answer.
     /// A job holding a launch constraint it cannot satisfy *accepts* the connection and
-    /// then answers nothing (`MQ-063`), so the ping needs its own bound or the poll below
-    /// never gets a second turn.
+    /// then answers nothing, so the ping needs its own bound or the poll below never gets
+    /// a second turn.
     public static let pingTimeoutSeconds: Double = 2
 
     /// What launching the app does: register the login item, and make sure the agent it
@@ -202,10 +205,10 @@ public enum AgentLifecycle {
     /// A registration that landed inside the window `unregister()` leaves open carries a
     /// launch constraint from the previous bundle's signature. Every spawn then dies, and
     /// nothing about `register()`, `SMAppService.status` or the mach lookup says so - the
-    /// service is there and accepts connections; it is the command that never comes back
-    /// (`MQ-063`). The only thing that distinguishes it is asking the agent a question and
-    /// not getting an answer, so that is what this does, and the repair is the same pair
-    /// the cask's postflight runs: unregister, wait for launchd and for the grace, then
+    /// service is there and accepts connections; it is the command that never comes back.
+    /// The only thing that distinguishes it is asking the agent a question and not
+    /// getting an answer, so that is what this does, and the repair is the same pair the
+    /// cask's postflight runs: unregister, wait for launchd and for the grace, then
     /// register again.
     ///
     /// - Parameter reachable: one bounded question to the agent, answering whether it
@@ -225,7 +228,7 @@ public enum AgentLifecycle {
         // not single.
         for attempt in 1 ... repairAttempts {
             Log.agent.error(
-                "the agent did not answer in \(reachableTimeoutSeconds, privacy: .public) s; the job is stuck (MQ-063: a registration made inside the unregister window carries a launch constraint it cannot satisfy) - unregistering and registering again (repair \(attempt, privacy: .public) of \(repairAttempts, privacy: .public))"
+                "the agent did not answer in \(reachableTimeoutSeconds, privacy: .public) s; the job is stuck (a registration made inside the unregister window carries a launch constraint it cannot satisfy) - unregistering and registering again (repair \(attempt, privacy: .public) of \(repairAttempts, privacy: .public))"
             )
             let outcome = await unregisterAndWait(
                 loginItem: loginItem, launchd: launchd, uid: uid, clock: clock)
@@ -255,22 +258,22 @@ public enum AgentLifecycle {
     ///
     /// LaunchServices keys its records on the bundle identifier, and a second record for
     /// the same identifier at another path stops the installed bundle's own record from
-    /// being built. The other path is the DMG: the app is opened from `/Volumes/SSH
-    /// Drive/SSH Drive.app` once, the volume is detached, the record stays, and after the
-    /// next upgrade `lsd` answers every registration of the installed copy with
-    /// `SecStaticCodeCreateWithPath(<private>) failed with error -67028`, `skipping
-    /// registration of an incomplete bundle` and `Registration succeeded, but did not
-    /// actually register anything new; returning existing bundle`. PlugInKit then knows no
-    /// appex: `pluginkit -m` prints nothing, `doctor` fails "extension registered", and a
-    /// domain cannot be added at all ("The application cannot be used right now"), while
-    /// the agent itself is fine because launchd starts it directly (`MQ-081`, measured on
-    /// 27.0, 2026-09-23).
+    /// being built. The other path is the DMG: the app is opened from
+    /// `/Volumes/SSH Drive/SSH Drive.app` once, the volume is detached, the record stays,
+    /// and after the next upgrade `lsd` answers every registration of the installed copy
+    /// with `SecStaticCodeCreateWithPath(<private>) failed with error -67028`,
+    /// `skipping registration of an incomplete bundle` and `Registration succeeded, but
+    /// did not actually register anything new; returning existing bundle`. PlugInKit then
+    /// knows no appex: `pluginkit -m` prints nothing, `doctor` fails "extension
+    /// registered", and a domain cannot be added at all ("The application cannot be used
+    /// right now"), while the agent itself is fine because launchd starts it directly
+    /// (measured on macOS 27.0, 2026-09-23).
     ///
     /// So the sweep comes first and the force second. `lsregister -u` on every record path
     /// that is not the installed bundle drops the records that are answering for us;
     /// `lsregister -f -R -trusted` then rebuilds ours, and that survives the next launch,
-    /// which `pluginkit -a` does not (`MQ-061`). Both run at most once per launch: a
-    /// second pass answers nothing the first did not.
+    /// which `pluginkit -a` does not. Both run at most once per launch: a second pass
+    /// answers nothing the first did not.
     ///
     /// - Returns: whether PlugInKit knows the extension by the time this returns.
     public static func ensureExtensionRegistered(
@@ -282,7 +285,7 @@ public enum AgentLifecycle {
             return true
         }
         Log.agent.error(
-            "PlugInKit does not know \(identifier, privacy: .public) (MQ-081: a LaunchServices record for another copy of the app answers for the installed one) - sweeping the stale records and rebuilding ours"
+            "PlugInKit does not know \(identifier, privacy: .public) (a LaunchServices record for another copy of the app answers for the installed one) - sweeping the stale records and rebuilding ours"
         )
         for path in staleRecordPaths(inspector: inspector) {
             let dropped = inspector.unregisterLaunchServicesRecord(atPath: path)
@@ -330,10 +333,9 @@ public enum AgentLifecycle {
     }
 
     /// The "launch services records" check, given what PlugInKit said about the
-    /// extension. A stale record matters only while it stops the extension registering
-    /// (`MQ-081`), and `lsregister -dump` takes seconds, so with the extension registered
-    /// the dump is not run and the check passes; this is the same condition the launch
-    /// sweeps on.
+    /// extension. A stale record matters only while it stops the extension registering,
+    /// and `lsregister -dump` takes seconds, so with the extension registered the dump is
+    /// not run and the check passes; this is the same condition the launch sweeps on.
     public static func recordsCheck(
         inspector: any BundleInspecting, extensionRegistration: String?
     ) -> RecordsCheck {

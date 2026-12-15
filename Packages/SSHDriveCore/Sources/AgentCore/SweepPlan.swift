@@ -124,15 +124,15 @@ public struct SweepPlan: Sendable, Equatable {
     ///
     /// Two rules in one place, because they are one decision about one string:
     ///
-    /// - **Every root is spelled `./name`** (`SQ-007`). `find` has no portable `--`, so a
-    ///   top-level directory named `-name` would be read as an option and take the whole
-    ///   sweep with it; the `./` is what makes a name a path. The prefix comes back on
-    ///   every hit and is stripped before the path reaches `RelativePath`.
-    /// - **A root whose bytes are not valid UTF-8 cannot travel at all** (`SQ-055`).
-    ///   `set --` is a String pipeline end to end (docs/design/security.md):
-    ///   `RemoteScript` builds one `set --` line out of `[String]`, so such a root has no
-    ///   spelling that survives the trip. It is left out of the argv and listed at tier 0
-    ///   in the same cycle instead.
+    /// - **Every root is spelled `./name`**. `find` has no portable `--`, so a top-level
+    ///   directory named `-name` would be read as an option and take the whole sweep with
+    ///   it; the `./` is what makes a name a path. The prefix comes back on every hit and
+    ///   is stripped before the path reaches `RelativePath`.
+    /// - **A root whose bytes are not valid UTF-8 cannot travel at all**. `set --` is a
+    ///   String pipeline end to end (docs/design/security.md): `RemoteScript` builds one
+    ///   `set --` line out of `[String]`, so such a root has no spelling that survives
+    ///   the trip. It is left out of the argv and listed at tier 0 in the same
+    ///   cycle instead.
     ///
     /// The conversion is `String(data:encoding:)` and never `String(decoding:as:)`: the
     /// second one *succeeds* on invalid bytes by substituting U+FFFD, and a root spelled
@@ -215,21 +215,21 @@ public struct SweepPlan: Sendable, Equatable {
     /// shell can see cannot be searched, since then whether the root is still there cannot
     /// be told.
     ///
-    /// **A directory the sweep cannot read** (`SQ-093`). `find` leaves out what is below a
-    /// directory it cannot read or search, says so on stderr in words that differ between
-    /// flavours and locales, and exits non-zero; BSD `find` passes over a directory inside
-    /// the tree that it may read and not search without a word, and exits 0. Whatever
-    /// changes inside such a directory is never printed, and once the window has moved
-    /// past those changes no later sweep prints them either, so the sweep names every such
-    /// directory, `unreadable`, a NUL, the path, a NUL, and the agent lists it once a
-    /// sweep no longer does (docs/design/change-detection.md). A root is tested by the
-    /// shell before `find` runs, with `[ -r ]` and `[ -x ]`: a shallow batch has no second
-    /// walk, and `find` prints nothing at all for a root behind a directory it cannot
-    /// search or, on BSD, for a root it may read and not search. Inside a recursive batch,
-    /// and only when its `find` exits non-zero, a second `find` over the same roots and
-    /// prunes hands every directory it reaches to `sh -c` in batches
-    /// (`SweepPlan.unreadableTest`), which prints the record for each one that fails the
-    /// same tests. A sweep whose `find` reported no error costs nothing more.
+    /// **A directory the sweep cannot read**. `find` leaves out what is below a directory
+    /// it cannot read or search, says so on stderr in words that differ between flavours
+    /// and locales, and exits non-zero; BSD `find` passes over a directory inside the tree
+    /// that it may read and not search without a word, and exits 0. Whatever changes
+    /// inside such a directory is never printed, and once the window has moved past those
+    /// changes no later sweep prints them either, so the sweep names every such directory,
+    /// `unreadable`, a NUL, the path, a NUL, and the agent lists it once a sweep no longer
+    /// does (docs/design/change-detection.md). A root is tested by the shell before `find`
+    /// runs, with `[ -r ]` and `[ -x ]`: a shallow batch has no second walk, and `find`
+    /// prints nothing at all for a root behind a directory it cannot search or, on BSD,
+    /// for a root it may read and not search. Inside a recursive batch, and only when its
+    /// `find` exits non-zero, a second `find` over the same roots and prunes hands every
+    /// directory it reaches to `sh -c` in batches (`SweepPlan.unreadableTest`), which
+    /// prints the record for each one that fails the same tests. A sweep whose `find`
+    /// reported no error costs nothing more.
     ///
     /// The server's own clock is printed first, before any `find` runs. The window `N` is
     /// computed from the **server's** clock, never the Mac's: measured on the Mac's clock,

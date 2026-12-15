@@ -332,11 +332,11 @@ public actor RemoteWriter {
         return .landed(try await transport.lstat(path))
     }
 
-    /// The create half of step 4: a plain, non-overwriting `rename`. OpenSSH implements it as
-    /// `link` + `unlink`, so it fails atomically if anything holds the name. The refusal
-    /// arrives as a bare `FAILURE` (docs/design/sftp.md), so it is confirmed with an `lstat`
-    /// of the destination before it is reported as a collision, and reported as an ordinary
-    /// sync error when nothing is there.
+    /// The create half of the rename into place: a plain, non-overwriting `rename`. OpenSSH
+    /// implements it as `link` + `unlink`, so it fails atomically if anything holds the
+    /// name. The refusal arrives as a bare `FAILURE` (docs/design/sftp.md), so it is
+    /// confirmed with an `lstat` of the destination before it is reported as a collision,
+    /// and reported as an ordinary sync error when nothing is there.
     private func claim(
         _ temporary: RelativePath, as path: RelativePath, knownExisting: SFTPFileAttributes?
     ) async throws {
@@ -358,9 +358,10 @@ public actor RemoteWriter {
         }
     }
 
-    /// The overwrite half of step 4. `posix-rename@openssh.com` is `rename(2)` and is
-    /// atomic; without it there is `remove` + `rename`, a non-atomic window that
-    /// `status` reports as a degraded capability (docs/design/writes.md, docs/design/cli.md).
+    /// The overwrite half of the rename into place. `posix-rename@openssh.com` is
+    /// `rename(2)` and is atomic; without it there is `remove` + `rename`, a non-atomic
+    /// window that `status` reports as a degraded capability (docs/design/writes.md,
+    /// docs/design/cli.md).
     private func replace(_ temporary: RelativePath, with path: RelativePath) async throws {
         if await transport.extensions.contains(.posixRename) {
             try await transport.posixRename(temporary, to: path)

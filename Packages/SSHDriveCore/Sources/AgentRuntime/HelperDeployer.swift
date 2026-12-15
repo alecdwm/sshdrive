@@ -6,7 +6,9 @@ import SFTP
 import SSHProcess
 
 /// Puts the remote helper on the server, checks it is ours, and takes it away again
-/// (docs/design/change-detection.md, tier 2 steps 1 and 2; docs/design/security.md).
+/// (docs/design/change-detection.md, "Tier 2: remote helper": the probe for the OS,
+/// the architecture and a writable, executable directory, and the upload unless the
+/// hash already matches; docs/design/security.md).
 ///
 /// Everything that is a *decision* lives in `AgentCore` as `HelperDeployment` and
 /// `HelperManifest` and is unit-tested there; this is the I/O around it - one exec channel
@@ -73,8 +75,8 @@ enum HelperDeployer {
         }
     }
 
-    /// Steps 1 and 2 of the deployment, on one exec channel and the metadata SFTP
-    /// channel. `clock` bounds the two shell questions.
+    /// The probe and the upload of the deployment, on one exec channel and the
+    /// metadata SFTP channel. `clock` bounds the two shell questions.
     static func ensureDeployed(
         connection: any LiveConnection,
         locationID: String,

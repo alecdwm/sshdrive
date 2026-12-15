@@ -53,8 +53,8 @@ final class HelperEventTests: XCTestCase {
         XCTAssertEqual(events[5].message, "the kernel event queue overflowed")
     }
 
-    /// J17: the lines `helper/src/proto.rs` writes for a root whose own watch saw it go,
-    /// in both spellings of a path.
+    /// The lines `helper/src/proto.rs` writes for a root whose own watch saw it go, in
+    /// both spellings of a path.
     func testARootGoneLineNamesTheRoot() {
         let events = decode(
             #"{"op":"root_gone","path":"work/projects/app"}"# + "\n"
@@ -63,8 +63,8 @@ final class HelperEventTests: XCTestCase {
         XCTAssertEqual(events.map(\.path), [Data("work/projects/app".utf8), Data([0x61, 0xff])])
     }
 
-    /// J20: the line `helper/src/proto.rs` writes for a watched directory the helper
-    /// cannot say what changed in (`SQ-091`), in both spellings of a path.
+    /// The line `helper/src/proto.rs` writes for a watched directory the helper
+    /// cannot say what changed in, in both spellings of a path.
     func testARescanLineNamesTheDirectory() {
         let events = decode(
             #"{"op":"rescan","path":"docs/sub"}"# + "\n"

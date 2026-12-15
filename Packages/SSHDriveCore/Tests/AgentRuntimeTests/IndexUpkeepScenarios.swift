@@ -52,36 +52,36 @@ extension AgentScenarios {
 
         private static let expiryReason = "working-set anchor expired"
 
-        // MARK: E9 - Pruning expires an anchor the system held, and the agent sweeps once
+        // MARK: Pruning expires an anchor the system held, and the agent sweeps once
 
-        /// **E9** - two changes reach the index and the system has read neither; the Mac
-        /// then sleeps 31 days. The day the upkeep waits counts sleep, so the anchors are
-        /// pruned at the wake, the newest kept. The anchor the system holds is answered
-        /// `.syncAnchorExpired`, while one at the newest anchor before the sleep is not. The
-        /// expiry is then reported as the extension reports it: the catch-up walk lists the
-        /// root set at once, a change nothing had listed yet becomes an anchor after the
-        /// fresh one and the working set is signalled, and the detector's next cycle is the
-        /// one full sweep that names the expiry (A5).
-        @Test func e9APrunedAnchorExpiresAndTheAgentSweepsOnce() async throws {
+        /// Two changes reach the index and the system has read neither; the Mac then sleeps
+        /// 31 days. The day the upkeep waits counts sleep, so the anchors are pruned at the
+        /// wake, the newest kept. The anchor the system holds is answered
+        /// `.syncAnchorExpired`, while one at the newest anchor before the sleep is not.
+        /// The expiry is then reported as the extension reports it: the catch-up walk lists
+        /// the root set at once, a change nothing had listed yet becomes an anchor after
+        /// the fresh one and the working set is signalled, and the detector's next cycle is
+        /// the one full sweep that names the expiry.
+        @Test func aPrunedAnchorExpiresAndTheAgentSweepsOnce() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 let settled = try await harness.start()
-                #expect(settled, "E9: the location is at the sweep tier")
+                #expect(settled, "the location is at the sweep tier")
                 let runtime = try await harness.currentRuntime()
                 let held = try await runtime.currentSequence()
 
-                harness.host.writeFile("e9-a.txt", text: "a\n")
-                harness.host.writeFile("e9-b.txt", text: "b\n")
+                harness.host.writeFile("new-a.txt", text: "a\n")
+                harness.host.writeFile("new-b.txt", text: "b\n")
                 let seen = try await harness.run(
                     until: {
-                        let a = await harness.indexRow("e9-a.txt")
-                        let b = await harness.indexRow("e9-b.txt")
+                        let a = await harness.indexRow("new-a.txt")
+                        let b = await harness.indexRow("new-b.txt")
                         return a != nil && b != nil
                     },
                     within: 120)
-                #expect(seen, "E9: the sweep found both files")
+                #expect(seen, "the sweep found both files")
                 let newestBeforeSleep = try await runtime.currentSequence()
-                #expect(newestBeforeSleep >= held + 2, "E9: two anchors past the held one")
+                #expect(newestBeforeSleep >= held + 2, "two anchors past the held one")
                 #expect(await Self.isExpired(held, harness) == false)
 
                 try await harness.sleepMac()
@@ -89,19 +89,19 @@ extension AgentScenarios {
                 try await harness.wakeMac()
                 let pruned = try await harness.run(
                     until: { await Self.isExpired(held, harness) }, within: 60)
-                #expect(pruned, "E9: the anchors were pruned at the wake, not a day after it")
+                #expect(pruned, "the anchors were pruned at the wake, not a day after it")
                 try await harness.run(for: 120)
                 #expect(
                     await Self.isExpired(newestBeforeSleep, harness) == false,
-                    "E9: a system that had read everything is not expired by a prune")
+                    "a system that had read everything is not expired by a prune")
 
                 // The extension answers `.syncAnchorExpired`, hands the system a fresh
-                // anchor and reports it. Nothing has listed `e9-c.txt` yet: the detector
-                // is held for the length of the report.
+                // anchor and reports it. Nothing has listed `new-c.txt` yet: the
+                // detector is held for the length of the report.
                 let detector = try #require(
                     await harness.manager.detector(locationID: harness.location.id))
                 await detector.setPaused(true)
-                harness.host.writeFile("e9-c.txt", text: "c\n")
+                harness.host.writeFile("new-c.txt", text: "c\n")
                 let fresh = try await runtime.currentSequence()
                 let signalsBefore = Self.workingSetSignals(harness)
                 let manager = harness.manager
@@ -110,14 +110,14 @@ extension AgentScenarios {
                     try await manager.workingSetAnchorExpired(
                         locationID: locationID, freshAnchor: String(fresh))
                 }
-                #expect(changes >= 1, "E9: the catch-up walk found the new file")
+                #expect(changes >= 1, "the catch-up walk found the new file")
                 let page = try await runtime.workingSetChanges(since: fresh)
                 #expect(
-                    page.items.contains { $0.filename == "e9-c.txt" },
-                    "E9: the new file is an anchor after the fresh one")
+                    page.items.contains { $0.filename == "new-c.txt" },
+                    "the new file is an anchor after the fresh one")
                 #expect(
                     Self.workingSetSignals(harness) > signalsBefore,
-                    "E9: the working set is signalled for it")
+                    "the working set is signalled for it")
 
                 // The detector's next cycle is the full sweep, and it names the expiry once.
                 await detector.setPaused(false)
@@ -127,37 +127,37 @@ extension AgentScenarios {
                             .contains(Self.expiryReason) == true
                     },
                     within: 700)
-                #expect(swept, "E9: the next cycle is a full sweep for the expiry")
+                #expect(swept, "the next cycle is a full sweep for the expiry")
                 #expect(await Self.lastCycle(harness)["full"] as? Bool == true)
                 let cyclesAtSweep = await Self.cycles(harness)
                 let another = try await harness.run(
                     until: { await Self.cycles(harness) > cyclesAtSweep }, within: 700)
-                #expect(another, "E9: the detector runs on after the sweep")
+                #expect(another, "the detector runs on after the sweep")
                 #expect(
                     (await Self.lastCycle(harness)["reason"] as? String)?
                         .contains(Self.expiryReason) != true,
-                    "E9: one expiry, one full sweep")
+                    "one expiry, one full sweep")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **E9** - the Mac is off for 31 days. The anchors from before the reboot are
-        /// aged on the wall clock, the location's start prunes them, the newest kept, and
-        /// the anchor the system held from before them is answered `.syncAnchorExpired`.
-        @Test func e9TheLocationsStartPrunesTheAnchorsOfAnEarlierBoot() async throws {
+        /// The Mac is off for 31 days. The anchors from before the reboot are aged on the
+        /// wall clock, the location's start prunes them, the newest kept, and the anchor
+        /// the system held from before them is answered `.syncAnchorExpired`.
+        @Test func theLocationsStartPrunesTheAnchorsOfAnEarlierBoot() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
                 let runtime = try await harness.currentRuntime()
                 let held = try await runtime.currentSequence()
-                harness.host.writeFile("e9-a.txt", text: "a\n")
-                harness.host.writeFile("e9-b.txt", text: "b\n")
+                harness.host.writeFile("new-a.txt", text: "a\n")
+                harness.host.writeFile("new-b.txt", text: "b\n")
                 try await harness.run(
                     until: {
-                        let a = await harness.indexRow("e9-a.txt")
-                        let b = await harness.indexRow("e9-b.txt")
+                        let a = await harness.indexRow("new-a.txt")
+                        let b = await harness.indexRow("new-b.txt")
                         return a != nil && b != nil
                     },
                     within: 120)
@@ -166,25 +166,25 @@ extension AgentScenarios {
                 try await harness.rebootMac(downFor: 31 * 86400)
                 #expect(
                     await Self.isExpired(held, harness),
-                    "E9: the start pruned the anchors of the earlier boot")
+                    "the start pruned the anchors of the earlier boot")
                 #expect(
                     await Self.isExpired(newestBeforeReboot, harness) == false,
-                    "E9: the newest anchor stays")
+                    "the newest anchor stays")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E10 - The backup's three triggers
+        // MARK: The backup's three triggers
 
-        /// **E10** - the location's start writes the first backup. A restart within the day
-        /// writes none, because the moment is in the index, and neither does a step of the
-        /// wall clock two days forward; a day asleep is a day, and the backup comes at the
-        /// wake. A reconcile writes one when its walk is done, a pin change one a minute
-        /// later, and a reboot a day on writes one at the start, the wall clock measuring
-        /// the day across it.
-        @Test func e10TheBackupIsDailyAfterAReconcileAndAfterPinChanges() async throws {
+        /// The location's start writes the first backup. A restart within the day writes
+        /// none, because the moment is in the index, and neither does a step of the wall
+        /// clock two days forward; a day asleep is a day, and the backup comes at the wake.
+        /// A reconcile writes one when its walk is done, a pin change one a minute later,
+        /// and a reboot a day on writes one at the start, the wall clock measuring the day
+        /// across it.
+        @Test func theBackupIsDailyAfterAReconcileAndAfterPinChanges() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -193,14 +193,14 @@ extension AgentScenarios {
                 let started = try await harness.currentRuntime()
                 let wrote = try await harness.run(
                     until: { await Self.backups(started) == ["daily": 1] }, within: 30)
-                #expect(wrote, "E10: the start wrote one")
+                #expect(wrote, "the start wrote one")
                 #expect(FileManager.default.fileExists(atPath: backupURL.path))
                 let first = try #require(await started.lastBackup())
 
                 try await harness.restartAgent()
                 let runtime = try await harness.currentRuntime()
                 try await harness.run(for: 30)
-                #expect(await Self.backups(runtime).isEmpty, "E10: a restart within the day")
+                #expect(await Self.backups(runtime).isEmpty, "a restart within the day")
                 #expect(await runtime.lastBackup() == first)
 
                 harness.jumpMacWallClock(by: 2 * 86400)
@@ -208,14 +208,14 @@ extension AgentScenarios {
                 try await harness.run(for: IndexUpkeep.backupRetry + 60)
                 #expect(
                     await Self.backups(runtime).isEmpty,
-                    "E10: two days forward on the wall clock are not a day")
+                    "two days forward on the wall clock are not a day")
 
                 try await harness.sleepMac()
                 harness.passTimeAsleep(86400)
                 try await harness.wakeMac()
                 let daily = try await harness.run(
                     until: { await Self.backups(runtime)["daily"] == 1 }, within: 30)
-                #expect(daily, "E10: a day asleep is a day, and the backup comes at the wake")
+                #expect(daily, "a day asleep is a day, and the backup comes at the wake")
 
                 try await harness.perform("a reconcile") {
                     try await runtime.markReconciling()
@@ -223,7 +223,7 @@ extension AgentScenarios {
                 }
                 #expect(
                     await Self.backups(runtime)["reconcile"] == 1,
-                    "E10: the reconcile wrote one once its walk was done")
+                    "the reconcile wrote one once its walk was done")
 
                 _ = try await harness.perform("a pin") {
                     try await runtime.applyPin(pathString: "docs", request: .keep)
@@ -231,23 +231,23 @@ extension AgentScenarios {
                 #expect(await Self.backups(runtime)["pin changes"] == nil)
                 let afterPin = try await harness.run(
                     until: { await Self.backups(runtime)["pin changes"] == 1 }, within: 65)
-                #expect(afterPin, "E10: the pin change was backed up a minute later")
+                #expect(afterPin, "the pin change was backed up a minute later")
 
                 try await harness.rebootMac(downFor: 86400 + 60)
                 let rebooted = try await harness.currentRuntime()
                 let acrossTheReboot = try await harness.run(
                     until: { await Self.backups(rebooted)["daily"] == 1 }, within: 30)
-                #expect(acrossTheReboot, "E10: across a reboot the wall clock measures the day")
+                #expect(acrossTheReboot, "across a reboot the wall clock measures the day")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **E10** - a backup is written beside the runtime, not on it. The backup's
-        /// `VACUUM INTO` is held up on its way in; a call to the runtime made meanwhile is
-        /// answered, and the backup is written once its statement goes on.
-        @Test func e10TheRuntimeAnswersWhileABackupIsWritten() async throws {
+        /// A backup is written beside the runtime, not on it. The backup's `VACUUM INTO`
+        /// is held up on its way in; a call to the runtime made meanwhile is answered, and
+        /// the backup is written once its statement goes on.
+        @Test func theRuntimeAnswersWhileABackupIsWritten() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -256,7 +256,7 @@ extension AgentScenarios {
                 await runtime.observeStatements { sql, _ in
                     if sql.hasPrefix("VACUUM INTO") { gate.holdTheFirst() }
                 }
-                let backup = Task { await runtime.backupIndex(reason: "E10") }
+                let backup = Task { await runtime.backupIndex(reason: "a test") }
                 let holding = await gate.isHolding(within: 5)
                 #expect(holding, "the backup ran its statement")
                 let answered = Latch()
@@ -268,19 +268,19 @@ extension AgentScenarios {
                 gate.release()
                 let written = await backup.value
                 await call.value
-                #expect(ranBeside, "E10: the runtime answered while the backup was written")
-                #expect(written, "E10: and the backup was written once its statement went on")
+                #expect(ranBeside, "the runtime answered while the backup was written")
+                #expect(written, "and the backup was written once its statement went on")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **E10** - a backup that fails is tried again an hour later. With a directory where
+        /// A backup that fails is tried again an hour later. With a directory where
         /// `index.sqlite.bak` goes, the backup a pin change arms fails at its minute and
-        /// leaves the directory where it was. Once the directory has gone, the same backup is
-        /// taken an hour after the failure, and not before.
-        @Test func e10ABackupThatFailsIsTriedAgainAnHourLater() async throws {
+        /// leaves the directory where it was. Once the directory has gone, the same
+        /// backup is taken an hour after the failure, and not before.
+        @Test func aBackupThatFailsIsTriedAgainAnHourLater() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -291,7 +291,7 @@ extension AgentScenarios {
                 // The start's backup is written off the actor and may not be done yet.
                 let wrote = try await harness.run(
                     until: { await Self.backups(runtime) == ["daily": 1] }, within: 30)
-                #expect(wrote, "E10: the start wrote one")
+                #expect(wrote, "the start wrote one")
                 try FileManager.default.removeItem(at: backupURL)
                 try FileManager.default.createDirectory(
                     at: backupURL, withIntermediateDirectories: false)
@@ -304,22 +304,22 @@ extension AgentScenarios {
                     until: { clock.continuousTime() - changedAt >= 65 }, within: 70)
                 #expect(
                     await Self.backups(runtime)["pin changes"] == nil,
-                    "E10: the backup could not be written")
+                    "the backup could not be written")
                 var isDirectory: ObjCBool = false
                 #expect(
                     FileManager.default.fileExists(atPath: backupURL.path, isDirectory: &isDirectory)
                         && isDirectory.boolValue,
-                    "E10: and left what was there")
+                    "and left what was there")
                 try FileManager.default.removeItem(at: backupURL)
 
                 try await harness.run(
                     until: { clock.continuousTime() - changedAt >= 60 + 3590 }, within: 3600)
                 #expect(
                     await Self.backups(runtime)["pin changes"] == nil,
-                    "E10: the retry waits its hour")
+                    "the retry waits its hour")
                 let retried = try await harness.run(
                     until: { await Self.backups(runtime)["pin changes"] == 1 }, within: 20)
-                #expect(retried, "E10: the failed backup was taken an hour after it failed")
+                #expect(retried, "the failed backup was taken an hour after it failed")
                 #expect(FileManager.default.fileExists(atPath: backupURL.path))
             } catch {
                 Issue.record(error)
@@ -327,12 +327,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: E11 - Pin changes are backed up at most once a minute
+        // MARK: Pin changes are backed up at most once a minute
 
-        /// **E11** - twelve pin changes over 22 s are one backup, a minute after the first of
-        /// them. A change straight after that backup arms the next, a minute after it, so
-        /// two backups for pin changes are never less than a minute apart.
-        @Test func e11PinChangesAreBackedUpAtMostOnceAMinute() async throws {
+        /// Twelve pin changes over 22 s are one backup, a minute after the first of them.
+        /// A change straight after that backup arms the next, a minute after it, so two
+        /// backups for pin changes are never less than a minute apart.
+        @Test func pinChangesAreBackedUpAtMostOnceAMinute() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -350,13 +350,13 @@ extension AgentScenarios {
                     try await change(round.isMultiple(of: 2) ? .keep : .dontKeep)
                     try await harness.run(for: 2)
                 }
-                #expect(await Self.backups(runtime)["pin changes"] == nil, "E11: not within the minute")
+                #expect(await Self.backups(runtime)["pin changes"] == nil, "not within the minute")
                 try await harness.run(
                     until: { clock.continuousTime() - firstChange >= 59 }, within: 60)
-                #expect(await Self.backups(runtime)["pin changes"] == nil, "E11: not before it")
+                #expect(await Self.backups(runtime)["pin changes"] == nil, "not before it")
                 let one = try await harness.run(
                     until: { await Self.backups(runtime)["pin changes"] == 1 }, within: 3)
-                #expect(one, "E11: one backup for the twelve changes")
+                #expect(one, "one backup for the twelve changes")
                 let backedUpAt = clock.continuousTime()
                 #expect(backedUpAt - firstChange < 62)
 
@@ -365,17 +365,17 @@ extension AgentScenarios {
                     until: { clock.continuousTime() - backedUpAt >= 59 }, within: 60)
                 #expect(
                     await Self.backups(runtime)["pin changes"] == 1,
-                    "E11: never two within a minute")
+                    "never two within a minute")
                 let two = try await harness.run(
                     until: { await Self.backups(runtime)["pin changes"] == 2 }, within: 4)
-                #expect(two, "E11: the next change is backed up a minute after it")
+                #expect(two, "the next change is backed up a minute after it")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E12 - A corrupt index is restored from its backup
+        // MARK: A corrupt index is restored from its backup
 
         /// Damages the index the way a bad page does while leaving it openable: the root
         /// page of `items_parent` is overwritten, so `PRAGMA integrity_check` fails on it
@@ -422,69 +422,69 @@ extension AgentScenarios {
             return (attributes?[.systemFileNumber] as? NSNumber)?.uint64Value
         }
 
-        /// **E12** - the index moves on past its backup: a file appears on the server and
-        /// the system reads its anchor. The index is then damaged and the agent restarts.
-        /// The backup goes into the live database, under the same inode, with the rows it
-        /// held under their identifiers; every anchor the system can hold is answered
+        /// The index moves on past its backup: a file appears on the server and the system
+        /// reads its anchor. The index is then damaged and the agent restarts. The backup
+        /// goes into the live database, under the same inode, with the rows it held under
+        /// their identifiers; every anchor the system can hold is answered
         /// `.syncAnchorExpired`; the reconcile walk runs, clears the flag and is backed up;
         /// `status` still says the index was restored once it has; and the first full sweep
         /// lists the file the backup never had.
-        @Test func e12ACorruptIndexIsRestoredFromItsBackup() async throws {
+        @Test func aCorruptIndexIsRestoredFromItsBackup() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
                 // The start's own backup can be taken before the root is listed, so the one
                 // this restores is taken once it has been.
-                #expect(try await harness.currentRuntime().backupIndex(reason: "E12"))
+                #expect(try await harness.currentRuntime().backupIndex(reason: "a test"))
                 let indexURL = try harness.base.environment.container.indexURL(
                     locationID: harness.location.id)
                 let docs = try #require(await harness.indexRow("docs")).identifier
-                harness.host.writeFile("e12.txt", text: "after the backup\n")
+                harness.host.writeFile("later.txt", text: "after the backup\n")
                 let seen = try await harness.run(
-                    until: { await harness.indexRow("e12.txt") != nil }, within: 120)
-                #expect(seen, "E12: the sweep found the new file")
+                    until: { await harness.indexRow("later.txt") != nil }, within: 120)
+                #expect(seen, "the sweep found the new file")
                 let held = try await harness.currentRuntime().currentSequence()
                 let inodeBefore = Self.inode(indexURL)
 
                 try await harness.restartAgent(whileStopped: { try Self.damage(indexURL) })
                 let runtime = try await harness.currentRuntime()
 
-                #expect(Self.inode(indexURL) == inodeBefore, "E12: restored into the live file")
+                #expect(Self.inode(indexURL) == inodeBefore, "restored into the live file")
                 #expect(
                     await harness.indexRow("docs")?.identifier == docs,
-                    "E12: the backup's rows came back under their identifiers")
+                    "the backup's rows came back under their identifiers")
                 #expect(
                     await Self.isExpired(held, harness),
-                    "E12: the anchor the system holds is answered syncAnchorExpired")
+                    "the anchor the system holds is answered syncAnchorExpired")
                 #expect(
                     await Self.backups(runtime)["reconcile"] == 1,
-                    "E12: the walk ran, cleared the flag, and was backed up")
+                    "the walk ran, cleared the flag, and was backed up")
                 let row = try await harness.statusRow()
                 let recovery = row["indexRecoveryReport"] as? [String: Any] ?? [:]
                 #expect(
                     recovery["state"] as? String == "restored"
                         && recovery["restoredFromBackup"] as? Bool == true,
-                    "E12: the walk's report did not take the place of the start's")
+                    "the walk's report did not take the place of the start's")
                 #expect(
                     (recovery["walk"] as? [String: Any])?["state"] as? String == "reconciled",
-                    "E12: the walk's report is kept beside it")
+                    "the walk's report is kept beside it")
                 #expect(
                     (row["indexRecovery"] as? String)?.hasPrefix(
                         "restored from its backup when the location started; "
                             + "reconciled against the replica") == true,
-                    "E12: status says the index was restored: \(row["indexRecovery"] ?? "nothing")")
+                    "status says the index was restored: \(row["indexRecovery"] ?? "nothing")")
                 let back = try await harness.run(
-                    until: { await harness.indexRow("e12.txt") != nil }, within: 120)
-                #expect(back, "E12: the full sweep listed the file the backup never had")
+                    until: { await harness.indexRow("later.txt") != nil }, within: 120)
+                #expect(back, "the full sweep listed the file the backup never had")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **E12** - the `index` line `status` prints names what the location's start did
-        /// and what the walk after it did, and nothing after an ordinary start.
-        @Test func e12StatusNamesWhatTheStartAndTheWalkDid() {
+        /// The `index` line `status` prints names what the location's start did and what
+        /// the walk after it did, and nothing after an ordinary start.
+        @Test func statusNamesWhatTheStartAndTheWalkDid() {
             typealias Report = IndexReconcile.Report
             func report(
                 _ state: String, fromBackup: Bool = false, error: String? = nil,
@@ -525,11 +525,11 @@ extension AgentScenarios {
             #expect(line(report("healthy"), report("reconciled")) == walked)
         }
 
-        /// **E12** - the recovery at start holds the runtime as the walk does. Its health
-        /// check is held up on its way in; a call to the runtime made meanwhile waits for it
-        /// instead of using the index beside it. Nothing reaches a runtime before `start()`
-        /// returns when `DomainManager` builds it, so this one is built by hand.
-        @Test func e12TheRecoveryAtStartHoldsTheRuntime() async throws {
+        /// The recovery at start holds the runtime as the walk does. Its health check is
+        /// held up on its way in; a call to the runtime made meanwhile waits for it instead
+        /// of using the index beside it. Nothing reaches a runtime before `start()` returns
+        /// when `DomainManager` builds it, so this one is built by hand.
+        @Test func theRecoveryAtStartHoldsTheRuntime() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let runtime = try harness.makeRuntime(
@@ -550,15 +550,15 @@ extension AgentScenarios {
             gate.release()
             try await start.value
             await call.value
-            #expect(!ranBeside, "E12: a call used the index while the health check ran")
+            #expect(!ranBeside, "a call used the index while the health check ran")
             #expect(answered.isSet, "the call was answered once the start went on")
         }
 
-        /// **E12**, the viewed set: the walk puts each directory the replica holds a listing
-        /// for back in the `viewed` set, into the room the 256-entry cap has left, the
+        /// The viewed set: the walk puts each directory the replica holds a listing for
+        /// back in the `viewed` set, into the room the 256-entry cap has left, the
         /// shallowest first and as the most recently seen, and none a recursive pin covers.
         /// It evicts nothing, so a viewed set restored from the backup keeps its order.
-        @Test func e12TheWalkPutsTheListedFoldersBackInTheViewedSet() async throws {
+        @Test func theWalkPutsTheListedFoldersBackInTheViewedSet() async throws {
             let directory = URL(fileURLWithPath: NSTemporaryDirectory())
                 .appendingPathComponent("sshdrive-refill-\(UUID().uuidString)", isDirectory: true)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -597,27 +597,27 @@ extension AgentScenarios {
             let paths = after.map { String(decoding: $0.path, as: UTF8.self) }
             #expect(after.count == RootSet.viewedCap)
             #expect(Set(["", "pinned", "a", "b", "c", "d", "e"]).isSubset(of: paths))
-            #expect(!paths.contains("a/deep"), "E12: the shallowest go in first")
-            #expect(!paths.contains("pinned/inner"), "E12: the pin's watch already covers it")
+            #expect(!paths.contains("a/deep"), "the shallowest go in first")
+            #expect(!paths.contains("pinned/inner"), "the pin's watch already covers it")
             #expect(!paths.contains("empty"))
             for row in kept {
                 #expect(
                     after.first { $0.path == row.path }?.seenOrder == row.seenOrder,
-                    "E12: the walk moves nothing the backup brought back")
+                    "the walk moves nothing the backup brought back")
             }
             #expect(
                 after.max { $0.seenOrder < $1.seenOrder }?.path == Data(),
-                "E12: the location root is the most recently seen")
+                "the location root is the most recently seen")
         }
 
-        /// **E12**, the restore's one transaction: the extension's reader is not shut while
-        /// a backup goes into an index that opened, so the flag has to arrive with the
-        /// backup's rows. At the first statement after the copy, a reader asked for a row
-        /// created since the backup stalls on the flag rather than answer `.noSuchItem`,
-        /// though the backup was written with the flag clear; the backup is left as it was
-        /// and the copy that went in is gone.
-        @Test func e12TheFlagGoesInWithTheBackupsRows() async throws {
-            let directory = try Self.scratchDirectory("e12-flag")
+        /// The restore's one transaction: the extension's reader is not shut while a backup
+        /// goes into an index that opened, so the flag has to arrive with the backup's
+        /// rows. At the first statement after the copy, a reader asked for a row created
+        /// since the backup stalls on the flag rather than answer `.noSuchItem`, though the
+        /// backup was written with the flag clear; the backup is left as it was and the
+        /// copy that went in is gone.
+        @Test func theFlagGoesInWithTheBackupsRows() async throws {
+            let directory = try Self.scratchDirectory("flag")
             defer { try? FileManager.default.removeItem(at: directory) }
             let indexURL = directory.appendingPathComponent("index.sqlite")
             let backupURL = directory.appendingPathComponent("index.sqlite.bak")
@@ -641,7 +641,7 @@ extension AgentScenarios {
             let watch = AnswerAfterTheCopy(path: path, identifier: "later")
             live.observeStatements { sql, _ in watch.saw(sql) }
             let result = await IndexReconcile.recoverIfNeeded(
-                locationID: "e12", indexURL: indexURL, backupURL: backupURL, writer: live,
+                locationID: "restore", indexURL: indexURL, backupURL: backupURL, writer: live,
                 wasReconciling: false, closeReader: {}, reopenReader: {},
                 reopen: { try IndexWriter(path: path) })
             live.observeStatements(nil)
@@ -649,7 +649,7 @@ extension AgentScenarios {
             #expect(result.report.state == "restored", "\(result.report.asJSON)")
             #expect(
                 watch.answer == "\(IndexError.reconciling)",
-                "E12: the restored rows came in with the flag")
+                "the restored rows came in with the flag")
             #expect(try IndexReader(path: backupURL.path).isReconciling() == false)
             let left = try FileManager.default.contentsOfDirectory(atPath: directory.path)
             #expect(
@@ -657,13 +657,13 @@ extension AgentScenarios {
                 "the copy that went in is gone: \(left)")
         }
 
-        /// **E12** - the walk holds the runtime. Every change-detection cycle, eviction
-        /// pass, upkeep pass and request goes through the location's runtime and its one
-        /// `IndexWriter`, whose connection and statement cache are not safe on two threads
-        /// at once. The walk's first statement is held up on its way in; a call to the
-        /// runtime made meanwhile waits for it instead of using the index beside it, and
-        /// both finish once the walk goes on.
-        @Test func e12TheReconcileWalkHoldsTheRuntime() async throws {
+        /// The walk holds the runtime. Every change-detection cycle, eviction pass, upkeep
+        /// pass and request goes through the location's runtime and its one `IndexWriter`,
+        /// whose connection and statement cache are not safe on two threads at once. The
+        /// walk's first statement is held up on its way in; a call to the runtime made
+        /// meanwhile waits for it instead of using the index beside it, and both finish
+        /// once the walk goes on.
+        @Test func theReconcileWalkHoldsTheRuntime() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -689,7 +689,7 @@ extension AgentScenarios {
                 gate.release()
                 let report = await walk.value
                 await call.value
-                #expect(!ranBeside, "E12: a call used the index while the walk's statement ran")
+                #expect(!ranBeside, "a call used the index while the walk's statement ran")
                 #expect(report != nil, "the walk ran to its end")
                 #expect(answered.isSet, "the call was answered once the walk went on")
             } catch {
@@ -710,13 +710,13 @@ extension AgentScenarios {
             }
         }
 
-        /// **E12** - the agent refuses the `item(for:)` calls the extension's reader hands
-        /// it while the index is reconciled, for a row the walk has not written yet and for
-        /// one it has, with `.serverUnreachable`. The reader hands every call over while
+        /// The agent refuses the `item(for:)` calls the extension's reader hands it while
+        /// the index is reconciled, for a row the walk has not written yet and for one it
+        /// has, with `.serverUnreachable`. The reader hands every call over while
         /// `meta.reconciling` is set, and `.noSuchItem` would make the system delete the
-        /// user's file (`MQ-011`). Once the walk is done, a row is answered and an
-        /// identifier with none is `.noSuchItem`.
-        @Test func e12TheAgentRefusesAnItemWhileTheIndexIsReconciled() async throws {
+        /// user's file. Once the walk is done, a row is answered and an identifier with
+        /// none is `.noSuchItem`.
+        @Test func theAgentRefusesAnItemWhileTheIndexIsReconciled() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -729,10 +729,10 @@ extension AgentScenarios {
                 try await runtime.markReconciling()
                 #expect(
                     await Self.itemAnswer(unwritten, runtime) == .serverUnreachable,
-                    "E12: a row the walk has not written is refused, not .noSuchItem")
+                    "a row the walk has not written is refused, not .noSuchItem")
                 #expect(
                     await Self.itemAnswer(readme.identifier, runtime) == .serverUnreachable,
-                    "E12: and so is one it has")
+                    "and so is one it has")
 
                 let report = await runtime.finishReconcileIfOwed()
                 #expect(report != nil, "the walk ran to its end")
@@ -744,7 +744,7 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R40 - The walk a recovery owes outlives the start that took it on
+        // MARK: The walk a recovery owes outlives the start that took it on
 
         /// A directory of its own, for a test that drives `recoverIfNeeded` directly.
         private static func scratchDirectory(_ name: String) throws -> URL {
@@ -771,14 +771,15 @@ extension AgentScenarios {
             return (attributes?[.size] as? NSNumber)?.intValue ?? -1
         }
 
-        /// **R40**, a start that empties the index and cannot open it again. It leaves the
-        /// marker beside the index, holding the sequence the emptied file replaced, and the
-        /// reader shut. The next start opens the emptied file as a new database, which passes
-        /// its check; it owes the walk all the same, starts the sequence past the replaced
-        /// one, lets the reader back in only once the flag is set, and takes the marker off.
-        @Test func r40AnEmptiedIndexTheStartCouldNotOpenStillOwesTheWalk() async throws {
+        /// A start that empties the index and cannot open it again. It leaves the marker,
+        /// `index.sqlite.reconciling`, beside the index, holding the sequence the emptied
+        /// file replaced, and the reader shut. The next start opens the emptied file as a
+        /// new database, which passes its check; it owes the walk all the same, starts the
+        /// sequence past the replaced one, lets the reader back in only once the flag is
+        /// set, and takes the marker off.
+        @Test func anEmptiedIndexTheStartCouldNotOpenStillOwesTheWalk() async throws {
             struct Refused: Error {}
-            let directory = try Self.scratchDirectory("r40-resume")
+            let directory = try Self.scratchDirectory("resume")
             defer { try? FileManager.default.removeItem(at: directory) }
             let indexURL = directory.appendingPathComponent("index.sqlite")
             let backupURL = directory.appendingPathComponent("index.sqlite.bak")
@@ -789,7 +790,7 @@ extension AgentScenarios {
 
             let first = try IndexWriter(path: path)
             let failed = await IndexReconcile.recoverIfNeeded(
-                locationID: "r40", indexURL: indexURL, backupURL: backupURL, writer: first,
+                locationID: "recovery", indexURL: indexURL, backupURL: backupURL, writer: first,
                 wasReconciling: false, closeReader: { readers.close() },
                 reopenReader: { readers.reopen() }, reopen: { throw Refused() })
             #expect(failed.writer == nil && failed.report.state == "failed")
@@ -797,38 +798,39 @@ extension AgentScenarios {
             #expect(Self.size(of: indexURL) == 0, "the file was emptied")
             #expect(
                 FileManager.default.contents(atPath: marker.path) == Data(String(held).utf8),
-                "R40: the marker holds the walk and the sequence the file replaced")
-            #expect(readers.calls == ["close"], "R40: the reader stays shut over the emptied file")
+                "the marker holds the walk and the sequence the file replaced")
+            #expect(readers.calls == ["close"], "the reader stays shut over the emptied file")
 
             let second = try IndexWriter(path: path)
             #expect(IndexReconcile.health(of: second) == .healthy, "an emptied file opens as new")
             let resumed = await IndexReconcile.recoverIfNeeded(
-                locationID: "r40", indexURL: indexURL, backupURL: backupURL, writer: second,
+                locationID: "recovery", indexURL: indexURL, backupURL: backupURL, writer: second,
                 wasReconciling: second.isReconciling, closeReader: { readers.close() },
                 reopenReader: { readers.reopen() }, reopen: { try IndexWriter(path: path) })
             #expect(resumed.writer === second)
             #expect(resumed.report.state == "resumed", "\(resumed.report.asJSON)")
-            #expect(second.isReconciling, "R40: the next start owes the walk")
+            #expect(second.isReconciling, "the next start owes the walk")
             #expect(
                 !FileManager.default.fileExists(atPath: marker.path),
-                "R40: the flag holds the debt once it is set")
+                "the flag holds the debt once it is set")
             #expect(
                 readers.calls == ["close", "reopen after the flag"],
-                "R40: the reader comes back once the flag is set, and not before")
+                "the reader comes back once the flag is set, and not before")
             #expect(try second.issuedAnchorSequence() > held)
             try second.setReconciling(false)
-            #expect(throws: IndexError.syncAnchorExpired, "R40: the anchor the system holds expires") {
+            #expect(throws: IndexError.syncAnchorExpired, "the anchor the system holds expires") {
                 try second.changes(since: held)
             }
         }
 
-        /// **R40**, a marker that cannot be written: the directory takes no new file, though
-        /// the index in it can still be written. The recovery stops before it touches the
-        /// database. The file is as it was, the reader was never shut, and the next start
-        /// finds the same damage and tries again.
+        /// A recovery whose marker, `index.sqlite.reconciling`, cannot be written: the
+        /// directory takes no new file, though the index in it can still be written.
+        /// The recovery stops before it touches the database. The file is as it was,
+        /// the reader was never shut, and the next start finds the same damage and
+        /// tries again.
         @Test(.enabled(if: getuid() != 0, "root writes through the directory's mode"))
-        func r40ARecoveryThatCannotRecordItsDebtLeavesTheIndexAlone() async throws {
-            let directory = try Self.scratchDirectory("r40-marker")
+        func aRecoveryThatCannotRecordItsDebtLeavesTheIndexAlone() async throws {
+            let directory = try Self.scratchDirectory("marker")
             let files = FileManager.default
             defer {
                 try? files.setAttributes([.posixPermissions: 0o755], ofItemAtPath: directory.path)
@@ -841,7 +843,7 @@ extension AgentScenarios {
             let writer = try IndexWriter(path: path)
             try files.setAttributes([.posixPermissions: 0o555], ofItemAtPath: directory.path)
             let result = await IndexReconcile.recoverIfNeeded(
-                locationID: "r40", indexURL: indexURL,
+                locationID: "recovery", indexURL: indexURL,
                 backupURL: directory.appendingPathComponent("index.sqlite.bak"), writer: writer,
                 wasReconciling: false, closeReader: { readers.close() },
                 reopenReader: { readers.reopen() }, reopen: { try IndexWriter(path: path) })
@@ -849,20 +851,20 @@ extension AgentScenarios {
 
             #expect(result.writer == nil && result.report.state == "failed")
             #expect(!writer.isOpen)
-            #expect(readers.calls.isEmpty, "R40: the reader was never shut")
-            #expect(Self.size(of: indexURL) > 0, "R40: the index was not emptied")
+            #expect(readers.calls.isEmpty, "the reader was never shut")
+            #expect(Self.size(of: indexURL) > 0, "the index was not emptied")
             let again = try IndexWriter(path: path)
             #expect(
                 IndexReconcile.health(of: again) == .corrupt,
-                "R40: the next start finds the same damage")
+                "the next start finds the same damage")
         }
 
-        /// **R40**, the next start: an earlier one wrote the marker and did not live to set
-        /// the flag, leaving an index that opens and passes its check, so nothing but the
-        /// marker says a walk is owed. The start that finds it starts the anchor sequence
-        /// past the number in it, sets the flag and only then lets the reader back in; the
-        /// walk runs, and `status` says what happened.
-        @Test func r40AStartFinishesTheRecoveryAnEarlierOneBegan() async throws {
+        /// The next start: an earlier one wrote the marker, `index.sqlite.reconciling`, and
+        /// did not live to set the flag, leaving an index that opens and passes its check,
+        /// so nothing but the marker says a walk is owed. The start that finds it starts
+        /// the anchor sequence past the number in it, sets the flag and only then lets the
+        /// reader back in; the walk runs, and `status` says what happened.
+        @Test func aStartFinishesTheRecoveryAnEarlierOneBegan() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -878,31 +880,31 @@ extension AgentScenarios {
                 try await harness.restartAgent()
                 let runtime = try await harness.currentRuntime()
 
-                #expect(await runtime.isReconciling == false, "R40: the walk ran and cleared the flag")
+                #expect(await runtime.isReconciling == false, "the walk ran and cleared the flag")
                 #expect(!FileManager.default.fileExists(atPath: marker.path))
                 #expect(try await runtime.currentSequence() > replaced)
                 #expect(
                     await Self.isExpired(held, harness),
-                    "R40: the anchor the system holds is answered syncAnchorExpired")
+                    "the anchor the system holds is answered syncAnchorExpired")
                 #expect(
                     harness.base.readerPeers.calls == [.reopen],
-                    "R40: the reader an earlier start shut is let back in")
+                    "the reader an earlier start shut is let back in")
                 #expect(
                     await Self.backups(runtime)["reconcile"] == 1,
-                    "R40: the walk ran and was backed up")
+                    "the walk ran and was backed up")
                 let row = try await harness.statusRow()
                 #expect(
                     (row["indexRecovery"] as? String)?.hasPrefix(
                         "a recovery an earlier start began had not finished when the location "
                             + "started; reconciled against the replica") == true,
-                    "R40: \(row["indexRecovery"] ?? "nothing")")
+                    "\(row["indexRecovery"] ?? "nothing")")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E13 - An anchor expiry anchors every row again
+        // MARK: An anchor expiry anchors every row again
 
         /// Everything the system reads from `anchor` on, page by page, as the extension does.
         private static func changes(since anchor: Int64, _ runtime: LocationRuntime)
@@ -922,42 +924,43 @@ extension AgentScenarios {
             }
         }
 
-        /// **E13** - two files reach the index, and the system, holding the anchor from
-        /// before them, reads nothing; the Mac then sleeps 31 days and the prune at the wake
-        /// expires that anchor. The first file's anchor has gone, the second's is the newest
-        /// the prune keeps, and the fresh anchor is past both. The catch-up walk the expiry
-        /// starts has nothing to change, since the index already has both files, so the
-        /// agent anchors every row the system holds again, after the fresh anchor. The files
-        /// and the location root reach the system from it, a link that leaves the share,
-        /// whose name the index holds hidden, does not, and the working set is signalled.
-        @Test func e13AnAnchorExpiryAnchorsEveryRowAgain() async throws {
+        /// Two files reach the index, and the system, holding the anchor from before
+        /// them, reads nothing; the Mac then sleeps 31 days and the prune at the wake
+        /// expires that anchor. The first file's anchor has gone, the second's is the
+        /// newest the prune keeps, and the fresh anchor is past both. The catch-up walk
+        /// the expiry starts has nothing to change, since the index already has both
+        /// files, so the agent anchors every row the system holds again, after the fresh
+        /// anchor. The files and the location root reach the system from it, a link that
+        /// leaves the share, whose name the index holds hidden, does not, and the working
+        /// set is signalled.
+        @Test func anAnchorExpiryAnchorsEveryRowAgain() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
-                harness.host.sftp.putSymlink("e13-out", target: "/etc/passwd")
+                harness.host.sftp.putSymlink("escape", target: "/etc/passwd")
                 let settled = try await harness.start()
-                #expect(settled, "E13: the location is at the sweep tier")
+                #expect(settled, "the location is at the sweep tier")
                 let runtime = try await harness.currentRuntime()
-                let link = try #require(await harness.indexRow("e13-out"))
-                #expect(link.hidden != 0, "E13: the link's name is held hidden")
+                let link = try #require(await harness.indexRow("escape"))
+                #expect(link.hidden != 0, "the link's name is held hidden")
                 let held = try await runtime.currentSequence()
 
-                harness.host.writeFile("e13-a.txt", text: "a\n")
-                harness.host.writeFile("e13-b.txt", text: "b\n")
+                harness.host.writeFile("entry-a.txt", text: "a\n")
+                harness.host.writeFile("entry-b.txt", text: "b\n")
                 let seen = try await harness.run(
                     until: {
-                        let a = await harness.indexRow("e13-a.txt")
-                        let b = await harness.indexRow("e13-b.txt")
+                        let a = await harness.indexRow("entry-a.txt")
+                        let b = await harness.indexRow("entry-b.txt")
                         return a != nil && b != nil
                     },
                     within: 120)
-                #expect(seen, "E13: the sweep found both files")
+                #expect(seen, "the sweep found both files")
 
                 try await harness.sleepMac()
                 harness.passTimeAsleep(31 * 86400)
                 try await harness.wakeMac()
                 let pruned = try await harness.run(
                     until: { await Self.isExpired(held, harness) }, within: 60)
-                #expect(pruned, "E13: the prune at the wake expired the anchor the system held")
+                #expect(pruned, "the prune at the wake expired the anchor the system held")
                 try await harness.run(for: 120)
 
                 let detector = try #require(
@@ -973,40 +976,40 @@ extension AgentScenarios {
                 }
                 let read = try await Self.changes(since: fresh, runtime)
                 #expect(
-                    read.names.isSuperset(of: ["e13-a.txt", "e13-b.txt"]),
-                    "E13: both files reach the system from the fresh anchor")
+                    read.names.isSuperset(of: ["entry-a.txt", "entry-b.txt"]),
+                    "both files reach the system from the fresh anchor")
                 #expect(
                     read.identifiers.contains(IndexWriter.rootIdentifier),
-                    "E13: so does the location root")
+                    "so does the location root")
                 #expect(
                     !read.identifiers.contains(link.identifier),
-                    "E13: the hidden link is not shown to the system")
+                    "the hidden link is not shown to the system")
                 #expect(
                     Self.workingSetSignals(harness) > signalsBefore,
-                    "E13: the working set is signalled for them")
+                    "the working set is signalled for them")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E14 - A re-anchor is not pruned by the row cap
+        // MARK: A re-anchor is not pruned by the row cap
 
-        /// **E14** - a location with more rows than the anchor cap: ten files against a
-        /// cap of three. A prune expires the anchor the system holds, and the expiry's
-        /// re-anchor writes an anchor for every row, more than the cap. Pruned to the cap
-        /// alone, the next prune would take the fresh anchor they follow, the system would
-        /// be expired again, and the agent would re-anchor again, at every prune. The
-        /// newest re-anchor is kept on top of the cap instead, so the prunes that follow,
-        /// the next day's and the next start's, leave the fresh anchor where it was, and
-        /// every file is still read from it.
-        @Test func e14AReanchorIsNotPrunedByTheRowCap() async throws {
+        /// A location with more rows than the anchor cap: ten files against a cap of
+        /// three. A prune expires the anchor the system holds, and the expiry's re-anchor
+        /// writes an anchor for every row, more than the cap. Pruned to the cap alone, the
+        /// next prune would take the fresh anchor they follow, the system would be expired
+        /// again, and the agent would re-anchor again, at every prune. The newest
+        /// re-anchor is kept on top of the cap instead, so the prunes that follow, the
+        /// next day's and the next start's, leave the fresh anchor where it was, and every
+        /// file is still read from it.
+        @Test func aReanchorIsNotPrunedByTheRowCap() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
                 let runtime = try await harness.currentRuntime()
                 let held = try await runtime.currentSequence()
-                let names = (0..<10).map { "e14-\($0).txt" }
+                let names = (0..<10).map { "entry-\($0).txt" }
                 for name in names { harness.host.writeFile(name, text: "\(name)\n") }
                 let seen = try await harness.run(
                     until: {
@@ -1016,7 +1019,7 @@ extension AgentScenarios {
                         return true
                     },
                     within: 120)
-                #expect(seen, "E14: the sweep found every file")
+                #expect(seen, "the sweep found every file")
                 let detector = try #require(
                     await harness.manager.detector(locationID: harness.location.id))
                 await detector.setPaused(true)
@@ -1025,7 +1028,7 @@ extension AgentScenarios {
                 #expect(await runtime.pruneAnchors(maximumRows: cap) > 0)
                 #expect(
                     await Self.isExpired(held, harness),
-                    "E14: the prune expired the anchor the system held")
+                    "the prune expired the anchor the system held")
 
                 let fresh = try await runtime.currentSequence()
                 let manager = harness.manager
@@ -1036,24 +1039,24 @@ extension AgentScenarios {
                 }
                 #expect(
                     try await runtime.currentSequence() - fresh > cap,
-                    "E14: the re-anchor wrote more anchors than the cap")
+                    "the re-anchor wrote more anchors than the cap")
 
                 for prune in ["the next day's", "the next start's"] {
                     await runtime.pruneAnchors(maximumRows: cap)
                     #expect(
                         await Self.isExpired(fresh, harness) == false,
-                        "E14: \(prune) prune leaves the fresh anchor where it was")
+                        "\(prune) prune leaves the fresh anchor where it was")
                 }
                 let read = try await Self.changes(since: fresh, runtime)
                 #expect(
-                    Set(names).isSubset(of: read.names), "E14: every file is read from it")
+                    Set(names).isSubset(of: read.names), "every file is read from it")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: A13 - An expiry reports a deletion whose anchor was pruned
+        // MARK: An expiry reports a deletion whose anchor was pruned
 
         /// Every identifier the system is told is deleted from `anchor` on, page by page.
         private static func deletions(since anchor: Int64, _ runtime: LocationRuntime)
@@ -1069,26 +1072,26 @@ extension AgentScenarios {
             }
         }
 
-        /// **A13** - a file and a folder are deleted on the server and their rows go,
-        /// and the system, holding the anchor from before, reads nothing; a prune then
-        /// takes that anchor. The fresh anchor the expiry hands out starts after the
-        /// deletion anchors, and the rows are gone, so neither the catch-up walk nor the
+        /// A file and a folder are deleted on the server and their rows go, and the
+        /// system, holding the anchor from before, reads nothing; a prune then takes
+        /// that anchor. The fresh anchor the expiry hands out starts after the deletion
+        /// anchors, and the rows are gone, so neither the catch-up walk nor the
         /// re-anchor has anything to say about them. The walk of the mount that follows
         /// finds both still in the replica with no row and anchors them, so the system
         /// is told they are deleted, and the working set is signalled. It does not go
         /// into the folder, which goes with what is in it, and it leaves alone the rows
         /// the index holds, a `.DS_Store` the system never handed over, and a new file
         /// waiting for its `createItem`.
-        @Test func a13AnExpiryReportsADeletionWhoseAnchorWasPruned() async throws {
+        @Test func anExpiryReportsADeletionWhoseAnchorWasPruned() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
-                harness.host.writeFile("a13-gone.txt", text: "gone\n")
-                harness.host.makeDirectory("a13-dir")
-                harness.host.writeFile("a13-dir/inner.txt", text: "inner\n")
+                harness.host.writeFile("abandoned.txt", text: "gone\n")
+                harness.host.makeDirectory("abandoned-dir")
+                harness.host.writeFile("abandoned-dir/inner.txt", text: "inner\n")
                 try await harness.start()
                 let runtime = try await harness.currentRuntime()
-                let folder = try #require(await harness.indexRow("a13-dir"))
-                try await harness.perform("opening a13-dir") {
+                let folder = try #require(await harness.indexRow("abandoned-dir"))
+                try await harness.perform("opening abandoned-dir") {
                     _ = try await runtime.enumerateItems(
                         container: folder.identifier, pageToken: nil)
                 }
@@ -1098,8 +1101,8 @@ extension AgentScenarios {
                 let locationID = harness.location.id
                 let replica = harness.replica
                 var held: [String: String] = [:]
-                for path in ["README.txt", "notes.txt", "old.txt", "docs", "a13-gone.txt",
-                             "a13-dir", "a13-dir/inner.txt"] {
+                for path in ["README.txt", "notes.txt", "old.txt", "docs", "abandoned.txt",
+                             "abandoned-dir", "abandoned-dir/inner.txt"] {
                     let row = try #require(await harness.indexRow(path), "\(path) has a row")
                     held[path] = row.identifier
                     try replica.placeInMount(
@@ -1107,29 +1110,29 @@ extension AgentScenarios {
                         isDirectory: row.type == "directory")
                 }
                 try replica.placeInMount(
-                    ".DS_Store", identifier: "a13-ds-store", locationID: locationID)
+                    ".DS_Store", identifier: "ds-store", locationID: locationID)
                 try replica.placeInMount(
-                    "a13-new.txt", identifier: "a13-new", locationID: locationID)
-                replica.setPending(["a13-new"], locationID: locationID)
+                    "added.txt", identifier: "added", locationID: locationID)
+                replica.setPending(["added"], locationID: locationID)
                 let systemAnchor = try await runtime.currentSequence()
 
-                harness.host.delete("a13-gone.txt")
-                harness.host.delete("a13-dir")
+                harness.host.delete("abandoned.txt")
+                harness.host.delete("abandoned-dir")
                 let gone = try await harness.run(
                     until: {
-                        let file = await harness.indexRow("a13-gone.txt")
-                        let directory = await harness.indexRow("a13-dir")
+                        let file = await harness.indexRow("abandoned.txt")
+                        let directory = await harness.indexRow("abandoned-dir")
                         return file == nil && directory == nil
                     },
                     within: 120)
-                #expect(gone, "A13: the sweep deleted both rows")
+                #expect(gone, "the sweep deleted both rows")
                 let detector = try #require(
                     await harness.manager.detector(locationID: locationID))
                 await detector.setPaused(true)
                 #expect(await runtime.pruneAnchors(maximumRows: 1) > 0)
                 #expect(
                     await Self.isExpired(systemAnchor, harness),
-                    "A13: the prune expired the anchor the system held")
+                    "the prune expired the anchor the system held")
 
                 let fresh = try await runtime.currentSequence()
                 let signalsBefore = Self.workingSetSignals(harness)
@@ -1138,23 +1141,23 @@ extension AgentScenarios {
                     try await manager.workingSetAnchorExpired(
                         locationID: locationID, freshAnchor: String(fresh))
                 }
-                let goneFile = try #require(held["a13-gone.txt"])
-                let goneFolder = try #require(held["a13-dir"])
+                let goneFile = try #require(held["abandoned.txt"])
+                let goneFolder = try #require(held["abandoned-dir"])
                 let deleted = try await Self.deletions(since: fresh, runtime)
                 #expect(
                     deleted == [goneFile, goneFolder],
-                    "A13: the system is told of both deletions, and of nothing else: \(deleted)")
+                    "the system is told of both deletions, and of nothing else: \(deleted)")
                 #expect(
                     Self.workingSetSignals(harness) > signalsBefore,
-                    "A13: the working set is signalled for them")
-                #expect(await !runtime.isReconciling, "A13: the walk sets no meta.reconciling")
+                    "the working set is signalled for them")
+                #expect(await !runtime.isReconciling, "the walk sets no meta.reconciling")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E15 - A replaced sequence that cannot be read still expires every anchor
+        // MARK: A replaced sequence that cannot be read still expires every anchor
 
         /// Damages the index so that it still opens but its anchor sequence cannot be read:
         /// the root page of `sqlite_sequence` is overwritten, so a read of it fails
@@ -1190,46 +1193,46 @@ extension AgentScenarios {
             }
         }
 
-        /// **E15** - the index moves on past its backup and the system reads its anchor.
-        /// The index is then damaged so that it still opens but its anchor sequence cannot
-        /// be read, and the agent restarts. The restore starts the sequence
-        /// `unreadSequenceMargin` past the backup's own, so the anchor the system holds is
-        /// answered `.syncAnchorExpired` even once the new sequence has written more
-        /// anchors than the replaced one had issued since the backup; and the agent says
-        /// why the numbers jumped.
-        @Test func e15ARestoreThatCannotReadTheReplacedSequenceExpiresEveryAnchor() async throws {
+        /// The index moves on past its backup and the system reads its anchor. The index
+        /// is then damaged so that it still opens but its anchor sequence cannot be read,
+        /// and the agent restarts. The restore starts the sequence `unreadSequenceMargin`
+        /// past the backup's own, so the anchor the system holds is answered
+        /// `.syncAnchorExpired` even once the new sequence has written more anchors than
+        /// the replaced one had issued since the backup; and the agent says why the
+        /// numbers jumped.
+        @Test func aRestoreThatCannotReadTheReplacedSequenceExpiresEveryAnchor() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
-                #expect(try await harness.currentRuntime().backupIndex(reason: "E15"))
+                #expect(try await harness.currentRuntime().backupIndex(reason: "a test"))
                 let backupSequence = try await harness.currentRuntime().currentSequence()
                 let indexURL = try harness.base.environment.container.indexURL(
                     locationID: harness.location.id)
-                for name in ["e15-1.txt", "e15-2.txt", "e15-3.txt"] {
+                for name in ["extra-1.txt", "extra-2.txt", "extra-3.txt"] {
                     harness.host.writeFile(name, text: "after the backup\n")
                 }
                 let seen = try await harness.run(
-                    until: { await harness.indexRow("e15-3.txt") != nil }, within: 120)
-                #expect(seen, "E15: the sweep found the new files")
+                    until: { await harness.indexRow("extra-3.txt") != nil }, within: 120)
+                #expect(seen, "the sweep found the new files")
                 let held = try await harness.currentRuntime().currentSequence()
-                #expect(held > backupSequence, "E15: the index issued anchors past its backup")
+                #expect(held > backupSequence, "the index issued anchors past its backup")
 
                 try await harness.restartAgent(whileStopped: {
                     try Self.damageTheSequence(indexURL)
                 })
 
                 #expect(
-                    try await Self.writeAnchorsPast(held, harness, prefix: "e15"),
-                    "E15: the new sequence wrote past the anchor the system holds")
+                    try await Self.writeAnchorsPast(held, harness, prefix: "extra"),
+                    "the new sequence wrote past the anchor the system holds")
                 #expect(
                     await Self.isExpired(held, harness),
-                    "E15: the anchor the system holds is answered syncAnchorExpired")
+                    "the anchor the system holds is answered syncAnchorExpired")
                 // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
                 // (`Logging/LogCapture.swift`), so this half is the Linux build's.
                 #if !canImport(os)
                     #expect(
                         Self.loggedTheMargin(harness, from: "the backup's"),
-                        "E15: the agent said the replaced sequence could not be read")
+                        "the agent said the replaced sequence could not be read")
                 #endif
             } catch {
                 Issue.record(error)
@@ -1245,19 +1248,20 @@ extension AgentScenarios {
             }.count
         }
 
-        // MARK: E16 - Change detection waits for the reconcile walk
+        // MARK: Change detection waits for the reconcile walk
 
-        /// **E16** - an agent stops with `meta.reconciling` set, and the server deletes a file
-        /// in `docs`, a folder opened in Finder, ten minutes before the agent comes back. The
+        /// An agent stops with `meta.reconciling` set, and the server deletes a file in
+        /// `docs`, a folder opened in Finder, ten minutes before the agent comes back. The
         /// system still shows the file, since it is refused the working set until the walk
-        /// ends, so the replica holds it. The walk is held on its first question to the system
-        /// until the restarted agent's first cycle has come due. That cycle lists nothing: had
-        /// it listed `docs`, it would have deleted the row, the walk would have written it
-        /// back from the replica, and every later sweep's window would have started at the
-        /// stamp that cycle stored, after the deletion. The full sweep after the walk deletes
-        /// the row. The file is in `docs` because every agent start writes the rename probe's
-        /// files in the location root, which a sweep of any window then lists (`R35`).
-        @Test func e16ChangeDetectionWaitsForTheReconcileWalk() async throws {
+        /// ends, so the replica holds it. The walk is held on its first question to the
+        /// system until the restarted agent's first cycle has come due. That cycle lists
+        /// nothing: had it listed `docs`, it would have deleted the row, the walk would
+        /// have written it back from the replica, and every later sweep's window would
+        /// have started at the stamp that cycle stored, after the deletion. The full sweep
+        /// after the walk deletes the row. The file is in `docs` because every agent start
+        /// writes the rename probe's files in the location root, which a sweep of any
+        /// window then lists.
+        @Test func changeDetectionWaitsForTheReconcileWalk() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1299,25 +1303,25 @@ extension AgentScenarios {
                 #expect(held.isSet, "the walk asked for the domain root")
                 let gone = try await harness.run(
                     until: { await harness.indexRow("docs/a.txt") == nil }, within: 120)
-                #expect(gone, "E16: the row of the file the server deleted is gone")
+                #expect(gone, "the row of the file the server deleted is gone")
                 let status = await harness.detectorStatus()
-                #expect(status["heldForReconcile"] == nil, "E16: the walk released the detector")
+                #expect(status["heldForReconcile"] == nil, "the walk released the detector")
                 let reason = (status["lastCycle"] as? [String: Any])?["reason"] as? String ?? ""
                 #expect(
                     reason.contains("the reconcile walk"),
-                    "E16: a full sweep followed the walk: \(reason)")
+                    "a full sweep followed the walk: \(reason)")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **E16** - a walk asked for while one runs is not started beside it, and none is
-        /// owed. Each walk clears `meta.reconciling` at its own end, so the first to finish
-        /// would let requests and change detection back in while the other was still
-        /// writing rows; and a walk owed past the running one's end would have the flag
-        /// down and nothing to run it.
-        @Test func e16ASecondWalkIsNotStartedBesideTheFirst() async throws {
+        /// A walk asked for while one runs is not started beside it, and none is owed. Each
+        /// walk clears `meta.reconciling` at its own end, so the first to finish would let
+        /// requests and change detection back in while the other was still writing rows;
+        /// and a walk owed past the running one's end would have the flag down and nothing
+        /// to run it.
+        @Test func aSecondWalkIsNotStartedBesideTheFirst() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1339,27 +1343,27 @@ extension AgentScenarios {
                 #expect(await entered.holds(within: 10), "the first walk is under way")
                 #expect(
                     try await runtime.markReconciling() == false,
-                    "E16: no walk is owed beside the one running")
+                    "no walk is owed beside the one running")
                 let second = await runtime.finishReconcileIfOwed()
                 release.set()
                 let report = await first.value
                 harness.replica.setOnUserVisibleURL(nil)
-                #expect(second == nil, "E16: no second walk was started beside the first")
+                #expect(second == nil, "no second walk was started beside the first")
                 #expect(report?["state"] as? String == "reconciled", "the first walk finished")
                 #expect(await !runtime.isReconciling)
                 #expect(
                     await runtime.finishReconcileIfOwed() == nil,
-                    "E16: no walk is left owed once the first has finished")
+                    "no walk is left owed once the first has finished")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **E16** - `sshdrive debug reconcile` while a walk runs answers that one is under
-        /// way, with `--force` or without, and leaves no walk of its own owed. Change
-        /// detection stays held until the running walk ends, and is released then.
-        @Test func e16DebugReconcileDuringAWalkLeavesItAlone() async throws {
+        /// `sshdrive debug reconcile` while a walk runs answers that one is under way, with
+        /// `--force` or without, and leaves no walk of its own owed. Change detection stays
+        /// held until the running walk ends, and is released then.
+        @Test func debugReconcileDuringAWalkLeavesItAlone() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1396,7 +1400,7 @@ extension AgentScenarios {
                     let report = json?["report"] as? [String: Any]
                     #expect(
                         report?["state"] as? String == "a walk is under way",
-                        "E16: debug reconcile, force \(force), names the walk under way")
+                        "debug reconcile, force \(force), names the walk under way")
                 }
                 #expect(
                     await detector.status()["heldForReconcile"] as? Bool == true,
@@ -1409,7 +1413,7 @@ extension AgentScenarios {
                 #expect(await !runtime.isReconciling)
                 #expect(
                     await runtime.finishReconcileIfOwed() == nil,
-                    "E16: the forced command left no walk owed")
+                    "the forced command left no walk owed")
                 #expect(
                     await detector.status()["heldForReconcile"] == nil,
                     "the walk's end released change detection")
@@ -1419,14 +1423,14 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **E16** - the helper's events wait for the walk as well, and are applied before
-        /// the full sweep that follows it. `docs` is open in Finder and watched by the
-        /// helper; `sshdrive debug reconcile --force` runs the walk, and while it is held on
-        /// its first question to the system the server renames `docs/a.txt` to
-        /// `docs/c.txt`. Applied beside the walk, the rename would move the row, the walk
-        /// would write it back at `docs/a.txt` from the replica, and the sweep would read
-        /// `docs/c.txt` as a new item. Applied after it, the item keeps its identifier.
-        @Test func e16TheHelperEventsWaitForTheWalk() async throws {
+        /// The helper's events wait for the walk as well, and are applied before the full
+        /// sweep that follows it. `docs` is open in Finder and watched by the helper;
+        /// `sshdrive debug reconcile --force` runs the walk, and while it is held on its
+        /// first question to the system the server renames `docs/a.txt` to `docs/c.txt`.
+        /// Applied beside the walk, the rename would move the row, the walk would write it
+        /// back at `docs/a.txt` from the replica, and the sweep would read `docs/c.txt` as
+        /// a new item. Applied after it, the item keeps its identifier.
+        @Test func theHelperEventsWaitForTheWalk() async throws {
             let harness = try ResilienceHarness()
             do {
                 try await harness.start()
@@ -1484,22 +1488,22 @@ extension AgentScenarios {
                 #expect(await harness.indexRow("docs/a.txt") == nil)
                 #expect(
                     await harness.indexRow("docs/c.txt")?.identifier == file.identifier,
-                    "E16: the renamed item kept its identifier")
+                    "the renamed item kept its identifier")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E17 - A walk that cannot run is still owed
+        // MARK: A walk that cannot run is still owed
 
-        /// **E17** - the walk cannot find the mount: the system has no manager for the
-        /// domain when the walk asks for its root, so the walk runs nothing and
-        /// `meta.reconciling` stays set. Every request is still refused and change
-        /// detection still held, and the walk is still owed: `sshdrive debug reconcile`,
-        /// without `--force`, runs it once the domain answers, and its end lets requests
-        /// and change detection back in.
-        @Test func e17AWalkThatCannotFindTheMountIsStillOwed() async throws {
+        /// The walk cannot find the mount: the system has no manager for the domain when
+        /// the walk asks for its root, so the walk runs nothing and `meta.reconciling`
+        /// stays set. Every request is still refused and change detection still held,
+        /// and the walk is still owed: `sshdrive debug reconcile`, without `--force`,
+        /// runs it once the domain answers, and its end lets requests and change
+        /// detection back in.
+        @Test func aWalkThatCannotFindTheMountIsStillOwed() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1524,27 +1528,27 @@ extension AgentScenarios {
                 let owed = try await Self.debugReconcile(harness, force: false)
                 #expect(
                     owed["state"] as? String == "reconciled",
-                    "E17: the walk that did not run was still owed, and ran: \(owed)")
-                #expect(await !runtime.isReconciling, "E17: the walk cleared the flag")
+                    "the walk that did not run was still owed, and ran: \(owed)")
+                #expect(await !runtime.isReconciling, "the walk cleared the flag")
                 #expect(
                     await detector.status()["heldForReconcile"] == nil,
-                    "E17: the walk's end released change detection")
+                    "the walk's end released change detection")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E18 - A forced walk asked for as a walk ends keeps its hold
+        // MARK: A forced walk asked for as a walk ends keeps its hold
 
-        /// **E18** - `sshdrive debug reconcile --force` takes its hold as a walk ends, and
-        /// sets the flag only after that walk's end has read it clear. The walk's release
-        /// and the command's hold take turns, so the release leaves the command's hold in
-        /// place, and the forced walk runs with change detection held. What keeps the
-        /// command between its hold and its flag here is a cycle under way, which the hold
-        /// waits for; the first walk runs without a hold of its own, so that the cycle can
-        /// be under way while it walks.
-        @Test func e18AForcedWalkAskedForAsAWalkEndsKeepsItsHold() async throws {
+        /// `sshdrive debug reconcile --force` takes its hold as a walk ends, and sets the
+        /// flag only after that walk's end has read it clear. The walk's release and the
+        /// command's hold take turns, so the release leaves the command's hold in place,
+        /// and the forced walk runs with change detection held. What keeps the command
+        /// between its hold and its flag here is a cycle under way, which the hold waits
+        /// for; the first walk runs without a hold of its own, so that the cycle can be
+        /// under way while it walks.
+        @Test func aForcedWalkAskedForAsAWalkEndsKeepsItsHold() async throws {
             let harness = try ResilienceHarness(shipsHelper: false)
             do {
                 try await harness.start()
@@ -1606,7 +1610,7 @@ extension AgentScenarios {
                 let released = await Self.eventually(within: 2) {
                     await detector.status()["heldForReconcile"] == nil
                 }
-                #expect(!released, "E18: the first walk's end left the command's hold in place")
+                #expect(!released, "the first walk's end left the command's hold in place")
 
                 cycleGoes.set()
                 _ = await cycle.value
@@ -1617,26 +1621,26 @@ extension AgentScenarios {
                 let json = try JSONSerialization.jsonObject(with: answer) as? [String: Any]
                 let report = json?["report"] as? [String: Any]
                 #expect(report?["state"] as? String == "reconciled", "the forced walk ran")
-                #expect(forcedWalkHeld.isSet, "E18: the forced walk ran with change detection held")
+                #expect(forcedWalkHeld.isSet, "the forced walk ran with change detection held")
                 #expect(await !runtime.isReconciling)
                 #expect(
                     await detector.status()["heldForReconcile"] == nil,
-                    "E18: the forced walk's end released change detection")
+                    "the forced walk's end released change detection")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: E19 - A rebuilt index keeps each downloaded file one more TTL
+        // MARK: A rebuilt index keeps each downloaded file one more TTL
 
-        /// **E19** - the walk writes a row for each item the replica holds and the index
-        /// does not, and the index has no record of when any of them was fetched. A file
-        /// the system holds the content of takes the walk's time as its last fetch, so the
-        /// eviction pass measures it from the walk and keeps it for one more TTL; a file it
-        /// holds no content for takes none, and neither does a directory. Measured from its
+        /// The walk writes a row for each item the replica holds and the index does not,
+        /// and the index has no record of when any of them was fetched. A file the system
+        /// holds the content of takes the walk's time as its last fetch, so the eviction
+        /// pass measures it from the walk and keeps it for one more TTL; a file it holds no
+        /// content for takes none, and neither does a directory. Measured from its
         /// month-old mtime alone, the downloaded file would go at the first pass.
-        @Test func e19ARebuiltIndexKeepsEachDownloadedFileOneMoreTTL() async throws {
+        @Test func aRebuiltIndexKeepsEachDownloadedFileOneMoreTTL() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(
                 nickname: "nas", backend: .fake, cacheTTL: .oneHour)
@@ -1663,25 +1667,25 @@ extension AgentScenarios {
             let report = await runtime.finishReconcileIfOwed() ?? [:]
             #expect(report["state"] as? String == "reconciled", "\(report)")
             #expect(report["rowsCreated"] as? Int == 3, "\(report)")
-            #expect(report["downloadedRows"] as? Int == 1, "E19: \(report)")
+            #expect(report["downloadedRows"] as? Int == 1, "\(report)")
             let rows = try await runtime.evictionRows(
                 identifiers: ["docs", "docs/held.txt", "docs/dataless.txt"])
             func lastFetch(_ identifier: String) -> Double? {
                 rows.first { $0.identifier == identifier }?.lastFetch
             }
             #expect(rows.count == 3)
-            #expect(lastFetch("docs/held.txt") == now, "E19: the walk's time")
-            #expect(lastFetch("docs/dataless.txt") == nil, "E19: no content, no fetch")
+            #expect(lastFetch("docs/held.txt") == now, "the walk's time")
+            #expect(lastFetch("docs/dataless.txt") == nil, "no content, no fetch")
             #expect(lastFetch("docs") == nil)
 
             let evictor = CacheEvictor(
                 locationID: location.id, runtime: runtime, ttl: .oneHour,
                 environment: harness.environment)
-            let within = await evictor.runPass(reason: "e19", now: now + 3000)
-            #expect(within["evicted"] as? Int == 0, "E19: evicted within a TTL of the walk")
+            let within = await evictor.runPass(reason: "within the ttl", now: now + 3000)
+            #expect(within["evicted"] as? Int == 0, "evicted within a TTL of the walk")
             #expect(replica.evictedIdentifiers.isEmpty)
-            let past = await evictor.runPass(reason: "e19-later", now: now + 3700)
-            #expect(past["evicted"] as? Int == 1, "E19: \(past)")
+            let past = await evictor.runPass(reason: "past the ttl", now: now + 3700)
+            #expect(past["evicted"] as? Int == 1, "\(past)")
             #expect(replica.evictedIdentifiers == ["docs/held.txt"])
         }
 

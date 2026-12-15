@@ -79,11 +79,11 @@ extension LocationRuntime {
 
     /// The paths the system currently lists in `enumeratorForPendingItems()`,
     /// refreshed at the start of every cycle, less the downloads the same set lists
-    /// (`MQ-086`). A deletion of one of these is held whatever the counts say: the
-    /// system re-offers a pending edit on an item we report deleted as a
-    /// `createItem`, that create collides with the path still on the server, and the
-    /// system retries a collided create for ever with no alert - the save is stranded
-    /// and the identifier is lost (measured 2026-09-04).
+    /// (measured on macOS 27.2, 2026-12-08). A deletion of one of these is held
+    /// whatever the counts say: the system re-offers a pending edit on an item we
+    /// report deleted as a `createItem`, that create collides with the path still on
+    /// the server, and the system retries a collided create for ever with no alert -
+    /// the save is stranded and the identifier is lost (measured 2026-09-04).
     public func setPendingPaths(_ pending: Set<Data>) {
         pendingPaths = pending
     }
@@ -113,8 +113,7 @@ extension LocationRuntime {
         // measured from, and it outlives the agent, so it is a `StoredTime`: the
         // interval since is on the clock that counts sleep within a boot and on the wall
         // clock across a reboot. The guard is given every time placed on the wall clock
-        // as it reads now, which keeps those intervals and moves none of its arithmetic
-        // (`H11`, `R36`).
+        // as it reads now, which keeps those intervals and moves none of its arithmetic.
         let now = environment.clock.storedTime()
         var alreadyHeld: [Data: Double] = [:]
         var checksDone: [Data: Int64] = [:]
@@ -590,8 +589,8 @@ extension LocationRuntime {
     /// `unreadable` are the directories the sweep could not read or search. Each is kept,
     /// and listed once a sweep no longer names it (`listOnceReadable`). A hit still lists
     /// a directory the sweep names: the shell's tests can name one that `find` read,
-    /// since busybox's `test` reads the mode bits and an ACL can grant what they deny
-    /// (`SQ-093`), and the listing of one it could not read fails and keeps every row.
+    /// since busybox's `test` reads the mode bits and an ACL can grant what they deny,
+    /// and the listing of one it could not read fails and keeps every row.
     public func applySweepHits(
         _ hits: [SweepHit], goneRoots: [Data] = [], unreadable: [Data] = [],
         now: Double = Date().timeIntervalSince1970
@@ -669,7 +668,7 @@ extension LocationRuntime {
     }
 
     /// Keeps the directories a sweep could not read or search, and lists each one a later
-    /// sweep no longer names, then forgets it (`SQ-093`, docs/design/change-detection.md).
+    /// sweep no longer names, then forgets it (docs/design/change-detection.md).
     ///
     /// Whatever changed in such a directory while the account could not read it was
     /// never printed, and the sweep's window moves on, so no later sweep prints it either.
@@ -742,9 +741,9 @@ extension LocationRuntime {
                 case .failed:
                     // A directory below the entry that cannot be listed takes an entry of
                     // its own, so the next sweep lists it and its subtree rather than the
-                    // entry's whole subtree again. On a BSD server a directory the account
-                    // can read but not search is never named (`SQ-093`), so it can stay
-                    // that way for good.
+                    // entry's whole subtree again. On a BSD server a directory the
+                    // account can read but not search is never named, so it can stay that
+                    // way for good.
                     if directory != entry.path,
                         (try? index.noteUnreadable(path: directory, at: entry.firstSeen)) != nil
                     {
@@ -841,12 +840,12 @@ extension LocationRuntime {
     ///   mints a new item, losing the pin, the tags and the cached content with it.
     /// - a hit carries ns-mtime and inode on every platform, not only where `find` is GNU.
     ///
-    /// A `root_gone` is not a delete. The root's own watch saw it go, which cannot tell a
-    /// deletion from a rename, so the root is listed like a sweep's gone root and the
+    /// A `root_gone` is not a delete. The root's own watch saw it go, which cannot tell
+    /// a deletion from a rename, so the root is listed like a sweep's gone root and the
     /// deletion goes through the guard. A `rescan` is a directory the helper could not
-    /// read, or has read for the first time since its watch began, and is listed the same
-    /// way: a listing that fails keeps every row, and one that succeeds goes through the
-    /// guard (`SQ-091`).
+    /// read, or has read for the first time since its watch began, and is listed the
+    /// same way: a listing that fails keeps every row, and one that succeeds goes
+    /// through the guard.
     public func applyHelperEvents(_ events: [HelperEvent], now: Double = Date().timeIntervalSince1970)
         async -> ChangeApplication
     {
@@ -1084,8 +1083,8 @@ extension LocationRuntime {
     /// server's clock runs on while the Mac sleeps and a window that left the sleep out
     /// would miss what changed meanwhile, and because a step of the wall clock does not
     /// move it: a step back would otherwise shrink the window to its one-minute floor and
-    /// the sweep would miss everything older until the insurance pass (`R33`, `R35`). That
-    /// clock starts again at every boot, so across a reboot the wall clock decides.
+    /// the sweep would miss everything older until the insurance pass. That clock starts
+    /// again at every boot, so across a reboot the wall clock decides.
     public func sweepServerTimeTaken() -> (at: Double, now: Double)? {
         func stored(_ key: String) -> String? { (try? index.meta(key)).flatMap { $0 } }
         guard let wall = stored(IndexSchema.MetaKey.sweepServerTimeTakenWall).flatMap(Double.init)
@@ -1171,8 +1170,9 @@ extension LocationRuntime {
     /// and the whole sweep would fail; the `./` prefix is what makes a name a path. The
     /// output then carries the same prefix, which `stripLeadingDot` takes back off.
     ///
-    /// Both halves are `SweepPlan.argvRoot`, which is where `H6` and `H7` exercise them
-    /// against a real `find`; this stays as the name the rest of the agent calls it by.
+    /// Both halves are `SweepPlan.argvRoot`, which the sweep scenarios in
+    /// Tests/ServerModelTests/SweepScenarios.swift exercise against a real `find`; this
+    /// stays as the name the rest of the agent calls it by.
     public static func utf8Root(_ path: Data) -> String? { SweepPlan.argvRoot(path) }
 
     /// `sshdrive debug roots <name> --seed N`: marks the first N directory rows as

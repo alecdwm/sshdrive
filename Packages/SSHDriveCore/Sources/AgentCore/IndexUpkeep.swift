@@ -6,10 +6,10 @@ import Index
 /// written once a day, after a reconcile, and a minute after the first pin change since
 /// the last one.
 ///
-/// Every interval is on the clock that counts sleep, as gotcha 125 puts every interval the
-/// agent decides on: a step of the wall clock neither brings a pass forward nor holds it
-/// back, and a day the Mac spent asleep counts, so a pass that fell due during a sleep
-/// runs at the wake that ends it.
+/// Every interval is on the clock that counts sleep, as is every interval the agent
+/// decides on, never on the wall clock, which NTP and the user step: a step of the wall
+/// clock neither brings a pass forward nor holds it back, and a day the Mac spent asleep
+/// counts, so a pass that fell due during a sleep runs at the wake that ends it.
 public enum IndexUpkeep {
     /// A day.
     public static let interval: TimeInterval = 86_400

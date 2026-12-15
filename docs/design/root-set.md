@@ -39,9 +39,10 @@ the same two moments (`lastSeen`, `lastListed`), which nothing sorts by.
 
 ## No per-folder refresh
 
-The system enumerates a folder **once, ever** (`MQ-001`, gotcha 29). Revisiting it, reopening
-the window, or a remote change landing while it is open produces no container-enumerator call at
-all. Everything after the first listing reaches the window through the working set.
+The system enumerates a folder **once, ever**
+([measured](../quirks/macos.md#enumerate-once-ever)). Revisiting it, reopening the window, or a
+remote change landing while it is open produces no container-enumerator call at all. Everything
+after the first listing reaches the window through the working set.
 
 So `viewed` is armed from our own `enumerateItems`, which fires once per folder, and is kept in
 the `roots` table across agent restarts: a restart brings no second enumeration, so a viewed set
@@ -61,8 +62,8 @@ enumerated. The order is a count the index keeps, not a clock: each enumeration 
 number and stores it in the row (`roots.seen_order`), and the count is read back from the table
 when the index opens. So the order holds across an agent restart, a reboot and a
 [restore](item-index.md#restore), and no step of the wall clock reorders it, where one an hour
-back would make every directory enumerated in that hour the first to go (`R38`). The wall-clock
-time of the enumeration is stored beside it (`roots.last_seen`) for `debug roots` to show.
+back would make every directory enumerated in that hour the first to go. The wall-clock time of
+the enumeration is stored beside it (`roots.last_seen`) for `debug roots` to show.
 
 ## Rotating `materialized` at tier 0
 
@@ -78,7 +79,7 @@ So each tier 0 cycle lists:
 
 The listing order is the same count (`roots.listed_order`): a cycle takes one number and stores it
 on every root it lists, so they go behind every root it did not list, all together. A step of the
-wall clock cannot put the roots it just listed at the front again (`R38`).
+wall clock cannot put the roots it just listed at the front again.
 
 A directory holding only cached files is refreshed every `ceil(M / 64)` cycles, and the cost per
 cycle is bounded whatever `M` is. `status` shows the rotation period when it exceeds one cycle.
@@ -130,9 +131,9 @@ in the agent on timers. The agent is not sandboxed, so it `stat`s files under
 read and logged beside the decision and decides nothing ([eviction](eviction.md)).
 
 The timers count on the clock that counts sleep, as the change-detection schedule does, so a step
-of the wall clock neither stalls a pass nor runs one early (`R31`). The TTL itself compares
-wall-clock times: the last fetch the index stores and the replica's mtime are wall-clock times,
-and they outlive the agent.
+of the wall clock neither stalls a pass nor runs one early. The TTL itself compares wall-clock
+times: the last fetch the index stores and the replica's mtime are wall-clock times, and they
+outlive the agent.
 
 The index's upkeep runs on a timer of its own, on the same clock: the anchors are pruned when a
 location starts and once a day after that ([item index](item-index.md#pruning-and-expiry)), and

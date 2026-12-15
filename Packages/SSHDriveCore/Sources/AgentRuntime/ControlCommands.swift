@@ -79,8 +79,9 @@ public enum ControlCommands {
             //
             // It is `AgentLifecycle.shutdownAndExit` and not an `exit(0)` of its own: the
             // cask's TERM takes the same path, and one shutdown with one exit status is
-            // the whole of `P4`. The exit goes through `AgentEndpoint` so a harness can
-            // record the status instead of taking the test process with it.
+            // what `terminationShutsEveryMasterAndExitsZero` checks. The exit goes
+            // through `AgentEndpoint` so a harness can record the status instead of
+            // taking the test process with it.
             let manager = AgentCommandContext.manager
             let environment = manager.environment
             Task {
@@ -188,10 +189,10 @@ public enum ControlCommands {
             let wantsPending = arguments["pending"] == "true"
             let rows: [[String: Any]]
             if wantsPending {
-                // The two flags say whether the item waits for an upload or for a download
-                // (`MQ-086`), and the errors why it is still waiting; a field the item did
-                // not answer has no key. `waitsForRetry` is what decides whether the
-                // agent signals `.cannotSynchronize` resolved for it.
+                // The two flags say whether the item waits for an upload or for a
+                // download, and the errors why it is still waiting; a field the item did
+                // not answer has no key. `waitsForRetry` is what decides whether the agent
+                // signals `.cannotSynchronize` resolved for it.
                 rows = (await environment.replica.pendingItems(locationID: location.id) ?? [])
                     .map { item in
                         var row: [String: Any] = [
@@ -808,9 +809,9 @@ public enum ControlCommands {
         // LaunchServices records, which are reported before the extension for the same
         // reason quarantine is: a record for another copy of the app under our identifier
         // answers every registration of the installed one, and the appex is then never
-        // discovered (`MQ-081`). The DMG the app was dragged out of is where the other
-        // copy comes from. `lsregister -dump` takes seconds, so it runs only when
-        // PlugInKit does not know the extension.
+        // discovered (measured on macOS 27.0, 2026-09-23). The DMG the app was dragged
+        // out of is where the other copy comes from. `lsregister -dump` takes seconds, so
+        // it runs only when PlugInKit does not know the extension.
         let recordsStarted = clock.now
         let records = AgentLifecycle.recordsCheck(
             inspector: environment.bundle, extensionRegistration: pluginKit)
@@ -864,8 +865,9 @@ public enum ControlCommands {
         // nobody asked for.
         let sockets = ControlSocket.existingSockets()
         let live = await liveLocationSockets()
-        // `ControlSocket.orphanedSockets` rather than a filter written here, so the
-        // answer `doctor` prints is the one `K5` asserts (`SQ-074`).
+        // `ControlSocket.orphanedSockets` rather than a filter written here, so
+        // the answer `doctor` prints is the one
+        // `testDoctorReportsACleanInstallAsClean` asserts.
         let orphans = ControlSocket.orphanedSockets(among: sockets, inUse: live)
         check(
             "control sockets", orphans.isEmpty,
@@ -1010,7 +1012,8 @@ public enum ControlCommands {
     /// `sshdrive pins --import FILE`: the CLI reads the file and sends its bytes, since it
     /// is the process with the user's working directory and their read permission. Markers
     /// are applied one at a time, shortest path first, so a pin above an exclusion is
-    /// written before the exclusion that invariant 2 would otherwise wipe.
+    /// written before the exclusion that it would otherwise wipe: a change to a path's
+    /// explicit state first deletes every explicit state beneath it.
     private static func importPins(
         payload: String, location: Location, runtime: LocationRuntime
     ) async throws -> [String: Any] {

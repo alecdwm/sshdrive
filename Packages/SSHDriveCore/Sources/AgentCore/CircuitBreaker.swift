@@ -86,15 +86,15 @@ public struct CircuitBreaker: Sendable {
         case failFast(Reason)
     }
 
-    /// Why a call failed fast, so the log and `sshdrive status` can say which of section
-    /// 6.3's rules answered.
+    /// Why a call failed fast, so the log and `sshdrive status` can say which of the
+    /// gating rules of docs/design/offline.md answered.
     public enum Reason: Sendable, Equatable {
-        /// Rule 1: `NWPathMonitor` reports no path at all.
+        /// No path: `NWPathMonitor` reports no path at all.
         case noNetworkPath
-        /// Rule 2: the breaker is open and the backoff has this long left to run.
+        /// The breaker is open and the backoff has this long left to run.
         case backingOff(remaining: TimeInterval)
-        /// Rule 4: the backoff has stopped; `nextStopRetry` says whether a slow retry is
-        /// due and when.
+        /// An auth or host-key failure has stopped the backoff; `nextStopRetry` says
+        /// whether a slow retry is due and when.
         case stopped(SSHExitClassification)
 
         public var sentence: String {
@@ -186,8 +186,9 @@ public struct CircuitBreaker: Sendable {
     /// How many attempts have failed in a row. The backoff doubles with it, and a success
     /// or a reset clears it.
     public private(set) var consecutiveFailures = 0
-    /// Rule 1's gate, held separately from the state: a path that comes back does not on
-    /// its own connect anything, it only stops the immediate refusal and resets rule 2.
+    /// The no-path gate, held separately from the state: a path that comes back does
+    /// not on its own connect anything, it only stops the immediate refusal and resets
+    /// the backoff.
     public private(set) var hasNetworkPath = true
     /// The cap the last failure asked for: 60 s normally, 300 s for a key agent that is
     /// not ready, since a locked key agent stays locked for hours (docs/design/ssh.md).
@@ -258,8 +259,9 @@ public struct CircuitBreaker: Sendable {
             noteAttempt(at: attemptAt, screenLocked: screenLocked)
             return .connect
         case let .connecting(since):
-            // Rule 3. The bound is what is left of the attempt's own deadline, never the
-            // deadline added to the time already spent.
+            // A call waits for the attempt in progress. The bound is what is left of
+            // the attempt's own deadline, never the deadline added to the time
+            // already spent.
             let remaining = max(0, since + Self.authenticationDeadlineSeconds - now)
             return .wait(seconds: remaining)
         case let .backingOff(until):
@@ -307,9 +309,10 @@ public struct CircuitBreaker: Sendable {
         attemptKind = .ordinary
     }
 
-    /// Reports the attempt's outcome. The classification decides between rule 2 and rule
-    /// 4; it is the same `SSHExitClassifier` answer the master's exit produced, so there
-    /// is one definition of "does this stop reconnection" and not two (docs/design/ssh.md).
+    /// Reports the attempt's outcome. The classification decides between backing off and
+    /// stopping the backoff; it is the same `SSHExitClassifier` answer the master's exit
+    /// produced, so there is one definition of "does this stop reconnection" and not two
+    /// (docs/design/ssh.md).
     public mutating func attemptFailed(
         _ classification: SSHExitClassification, now: TimeInterval,
         continuousNow: TimeInterval? = nil
@@ -469,9 +472,9 @@ public struct CircuitBreaker: Sendable {
         stopRetryAtBeforeEarly = nil
     }
 
-    /// Rule 1. Losing the path does not disturb an attempt that is running - it will fail
-    /// on its own - but it does make every later call refuse at once. Gaining one resets
-    /// the backoff: a path change resets the breaker.
+    /// No path. Losing the path does not disturb an attempt that is running - it will
+    /// fail on its own - but it does make every later call refuse at once. Gaining one
+    /// resets the backoff: a path change resets the breaker.
     public mutating func setNetworkPath(_ available: Bool) {
         let had = hasNetworkPath
         hasNetworkPath = available

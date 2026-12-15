@@ -25,8 +25,8 @@ final class ProviderCoreTests: XCTestCase {
 
     // MARK: ItemView
 
-    /// The root's filename is the domain's display name; every other item's is its own
-    /// (`MQ-050`).
+    /// The root's filename is the domain's display name; every other item's is
+    /// its own.
     func testTheRootTakesTheDomainsDisplayName() {
         let root = snapshot(
             identifier: ProviderItemIdentifier.rootContainer.rawValue, filename: "",
@@ -60,7 +60,7 @@ final class ProviderCoreTests: XCTestCase {
 
     /// The badge (docs/design/pinning.md) follows the *kept* state, not the marker, and
     /// its identifier is the one declared in the appex's Info.plist - an item that
-    /// returns any other gets no badge and no error (`MQ-056`).
+    /// returns any other gets no badge and no error.
     func testTheDecorationFollowsTheKeptState() {
         XCTAssertEqual(ItemView(snapshot: snapshot(), rootDisplayName: "nas").decorations, [])
         let kept = ItemView(
@@ -130,9 +130,9 @@ final class ProviderCoreTests: XCTestCase {
 
     // MARK: The trash contract
 
-    /// The trash contract (docs/design/names-and-attributes.md) in three places: the
-    /// enumerator refusal (`MQ-009`/`MQ-010`), the `item(for:)` refusal, and a `.Trash`
-    /// create under the root.
+    /// The trash contract (docs/design/names-and-attributes.md) in three places:
+    /// the enumerator refusal, the `item(for:)` refusal, and a `.Trash` create
+    /// under the root.
     func testTheTrashContract() {
         let service = ProviderService(
             domainIdentifier: "d", displayName: "nas", reader: UnusableReader(),
@@ -231,12 +231,12 @@ final class ProviderCoreTests: XCTestCase {
 
     // MARK: Modifies
 
-    /// **D18** (`MQ-092`) - a content change whose contents the extension could not open
-    /// fails `.serverUnreachable` before the agent is asked, so the server's file is never
+    /// A content change whose contents the extension could not open fails
+    /// `.serverUnreachable` before the agent is asked, so the server's file is never
     /// replaced by an empty one and the system offers the change again. A change whose
-    /// contents opened, and one that came with none, reach the agent as they are, and
-    /// the agent refuses the second (D19).
-    func testD18ContentsTheExtensionCouldNotOpenFailTheModify() throws {
+    /// contents opened, and one that came with none, reach the agent as they are, and the
+    /// agent refuses the second.
+    func testContentsTheExtensionCouldNotOpenFailTheModify() throws {
         let agent = RefusingAgent()
         let service = ProviderService(
             domainIdentifier: "d", displayName: "nas", reader: UnusableReader(), agent: agent)
@@ -258,10 +258,10 @@ final class ProviderCoreTests: XCTestCase {
                 changedFields: fields, changes: ItemChanges(contentsOffered: offered),
                 contents: contents, transferID: "t"
             ) { answer = $0 }
-            XCTAssertEqual(answer, .failure(expected), "D18: \(name)")
+            XCTAssertEqual(answer, .failure(expected), "\(name)")
             XCTAssertEqual(
                 agent.modifyCalls - asked, expected == .serverUnreachable ? 0 : 1,
-                "D18: \(name) \(expected == .serverUnreachable ? "reached" : "did not reach") the agent")
+                "\(name) \(expected == .serverUnreachable ? "reached" : "did not reach") the agent")
         }
     }
 
@@ -277,7 +277,7 @@ final class ProviderCoreTests: XCTestCase {
     }
 
     /// The working set is only a change stream: an `enumerateItems` on it returns nothing
-    /// and finishes with no page token (`MQ-002`).
+    /// and finishes with no page token.
     func testTheWorkingSetEnumeratesNothing() throws {
         let service = ProviderService(
             domainIdentifier: "d", displayName: "nas", reader: UnusableReader(),
@@ -292,14 +292,15 @@ final class ProviderCoreTests: XCTestCase {
 
     // MARK: Logging
 
-    /// **N14**, the extension's half - every line the extension logs names the domain it
-    /// serves, which is what `sshdrive logs <name>` finds it by (docs/design/cli.md). An
-    /// instance starts, lists a folder and refreshes it, enumerates the working set, runs
-    /// an action and refuses a save, each answered with a refusal and then with a page, and
-    /// every line logged meanwhile is checked with `LogQuery.shows` on the identifier
-    /// alone. On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture, so the
-    /// check is the Linux build's.
-    func testN14EveryLineTheExtensionLogsNamesItsDomain() throws {
+    /// Every line the extension logs names the domain it serves, which is what
+    /// `sshdrive logs <name>` finds it by (docs/design/cli.md); the agent's half is in
+    /// Tests/AgentRuntimeTests/LocationLogScenarios.swift. An instance starts, lists a
+    /// folder and refreshes it, enumerates the working set, runs an action and refuses a
+    /// save, each answered with a refusal and then with a page, and every line logged
+    /// meanwhile is checked with `LogQuery.shows` on the identifier alone. On Darwin
+    /// `Log.*` is `os.Logger`, whose lines never reach a capture, so the check is the
+    /// Linux build's.
+    func testEveryLineTheExtensionLogsNamesItsDomain() throws {
         #if canImport(os)
             throw XCTSkip("Log.* is os.Logger on Darwin, and its lines never reach a LogCapture")
         #else
@@ -343,14 +344,14 @@ final class ProviderCoreTests: XCTestCase {
             let lines = capture.messages()
             let unnamed = lines.filter { !LogQuery.shows($0, domainIdentifier: domain) }
             XCTAssertEqual(
-                unnamed, [], "N14: \(unnamed.count) of \(lines.count) line(s) do not name the domain")
+                unnamed, [], "\(unnamed.count) of \(lines.count) line(s) do not name the domain")
             for kind in [
                 "extension instance", "enumerateItems container=", "enumerateChanges container=",
                 "workingSet enumerateItems", "workingSet enumerateChanges", "syncAnchorExpired",
                 "workingSet recovered", "performAction", "modifyItem",
             ] {
                 XCTAssertTrue(
-                    lines.contains { $0.contains(kind) }, "N14: no line says \"\(kind)\"")
+                    lines.contains { $0.contains(kind) }, "no line says \"\(kind)\"")
             }
         #endif
     }

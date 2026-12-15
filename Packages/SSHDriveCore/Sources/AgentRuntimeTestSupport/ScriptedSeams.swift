@@ -15,14 +15,16 @@ import XPCProtocols
 
 /// Records `register`/`unregister` and answers a status a scenario set.
 ///
-/// It reproduces `MQ-062` on request: `register()` alone does **not** repair a
-/// registration whose bundle was replaced, so with `bundleWasReplaced` set the status
-/// stays `enabled` while the job is broken, and only `unregister()` clears it.
+/// It reproduces on request a measured behaviour of `SMAppService` (macOS 26.4,
+/// 2026-09-04): `register()` alone does **not** repair a registration whose bundle
+/// was replaced, so with `bundleWasReplaced` set the status stays `enabled` while the
+/// job is broken, and only `unregister()` clears it.
 ///
-/// Given a clock it reproduces `MQ-063` as well: a `register()` less than
-/// `AgentLifecycle.unregisterGraceSeconds` after an `unregister()` leaves the job
-/// **constrained** - launchd holds it, `status` says `enabled`, and every spawn dies on
-/// the previous bundle's launch constraint, so nothing answers the mach service. A
+/// Given a clock it reproduces another as well, `unregister()` returning before launchd
+/// has dropped the job (macOS 26.4, 2026-09-05, and 26.4.1, 2026-09-23): a `register()`
+/// less than `AgentLifecycle.unregisterGraceSeconds` after an `unregister()` leaves the
+/// job **constrained** - launchd holds it, `status` says `enabled`, and every spawn dies
+/// on the previous bundle's launch constraint, so nothing answers the mach service. A
 /// register after the grace produces a healthy job. `isConstrained` is what a scenario's
 /// `reachable` closure reads.
 public final class FakeLoginItem: LoginItemControlling, @unchecked Sendable {
@@ -51,8 +53,8 @@ public final class FakeLoginItem: LoginItemControlling, @unchecked Sendable {
         return _constrained
     }
 
-    /// The state `MQ-062` describes: the record names a bundle that is gone, every spawn
-    /// fails, and `SMAppService` still says `enabled`.
+    /// A registration whose bundle was deleted and replaced: the record names a bundle
+    /// that is gone, every spawn fails, and `SMAppService` still says `enabled`.
     public func markBundleReplaced() {
         lock.lock(); _bundleWasReplaced = true; _status = "enabled"; lock.unlock()
     }
@@ -103,10 +105,12 @@ public final class FakeLoginItem: LoginItemControlling, @unchecked Sendable {
 /// `launchctl print`, as a countdown: the job is still loaded for the first
 /// `probesBeforeGone` answers and gone after that.
 ///
-/// That countdown is half of `MQ-063`; `FakeLoginItem`'s grace is the other half. A
-/// `register()` inside the window leaves the job carrying the previous bundle's launch
-/// constraint and dying on a 10 s throttle for ever, so what `P2` asserts is that the
-/// unregister role kept asking until this said no and then waited the grace out.
+/// That countdown is half of `unregister()` returning before launchd has dropped the
+/// job (measured on macOS 26.4, 2026-09-05, and 26.4.1, 2026-09-23); `FakeLoginItem`'s
+/// grace is the other half. A `register()` inside the window leaves the job carrying
+/// the previous bundle's launch constraint and dying on a 10 s throttle for ever, so
+/// what `theUnregisterRolePollsUntilTheJobIsGone` asserts is that the unregister role
+/// kept asking until this said no and then waited the grace out.
 public final class FakeLaunchd: LaunchdControlling, @unchecked Sendable {
     private let lock = NSLock()
     private var remaining: Int
@@ -384,11 +388,12 @@ public final class FakeBundle: BundleInspecting, @unchecked Sendable {
         lock.lock(); defer { lock.unlock() }; return unregistered
     }
 
-    /// Stages `MQ-081`: LaunchServices holds a record for another copy of the app, at
-    /// `path`, alongside the installed bundle's own. While that record is there a forced
-    /// registration registers nothing new and PlugInKit answers nothing about the
-    /// extension; `line` is what `pluginkit` prints once the record is gone and the
-    /// registration has been forced.
+    /// Stages a record for a second copy of the app answering every registration of the
+    /// installed one (measured on macOS 27.0, 2026-09-23): LaunchServices holds a record
+    /// for another copy of the app, at `path`, alongside the installed bundle's own.
+    /// While that record is there a forced registration registers nothing new and
+    /// PlugInKit answers nothing about the extension; `line` is what `pluginkit` prints
+    /// once the record is gone and the registration has been forced.
     public func setStaleLaunchServicesRecord(atPath path: String, revealing line: String) {
         lock.lock()
         plugIn = nil
@@ -481,9 +486,10 @@ public final class FakeBundle: BundleInspecting, @unchecked Sendable {
 
 // MARK: The endpoint
 
-/// Records the exit status instead of taking the process with it, which is what lets `P4`
-/// assert that SIGTERM exits **0** - `KeepAlive`/`SuccessfulExit` reads any other status
-/// as a crash and restarts the old bundle.
+/// Records the exit status instead of taking the process with it, which is what lets
+/// `terminationShutsEveryMasterAndExitsZero` assert that SIGTERM exits **0** -
+/// `KeepAlive`/`SuccessfulExit` reads any other status as a crash and restarts the
+/// old bundle.
 public final class RecordingEndpoint: AgentEndpoint, @unchecked Sendable {
     private let lock = NSLock()
     private var _statuses: [Int32] = []
@@ -495,9 +501,10 @@ public final class RecordingEndpoint: AgentEndpoint, @unchecked Sendable {
 
     /// Run at the moment the exit is asked for, before the status is visible.
     ///
-    /// `P4` uses it to assert the **order**: the masters are already down when the agent
-    /// exits, because an exit that came first would leave every location's `ssh -N`
-    /// behind with a control socket the next start unlinks out from under it.
+    /// `terminationShutsEveryMasterAndExitsZero` uses it to assert the **order**: the
+    /// masters are already down when the agent exits, because an exit that came first
+    /// would leave every location's `ssh -N` behind with a control socket the next start
+    /// unlinks out from under it.
     public func onTerminate(_ hook: @escaping @Sendable (Int32) -> Void) {
         lock.lock(); _onTerminate = hook; lock.unlock()
     }
@@ -515,9 +522,9 @@ public final class RecordingEndpoint: AgentEndpoint, @unchecked Sendable {
 
 /// The tty `add`, `set` and `auth` relay their prompts and notes to, as a recorder.
 ///
-/// `P9` asserts the **order** of what `add` printed: the upload sentence before the
-/// report, because the sentence describes what is about to happen and the report
-/// describes what happened.
+/// `addWaitsBoundedForTheFirstDeployment` asserts the **order** of what `add`
+/// printed: the upload sentence before the report, because the sentence describes
+/// what is about to happen and the report describes what happened.
 public final class RecordingRelay: TerminalRelaying, @unchecked Sendable {
     private let lock = NSLock()
     private var _notes: [String] = []
@@ -534,8 +541,9 @@ public final class RecordingRelay: TerminalRelaying, @unchecked Sendable {
     }
 
     /// Run as each note is relayed, so a scenario can read the clock at that moment.
-    /// `P9` is about *when* the upload sentence is said - before the wait, not after it -
-    /// and after the fact everything looks the same.
+    /// `addWaitsBoundedForTheFirstDeployment` is about *when* the upload sentence is
+    /// said - before the wait, not after it - and after the fact everything looks
+    /// the same.
     public func onNote(_ hook: @escaping @Sendable (String) -> Void) {
         lock.lock(); _onNote = hook; lock.unlock()
     }

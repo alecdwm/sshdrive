@@ -141,10 +141,12 @@ let package = Package(
             dependencies: [
                 "AgentRuntime", "AgentRuntimeTestSupport", "AgentCore", "Config", "Index",
                 "Logging", "ProviderCore", "SFTP", "SSHProcess", "Secrets", "XPCProtocols",
-                // For the `ServerProfile` values: `N5` reports what a Tailscale SSH
-                // node and an OpenSSH `sftp-server` advertise, and those two extension
-                // sets are `SQ-024`/`SQ-025` as `ServerModel` already holds them. And for
-                // `FakeSFTPServer` itself, which `D10` and `D11` put a real
+                // For the `ServerProfile` values:
+                // `theReportNamesTheServerAndStatesItsFacts` reports what a Tailscale SSH
+                // node (Go `pkg/sftp`) and an OpenSSH `sftp-server` advertise, and
+                // `ServerModel` already holds the extension set each was measured
+                // advertising. And for `FakeSFTPServer` itself, which the upload and
+                // stale-temp scenarios in WriteScenarios.swift put a real
                 // `RealSFTPTransport` on, through `FakeTransportLauncher.transportFactory`.
                 "ServerModel",
             ]),
@@ -154,9 +156,10 @@ let package = Package(
         .testTarget(name: "IndexTests", dependencies: ["Index", "Config", "XPCProtocols"]),
         .testTarget(name: "SecretsTests", dependencies: ["Secrets", "Logging", "XPCProtocols"]),
         .testTarget(name: "SSHProcessTests", dependencies: ["SSHProcess", "AgentCore", "SFTP", "Config", "XPCProtocols"]),
-        // `ProviderCore` is for `L8` only: the two bitmasks `ItemDerivation` puts on a row
-        // are `ProviderCapabilities` and `ProviderFileSystemFlags`, and the scenario reads
-        // them by name rather than by raw value.
+        // `ProviderCore` is for `testA0666FileInA0555DirectoryIsLockedByDerivation` only:
+        // the two bitmasks `ItemDerivation` puts on a row are `ProviderCapabilities` and
+        // `ProviderFileSystemFlags`, and the scenario reads them by name rather than by
+        // raw value.
         .testTarget(name: "ServerModelTests", dependencies: ["ServerModel", "AgentCore", "ProviderCore", "SFTP", "SSHProcess", "Secrets", "Config", "XPCProtocols"]),
 
     ]

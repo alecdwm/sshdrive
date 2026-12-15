@@ -3,10 +3,10 @@ import SSHProcess
 
 /// "Is that process still running?", answered portably and without counting zombies.
 ///
-/// `SQ-075`: `pgrep` counts **zombies** - an `ssh` mux client killed with `-9` stays in
-/// `pgrep -f` output as `Z` until it is reaped - so "did I kill it?" is unanswerable from
-/// a name match alone; `ps -o stat` is the one to read. `/proc` would do it on Linux and
-/// does not exist on Darwin, and these scenarios run on both.
+/// `pgrep` counts **zombies** - an `ssh` mux client killed with `-9` stays in `pgrep -f`
+/// output as `Z` until it is reaped - so "did I kill it?" is unanswerable from a name
+/// match alone; `ps -o stat` is the one to read. `/proc` would do it on Linux and does
+/// not exist on Darwin, and these scenarios run on both.
 public enum ProcessTable {
 
     public struct Entry: Sendable, Equatable {
@@ -38,10 +38,11 @@ public enum ProcessTable {
 
     /// The process group a live process is in, or nil.
     ///
-    /// The one thing that decides whether `SQ-010` can be *run* on a given box: the model
-    /// puts every session of a `.sharedWith` profile into one group with
-    /// `posix_spawn`'s `POSIX_SPAWN_SETPGROUP`, and a platform that quietly declines would
-    /// turn the regression scenario into a scenario about nothing.
+    /// The one thing that decides whether a server that puts every session in one process
+    /// group (Tailscale SSH) can be *run* on a given box: the model puts every session of
+    /// a `.sharedWith` profile into one group with `posix_spawn`'s
+    /// `POSIX_SPAWN_SETPGROUP`, and a platform that quietly declines would turn the
+    /// regression scenario into a scenario about nothing.
     public static func processGroup(of pid: pid_t) -> pid_t? {
         guard let result = try? Spawn.capture(
             executable: "/bin/ps",
@@ -54,7 +55,7 @@ public enum ProcessTable {
     }
 
     /// True when both processes are in the same process group, and that group is neither
-    /// process's own - which is what `tailscaled` does to its sessions (`SQ-010`).
+    /// process's own - which is what `tailscaled` does to its sessions.
     public static func shareAForeignProcessGroup(_ first: pid_t, _ second: pid_t) -> Bool {
         guard let a = processGroup(of: first), let b = processGroup(of: second) else {
             return false

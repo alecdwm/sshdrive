@@ -220,11 +220,12 @@ public final class AgentHarness: @unchecked Sendable {
     ///
     /// **Connect attempts are not the whole of the activity.** Everything the reconnect
     /// sequence does - the identity, the channel budget, the rename-semantics probe and
-    /// its two temp files, the root row - happens on a connection that is already up and
-    /// reaches the launcher not at all, so attempts alone would call an agent quiet in
-    /// the middle of its setup: `F5` then finds the probe's temp files in the listing it
-    /// asserts is empty, and the call after its drop connects the gate it has just put
-    /// into a backoff, taking the attempt it is measuring.
+    /// its two temp files, the root row - happens on a connection that is already up
+    /// and reaches the launcher not at all, so attempts alone would call an agent quiet
+    /// in the middle of its setup: `twoCallsWaitForTheOneAttemptInFlight` then finds
+    /// the probe's temp files in the listing it asserts is empty, and the call after
+    /// its drop connects the gate it has just put into a backoff, taking the attempt it
+    /// is measuring.
     ///
     /// **A window is a real millisecond, not a handful of scheduler turns.** Yielding
     /// hands the executor on; it does not hand a background task the CPU it needs to make

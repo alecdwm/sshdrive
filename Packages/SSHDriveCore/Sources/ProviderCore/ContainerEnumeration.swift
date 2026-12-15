@@ -9,8 +9,8 @@ import Logging
 /// `enumerateChanges` never expires it: a folder refresh is a fresh listing diffed against
 /// the index, whatever anchor the system holds (docs/design/item-index.md).
 ///
-/// In practice the second call never comes: a folder is enumerated **once, ever**
-/// (`MQ-001`), which is why the working set is the only route a server-side change has.
+/// In practice the second call never comes: a folder is enumerated **once, ever**,
+/// which is why the working set is the only route a server-side change has.
 public final class ContainerEnumeration: ProviderEnumerating {
     private let container: ProviderItemIdentifier
     private unowned let service: ProviderService

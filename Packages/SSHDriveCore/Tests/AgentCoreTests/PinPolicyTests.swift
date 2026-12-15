@@ -2,7 +2,9 @@ import Foundation
 import XCTest
 @testable import AgentCore
 
-/// The pin policy's one rule, its three invariants and its five-situation table
+/// The pin policy's one rule, its three invariants (pin and unpin act on exactly the
+/// path named; a change clears every explicit state beneath it; the markers written
+/// are the fewest that give the effect) and its five-situation table
 /// (docs/design/pinning.md). No index, no clock, no File Provider: the markers are a
 /// value and the answers are exact.
 final class PinPolicyTests: XCTestCase {
@@ -52,7 +54,7 @@ final class PinPolicyTests: XCTestCase {
 
     func testAPinnedRootKeepsTheWholeLocation() {
         // The root is an item like any other (docs/design/pinning.md), and everything
-        // below it is then situation C.
+        // below it then inherits its pin.
         let markers = set([("", .pinned)])
         XCTAssertTrue(markers.isKept(path("")))
         XCTAssertTrue(markers.isKept(path("Videos/big.mov")))
@@ -88,16 +90,16 @@ final class PinPolicyTests: XCTestCase {
             ("Projects", .pinned),
             ("Projects/archive", .excluded),
         ])
-        XCTAssertEqual(markers.situation(of: path("Photos")), .plain)                       // A
-        XCTAssertEqual(markers.situation(of: path("Projects")), .pinRoot)                   // B
-        XCTAssertEqual(markers.situation(of: path("Projects/src")), .inheritingPin)         // C
-        XCTAssertEqual(markers.situation(of: path("Projects/archive")), .exclusionRoot)     // D
-        XCTAssertEqual(markers.situation(of: path("Projects/archive/x")), .inheritingExclusion)  // E
+        XCTAssertEqual(markers.situation(of: path("Photos")), .plain)
+        XCTAssertEqual(markers.situation(of: path("Projects")), .pinRoot)
+        XCTAssertEqual(markers.situation(of: path("Projects/src")), .inheritingPin)
+        XCTAssertEqual(markers.situation(of: path("Projects/archive")), .exclusionRoot)
+        XCTAssertEqual(markers.situation(of: path("Projects/archive/x")), .inheritingExclusion)
     }
 
-    // MARK: Invariant 3, minimal markers - the table's two columns
+    // MARK: Minimal markers - the table's two columns
 
-    func testSituationAPinWritesAPinAndUnpinIsANoOp() {
+    func testOnAPlainItemPinWritesAPinAndUnpinIsANoOp() {
         let markers = set([])
         let pin = markers.plan(.keep, at: path("Docs"))
         XCTAssertEqual(pin.newMarker, .pinned)
@@ -106,7 +108,7 @@ final class PinPolicyTests: XCTestCase {
         XCTAssertTrue(markers.plan(.dontKeep, at: path("Docs")).isNoOp)
     }
 
-    func testSituationBUnpinRemovesThePinRatherThanAddingAnExclusion() {
+    func testOnAPinRootUnpinRemovesThePinRatherThanAddingAnExclusion() {
         let markers = set([("Docs", .pinned)])
         let change = markers.plan(.dontKeep, at: path("Docs"))
         XCTAssertEqual(change.newMarker, .inherit)
@@ -114,7 +116,7 @@ final class PinPolicyTests: XCTestCase {
         XCTAssertFalse(change.keptAfter)
     }
 
-    func testSituationBPinReAssertsAndResetsTheSubtree() {
+    func testOnAPinRootPinReAssertsAndResetsTheSubtree() {
         // "Toggling the top folder off and on is the way to reset a complicated
         // pin/exclusion structure"; the pin half of that is a re-assert, not a no-op.
         let markers = set([("Docs", .pinned), ("Docs/raw", .excluded)])
@@ -125,7 +127,7 @@ final class PinPolicyTests: XCTestCase {
         XCTAssertEqual(markers.explicitStatesBelow(path("Docs")), [path("Docs/raw")])
     }
 
-    func testSituationCPinIsANoOpAndUnpinWritesAnExclusion() {
+    func testInsideAPinPinIsANoOpAndUnpinWritesAnExclusion() {
         let markers = set([("Docs", .pinned)])
         XCTAssertTrue(markers.plan(.keep, at: path("Docs/raw")).isNoOp)
         let change = markers.plan(.dontKeep, at: path("Docs/raw"))
@@ -133,15 +135,15 @@ final class PinPolicyTests: XCTestCase {
         XCTAssertFalse(change.keptAfter)
     }
 
-    func testSituationDPinRemovesTheExclusionWhenAPinIsStillAbove() {
+    func testOnAnExclusionPinRemovesItWhenAPinIsStillAbove() {
         let markers = set([("Docs", .pinned), ("Docs/raw", .excluded)])
         let change = markers.plan(.keep, at: path("Docs/raw"))
-        // Invariant 3: remove the exclusion rather than add a nested pin.
+        // Minimal markers: remove the exclusion rather than add a nested pin.
         XCTAssertEqual(change.newMarker, .inherit)
         XCTAssertTrue(change.keptAfter)
     }
 
-    func testSituationDPinWritesAPinWhenTheExclusionHasNoPinAboveIt() {
+    func testOnAnExclusionPinWritesAPinWhenNoPinIsAboveIt() {
         // "markers move with their paths, so an exclusion can end up with no pin above it."
         let markers = set([("moved", .excluded)])
         let change = markers.plan(.keep, at: path("moved"))
@@ -149,13 +151,13 @@ final class PinPolicyTests: XCTestCase {
         XCTAssertTrue(change.keptAfter)
     }
 
-    func testSituationDUnpinIsANoOpAndSoIsSituationE() {
+    func testUnpinIsANoOpOnAnExclusionAndBelowOne() {
         let markers = set([("Docs", .pinned), ("Docs/raw", .excluded)])
         XCTAssertTrue(markers.plan(.dontKeep, at: path("Docs/raw")).isNoOp)
         XCTAssertTrue(markers.plan(.dontKeep, at: path("Docs/raw/2026")).isNoOp)
     }
 
-    func testSituationEPinReIncludesBelowTheExclusion() {
+    func testBelowAnExclusionPinReIncludes() {
         let markers = set([("Docs", .pinned), ("Docs/raw", .excluded)])
         let change = markers.plan(.keep, at: path("Docs/raw/2026"))
         XCTAssertEqual(change.newMarker, .pinned)
@@ -163,16 +165,16 @@ final class PinPolicyTests: XCTestCase {
     }
 
     func testUnpinningAPinNestedUnderAnotherPinExcludesIt() {
-        // A redundant nested pin is never *created* (invariant 3), but one can arrive by a
-        // move. "Don't keep" on it must not simply drop the marker, or the ancestor would
-        // take it straight back.
+        // A redundant nested pin is never *created*, since the handler writes the fewest
+        // markers that give the effect, but one can arrive by a move. "Don't keep" on it
+        // must not simply drop the marker, or the ancestor would take it straight back.
         let markers = set([("a", .pinned), ("a/b", .pinned)])
         let change = markers.plan(.dontKeep, at: path("a/b"))
         XCTAssertEqual(change.newMarker, .excluded)
         XCTAssertFalse(change.keptAfter)
     }
 
-    // MARK: Invariant 2, the subtree is cleared
+    // MARK: A change clears the subtree beneath it
 
     func testAnyChangeClearsEveryExplicitStateBeneathIt() {
         var markers = set([
@@ -210,8 +212,9 @@ final class PinPolicyTests: XCTestCase {
     }
 
     func testUnpinningTheRootClearsEveryMarkerInTheLocation() {
-        // Unpinning the root is situation B and, by invariant 2, clears every marker in
-        // the location (docs/design/pinning.md).
+        // Unpinning the root is unpinning a pin root (`.pinRoot`) and, since a change
+        // clears every explicit state beneath the path, clears every marker in the
+        // location (docs/design/pinning.md).
         var markers = set([("", .pinned), ("Videos", .excluded), ("a/b", .excluded)])
         let change = markers.plan(.dontKeep, at: Data())
         XCTAssertEqual(change.situation, .pinRoot)

@@ -127,12 +127,13 @@ public enum SSHCommandBuilder {
     /// `UseKeychain=no` keeps Apple's `ssh` from reading a key's passphrase out of the
     /// login keychain, or offering to store one there. With `UseKeychain yes` in the
     /// user's config that read answers while the screen is unlocked and not while it is
-    /// locked (MQ-083), so the askpass is asked for a passphrase the collect connection
-    /// never saw and so never stored, and the key fails. With it off, every passphrase
-    /// reaches the askpass, at `add` and on every reconnect, and the agent's own keychain
-    /// item answers it locked or not (docs/design/secrets.md). The keyword is Apple's and
-    /// any other OpenSSH rejects it; the agent runs only `/usr/bin/ssh`. Mux clients read
-    /// no config and never authenticate, so they do not carry it.
+    /// locked (measured on macOS 27.2, 2026-12-04), so the askpass is asked for a
+    /// passphrase the collect connection never saw and so never stored, and the key
+    /// fails. With it off, every passphrase reaches the askpass, at `add` and on every
+    /// reconnect, and the agent's own keychain item answers it locked or not
+    /// (docs/design/secrets.md). The keyword is Apple's and any other OpenSSH rejects
+    /// it; the agent runs only `/usr/bin/ssh`. Mux clients read no config and never
+    /// authenticate, so they do not carry it.
     static func commonOptions(
         hostKeyChecking: String = "yes", logLevel: String = "ERROR"
     ) -> [(String, String)] {

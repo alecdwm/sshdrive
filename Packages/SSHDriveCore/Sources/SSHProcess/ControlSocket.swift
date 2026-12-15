@@ -48,9 +48,10 @@ public enum ControlSocket {
         existingSockets(in: temporaryDirectory())
     }
 
-    /// The same scan against a named directory, so a test can hold its own `$TMPDIR`
-    /// rather than sweeping the shared one out from under whatever else is running
-    /// (scenario `K5`).
+    /// The same scan against a named directory, so a test can hold its own
+    /// `$TMPDIR` rather than sweeping the shared one out from under whatever else
+    /// is running, as the orphan-sweep scenarios in
+    /// Tests/ServerModelTests/MasterScenarios.swift do.
     public static func existingSockets(in directory: String) -> [String] {
         let entries = (try? FileManager.default.contentsOfDirectory(atPath: directory)) ?? []
         return entries.filter { $0.hasPrefix(namePrefix) }
@@ -62,9 +63,9 @@ public enum ControlSocket {
     /// mounted location is currently using. `doctor` diagnoses rather than repairs, so it
     /// only names these; the sweep above is what acts on them.
     ///
-    /// `SQ-074`: the answer for a clean install is the empty list even when `$TMPDIR` is
-    /// full of `sshdrive-nested-<uuid>.sqlite` sidecars, because a candidate is a socket
-    /// or it is not a candidate.
+    /// The answer for a clean install is the empty list even when `$TMPDIR` is full of
+    /// `sshdrive-nested-<uuid>.sqlite` sidecars, because a candidate is a socket or it
+    /// is not a candidate.
     public static func orphanedSockets(
         inUse: Set<String>, in directory: String = temporaryDirectory()
     ) -> [String] {
@@ -164,8 +165,8 @@ public enum ControlSocket {
         for _ in 0 ..< 10 {
             usleep(50_000)
             // `kill(pid, 0)` alone would never answer for a child of ours: a killed
-            // process that has not been reaped is still a pid (`SQ-075`), so the state
-            // is read too and a zombie counts as gone.
+            // process that has not been reaped is still a pid, so the state is read
+            // too and a zombie counts as gone.
             if kill(pid, 0) != 0 || !isLiveSSH(pid) { return true }
         }
         if isLiveSSH(pid) { _ = kill(pid, SIGKILL) }
@@ -174,13 +175,13 @@ public enum ControlSocket {
 
     /// `KERN_PROC_PID` rather than `ps`: no subprocess, and the answer is the kernel's.
     ///
-    /// **A zombie is not alive** (`SQ-075`, measured 2026-09-04). An `ssh` mux client
-    /// killed with `-9` stays in `pgrep -f` output, and in `kill(pid, 0)`, as `Z` until
-    /// it is reaped. The agent reaps its own children the moment they exit
-    /// (docs/design/ssh.md), but a master another process started need not be. Reading the
-    /// name alone would make the sweep report a master it had already killed as a live
-    /// stray, sweep it again on every pass, and let the session budget of `N3` count it.
-    /// The process **state** is the one to read.
+    /// **A zombie is not alive** (measured 2026-09-04). An `ssh` mux client killed with
+    /// `-9` stays in `pgrep -f` output, and in `kill(pid, 0)`, as `Z` until it is reaped.
+    /// The agent reaps its own children the moment they exit (docs/design/ssh.md), but a
+    /// master another process started need not be. Reading the name alone would make the
+    /// sweep report a master it had already killed as a live stray, sweep it again on
+    /// every pass, and let the session budget the channel probe measures count it. The
+    /// process **state** is the one to read.
     public static func isLiveSSH(_ pid: pid_t) -> Bool {
         guard pid > 1 else { return false }
         guard processName(of: pid) == masterProcessName else { return false }
@@ -194,13 +195,13 @@ public enum ControlSocket {
     /// Settable for one reason, and `ServerModel.FakeSSH.install()` is the only caller:
     /// the stub `ssh` is a **shell script**, and on Darwin the kernel takes `p_comm` from
     /// the interpreter binary rather than from the script, so a stub there is called
-    /// `dash` or `bash` however it is named (`SQ-082`). Nothing can be done about that
-    /// from the harness's side: macOS launch constraints `SIGKILL` a copy of any system
-    /// shell, ad-hoc re-signed or not, so there is no binary named `ssh` to point a
-    /// shebang at. The alternative was to leave `K4`'s liveness and both of `K6`'s
-    /// pid-based routes unrun on the Mac, which would have hidden a product bug in
-    /// exactly the branch that only runs there. Same seam, and the same rule, as
-    /// `SSHProcess.sshBinaryPath`.
+    /// `dash` or `bash` however it is named. Nothing can be done about that from the
+    /// harness's side: macOS launch constraints `SIGKILL` a copy of any system shell,
+    /// ad-hoc re-signed or not, so there is no binary named `ssh` to point a shebang at.
+    /// The alternative was to leave the master-shape scenarios' liveness check and both
+    /// pid-based routes of `testAgentStopTakesEveryMasterByAllThreeRoutes` unrun on the
+    /// Mac, which would have hidden a product bug in exactly the branch that only runs
+    /// there. Same seam, and the same rule, as `SSHProcess.sshBinaryPath`.
     public nonisolated(unsafe) static var masterProcessName = "ssh"
 
     /// The short name the kernel reports for a running process, or nil.
@@ -219,7 +220,7 @@ public enum ControlSocket {
         #endif
     }
 
-    /// Whether the process has exited but not yet been reaped (`SQ-075`).
+    /// Whether the process has exited but not yet been reaped.
     public static func isZombie(_ pid: pid_t) -> Bool {
         #if canImport(Darwin)
             var info = kinfo_proc()
@@ -244,13 +245,13 @@ public enum ControlSocket {
     /// The match is deliberately tight: a process named `ssh`, owned by this uid, whose
     /// argv contains `ControlPath=<our $TMPDIR>/sshdrive-`. `$TMPDIR` is per-user and
     /// per-boot, and nothing else writes that option, so this cannot reach a terminal's
-    /// own `ssh`.
-    /// The `directory` parameter names the `$TMPDIR` the needle is built from. It defaults
-    /// to ours, which is the shipping behaviour and the only one `agent stop` ever uses; a
-    /// test passes its **own** directory so that a sweep it runs cannot reach a master
-    /// another suite is holding. `swift test` runs the swift-testing suites concurrently
-    /// with XCTest in one process, and `K6` sweeping the shared `$TMPDIR` would kill
-    /// suite Q's live stubs mid-`add`.
+    /// own `ssh`. The `directory` parameter names the `$TMPDIR` the needle is built from.
+    /// It defaults to ours, which is the shipping behaviour and the only one `agent stop`
+    /// ever uses; a test passes its **own** directory so that a sweep it runs cannot reach
+    /// a master another suite is holding. `swift test` runs the swift-testing suites
+    /// concurrently with XCTest in one process, and
+    /// `testAgentStopTakesEveryMasterByAllThreeRoutes` sweeping the shared `$TMPDIR` would
+    /// kill the add-flow scenarios' live stubs mid-`add`.
     public static func liveMasterPIDs(in directory: String = temporaryDirectory()) -> [pid_t] {
         let needle = "ControlPath=\((directory as NSString).appendingPathComponent(namePrefix))"
         // Read once: `masterProcessName` is a harness seam and another suite's stub can
@@ -284,7 +285,7 @@ public enum ControlSocket {
             return ProcFS.pids().filter { pid in
                 // The state as well as the name: a master this sweep already killed is a
                 // zombie until it is reaped, and listing it again would have
-                // `killStrayMasters` report a kill on every pass (`SQ-075`).
+                // `killStrayMasters` report a kill on every pass.
                 ProcFS.processName(of: pid) == expectedName
                     && !isZombie(pid)
                     && ProcFS.isOwnedByThisUser(pid)

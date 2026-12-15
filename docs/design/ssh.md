@@ -41,8 +41,9 @@ them.
 
 - **`ControlPersist=no`, always.** With it set, `ssh` forks the master into the background after
   authentication and the spawned process exits, even under `-N`, leaving the agent no pid, no
-  stderr and no exit to watch (SQ-041, gotcha 2). With it off the master is the agent's child for
-  the life of the connection, and its exit is the location's disconnect signal.
+  stderr and no exit to watch ([measured](../quirks/servers.md#control-persist-forks-away)). With
+  it off the master is the agent's child for the life of the connection, and its exit is the
+  location's disconnect signal.
 - **The socket marks authentication.** It is created only once authentication has succeeded, so its
   appearance is the signal the authentication deadline ([secrets](secrets.md)) waits for.
 - **`-O check`** asks the master process, over the socket, whether it is alive. It says nothing
@@ -82,9 +83,10 @@ session-shape settings the config would have applied, so the user can see they w
 A mux client whose socket is missing does not fail. `ssh` notes "Control socket does not exist" at
 debug level and makes a direct connection of its own: reading the config files, running
 `Match exec`, authenticating from scratch. Only the `-O` commands fatal on a missing socket, and
-`ControlMaster=no` does not change it (verified against OpenSSH 9.6; SQ-042, gotcha 3). Under the
-agent that would be a second, unsupervised connection, or, since mux clients get no secrets token,
-an askpass refusal read as an authentication failure.
+`ControlMaster=no` does not change it ([verified against OpenSSH
+9.6](../quirks/servers.md#mux-client-needs-batch-mode-and-a-false-proxy)). Under the agent that
+would be a second, unsupervised connection, or, since mux clients get no secrets token, an askpass
+refusal read as an authentication failure.
 
 So every mux client runs with:
 
@@ -96,7 +98,8 @@ So every mux client runs with:
 
 The mux protocol uses nothing from the config: `<host>` is a placeholder, the command or subsystem
 travels over the socket, and the master's session already carries every override. A mux client
-never speaks to the server, so it sees no banner and no version (SQ-037).
+never speaks to the server, so it sees no banner and no version
+([measured](../quirks/servers.md#mux-client-never-sees-the-server)).
 
 A mux client that exits before its channel opened is always **master lost**, never an
 authentication failure. It costs a reconnect, never the location: the agent runs `-O check`; a
@@ -105,16 +108,16 @@ passing one retries the channel once.
 
 ## Key agents
 
-**Only `agentDependent` locations consult a key agent** (gotcha 5). A location that passed the
-collect connection's first pass ([secrets](secrets.md)) authenticates with key files, stored
-passphrases and passwords, and its master and hops carry `IdentityAgent=none` exactly as that pass
-did. Without it, `ssh` would find the same key in the 1Password or Secretive agent the config names,
-sign through it, raise the agent's approval prompt on every unattended reconnect and hit the 60 s
-deadline every morning, while the stored passphrase went unused. `sshdrive show` says which kind a
-location is.
+**Only `agentDependent` locations consult a key agent**. A location that passed the collect
+connection's first pass ([secrets](secrets.md)) authenticates with key files, stored passphrases and
+passwords, and its master and hops carry `IdentityAgent=none` exactly as that pass did. Without it,
+`ssh` would find the same key in the 1Password or Secretive agent the config names, sign through it,
+raise the agent's approval prompt on every unattended reconnect and hit the 60 s deadline every
+morning, while the stored passphrase went unused. `sshdrive show` says which kind a location is.
 
 For an `agentDependent` location the agent **probes the key agent's socket before every spawn**,
-because stderr cannot tell the key-agent states apart (SQ-052, gotcha 40):
+because stderr cannot tell the key-agent states apart
+([measured](../quirks/servers.md#stderr-hides-the-key-agent-state)):
 
 - A missing socket (the key agent's app has not launched), a dead socket and a locked agent all
   end in the same bare `Permission denied (publickey,password)` at `LogLevel=ERROR`. OpenSSH's own
@@ -149,9 +152,9 @@ holds: once the exit is seen, a classification has everything `ssh` wrote.
 
 | What happened | Classified as | What follows |
 |---|---|---|
-| Connection error | `.serverUnreachable` | Reconnect with jittered backoff on the agent's own schedule, not when something next asks ([offline](offline.md) rule 5) |
-| Auth refusal after the askpass broker served this `ssh` a password or keyboard-interactive prompt (`passwordRefused`) | `.notAuthenticated` ([secrets](secrets.md)) | **Reconnection stops**, with no retry of any kind: every retry is one more failed login on the server's count. At once on `sshdrive auth <name>`, a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline](offline.md) rule 6) |
-| Any other auth refusal, or a host-key banner | `.notAuthenticated` ([secrets](secrets.md)) | **The fast backoff stops.** Retried slowly - 5 minutes doubling to 30, and at most once early per interval on wake, the path coming back or a screen unlock, where a wake or a path change behind the locked screen leaves it to the unlock - and at once on `sshdrive auth <name>`, a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline](offline.md) rule 6) |
+| Connection error | `.serverUnreachable` | Reconnect with jittered backoff on the agent's own schedule, not when something next asks ([offline: the backoff is a reconnect schedule](offline.md#failing-fast-the-gating-rules)) |
+| Auth refusal after the askpass broker served this `ssh` a password or keyboard-interactive prompt (`passwordRefused`) | `.notAuthenticated` ([secrets](secrets.md)) | **Reconnection stops**, with no retry of any kind: every retry is one more failed login on the server's count. At once on `sshdrive auth <name>`, a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline: auth and host-key failures stop the backoff](offline.md#failing-fast-the-gating-rules)) |
+| Any other auth refusal, or a host-key banner | `.notAuthenticated` ([secrets](secrets.md)) | **The fast backoff stops.** Retried slowly - 5 minutes doubling to 30, and at most once early per interval on wake, the path coming back or a screen unlock, where a wake or a path change behind the locked screen leaves it to the unlock - and at once on `sshdrive auth <name>`, a `sshdrive set` change, `sshdrive agent restart` or `sshdrive debug breaker <name> --connect` ([offline: auth and host-key failures stop the backoff](offline.md#failing-fast-the-gating-rules)) |
 | 60 s authentication deadline, `agentDependent` location | as auth | Stops, with no timer; re-armed for one attempt on screen unlock and on the next File Provider request for its domain arriving while the user is at the keyboard ([secrets](secrets.md)) |
 | 60 s authentication deadline, first-pass location | transient | Retried through the breaker: no key agent can be holding it up |
 | Key-agent socket missing or refusing (pre-spawn probe), `agent refused operation`, or a bare `Permission denied (publickey)` from an `agentDependent` master whose socket is missing or refusing after the exit | transient | `ssh` not run (probe) or not retried at once; network backoff capped at 5 minutes |
@@ -180,19 +183,19 @@ The `-N` master carries no session, so the count is exactly the mux clients. Har
 ### The probe
 
 The probe asks **"may I hold three at once"** - metadata, bulk and one exec - not "what is
-`MaxSessions`", because three is the smallest budget under which the bulk channel is affordable
-(gotcha 44). Two channel opens answer it, and the second *is* the bulk channel, so only the third
-is thrown away. A refusal reads `mux_client_request_session: session request failed`.
+`MaxSessions`", because three is the smallest budget under which the bulk channel is affordable.
+Two channel opens answer it, and the second *is* the bulk channel, so only the third is thrown
+away. A refusal reads `mux_client_request_session: session request failed`.
 
 A channel is proved open by completing the SFTP handshake on it: `ssh` spawns successfully whether
 or not the session was granted, and only the refusal on stderr or a handshake that never lands
-tells the two apart (SQ-022).
+tells the two apart ([measured](../quirks/servers.md#a-channel-is-proved-by-its-handshake)).
 
 A failed open is evidence about `MaxSessions` only if the master is alive, and only when `ssh` says
-so in its own words (SQ-079, gotcha 106). `ssh` fails a channel open just as readily because the
-master has gone (`Control socket connect: No such file or directory`, `mux_client_hello_exchange: …
-Broken pipe`, or nothing at all), and a handshake can stall on a master that is fine. So a failed
-open is one of three things:
+so in its own words ([measured](../quirks/servers.md#a-dead-master-is-not-a-refusal)). `ssh` fails
+a channel open just as readily because the master has gone (`Control socket connect: No such file
+or directory`, `mux_client_hello_exchange: … Broken pipe`, or nothing at all), and a handshake can
+stall on a master that is fine. So a failed open is one of three things:
 
 - **refused**: `session request failed` or `administratively prohibited`, on a master that is still
   running. A fact about the server, and the only answer that is cached;
@@ -214,40 +217,43 @@ probes again. The values stay in the file for an offline `status` to print.
 
 The answer is cached in `capabilities.json`, keyed by the location. It cannot be keyed on a server
 banner because the agent never sees one: masters run at `LogLevel=ERROR` and mux clients speak to
-the socket (SQ-023). Only a full budget is taken from the cache on trust, and only as far as the
-bulk channel actually opening: a cached full budget that stops holding is noticed, because opening
-the bulk channel is what the answer is used for. A cached budget below three is probed again on
-every connect, an agent restart's included - two channel opens is all a wrong "MaxSessions 1"
-costs to correct. `debug transport reprobe` forgets the cache outright, and so does a `set` that
-moves the location to another server or account, with everything else `capabilities.json` holds
-about the old server ([cli](cli.md#set)): kept, a full budget would be believed on a new server
-with `MaxSessions 2`, where the bulk channel opens too.
+the socket ([measured](../quirks/servers.md#agent-never-sees-a-server-banner)). Only a full budget
+is taken from the cache on trust, and only as far as the bulk channel actually opening: a cached
+full budget that stops holding is noticed, because opening the bulk channel is what the answer is
+used for. A cached budget below three is probed again on every connect, an agent restart's
+included - two channel opens is all a wrong "MaxSessions 1" costs to correct.
+`debug transport reprobe` forgets the cache outright, and so does a `set` that moves the location
+to another server or account, with everything else `capabilities.json` holds about the old server
+([cli](cli.md#set)): kept, a full budget would be believed on a new server with `MaxSessions 2`,
+where the bulk channel opens too.
 
 The one `ssh` that can read the server's identification string is the collect connection
 ([secrets](secrets.md)). It alone runs at `LogLevel=DEBUG1`, reads the string once for the
 capability report's "server software" line ([cli](cli.md)), and has its `debug1:` lines stripped
-before the exit classifier or `add`'s message sees them (SQ-036, gotcha 101).
+before the exit classifier or `add`'s message sees them
+([measured](../quirks/servers.md#remote-version-only-at-debug-1)).
 
 ### Reduced budgets
 
 | `MaxSessions` | What changes |
 |---|---|
-| 2 | The bulk SFTP channel is dropped and transfers share the metadata channel under the scheduler ([sftp](sftp.md#transfer-scheduling)). The helper gets the one exec channel; the 30-minute insurance sweep stops it, sweeps on the same channel and restarts it, since the sweep covers what the restart would miss (SQ-021). |
+| 2 | The bulk SFTP channel is dropped and transfers share the metadata channel under the scheduler ([sftp](sftp.md#transfer-scheduling)). The helper gets the one exec channel; the 30-minute insurance sweep stops it, sweeps on the same channel and restarts it, since the sweep covers what the restart would miss ([measured](../quirks/servers.md#max-sessions-two-leaves-one-spare)). |
 | 1 | No exec channel at all. The location is SFTP-only in every respect (`poll`, no `id`, no helper) and the probe records nothing beyond the SFTP extensions. |
 
 `status` shows the limit and the levels it forced.
 
 ## The control socket
 
-`ControlPath` is `$TMPDIR/sshdrive-<id8>`, the first eight hex digits of the location id, never
-`%C` (gotcha 2):
+`ControlPath` is `$TMPDIR/sshdrive-<id8>`, the first eight hex digits of the location id,
+never `%C`:
 
 - `%C` hashes user, host and port, so two locations on one host ([locations](locations.md)) would
   compute the same path. The second master would print "ControlSocket already exists, disabling
   multiplexing" and its mux clients would attach to the first location's connection.
 - Unix socket paths are limited to 104 bytes, macOS's `$TMPDIR` is about 50, and `ssh` binds under
-  a temporary `<path>.<pid>` name before renaming it (SQ-085). A 40-character `%C` hash does not
-  fit, and the group container path is longer still.
+  a temporary `<path>.<pid>` name before renaming it
+  ([measured](../quirks/servers.md#host-path-limits)). A 40-character `%C` hash does not fit, and
+  the group container path is longer still.
 
 `$TMPDIR` is the directory `confstr(_CS_DARWIN_USER_TEMP_DIR)` returns, read directly rather than
 from the environment, since a launchd agent's environment is not guaranteed to carry it.
@@ -264,7 +270,8 @@ in `$TMPDIR`:
 
 1. `lstat`s it (never `stat`, so a planted symlink decides nothing) and continues only for
    `S_IFSOCK`. `$TMPDIR` is shared and `sshdrive-` is not ours exclusively: the package's own test
-   databases leave `sshdrive-nested-*.sqlite-wal`/`-shm` files there (SQ-074, gotcha 79).
+   databases leave `sshdrive-nested-*.sqlite-wal`/`-shm` files there
+   ([measured](../quirks/servers.md#sweep-candidates-must-be-sockets)).
 2. Reads the owner's pid from `ssh -O check` (`Master running (pid=NNNN)`), the only route from a
    socket to its process.
 3. Runs `-O exit` against it.
@@ -272,10 +279,11 @@ in `$TMPDIR`:
 5. Kills the process: checks it is still named `ssh` (a pid read from a socket left from an earlier
    boot may have been reused), then TERM, and KILL half a second later.
 
-The kill matters because `-O exit` reaches a master only *through* its socket. A master whose
-socket has gone, or that stopped serving it, would otherwise hold a TCP connection, its mux clients
-and its share of `MaxSessions` for ever (SQ-044). A restarted location can also hold a second master
-running with no socket at all, visible only by its command line (SQ-043).
+The kill matters because `-O exit` reaches a master only *through* its socket. A master whose socket
+has gone, or that stopped serving it, would otherwise hold a TCP connection, its mux clients and its
+share of `MaxSessions` for ever ([measured](../quirks/servers.md#unlinked-socket-needs-the-pid)). A
+restarted location can also hold a second master running with no socket at all, visible only by its
+command line ([measured](../quirks/servers.md#second-master-runs-without-a-socket)).
 
 `sshdrive agent stop` shuts every location's masters and mux clients down before the agent exits
 ([cli](cli.md)), so the ordinary case never reaches the sweep.
@@ -292,7 +300,8 @@ Every one of them also starts with no signal blocked and every signal at its def
 child otherwise inherits the mask of the thread that spawns it, and a libdispatch worker blocks
 nearly every signal; it also inherits every signal the agent ignores, and the agent ignores
 SIGTERM to take it on a dispatch source. `ssh` neither unblocks a signal nor handles one it starts
-out ignoring, so a TERM would reach none of them (MQ-085, gotcha 116).
+out ignoring, so a TERM would reach none of them
+([measured](../quirks/macos.md#spawned-child-inherits-blocked-and-ignored-signals)).
 
 And every one of them holds its own stdin, stdout and stderr and no other descriptor of the
 agent's: the spawn names those three, and everything it does not name is closed in the child
@@ -301,7 +310,7 @@ is spawned: our ends of other channels' pipes, and both ends of a pipe another t
 up for a child of its own. A pipe end held by a second child keeps the pipe open for as long as
 that child runs, so a channel's end of file, or the end of the input written to it, waits for a
 process that has nothing to do with it. `ssh` closes what it inherits as it starts, but a login
-shell keeps it, and so does whatever its rc files leave running (K15).
+shell keeps it, and so does whatever its rc files leave running.
 
 ## Dead connections
 
@@ -321,24 +330,27 @@ connection is detected three ways:
    still held on wake - the message never came - is checked rather than trusted: its master must
    still be running and one `lstat` of the root must come back within 10 s, or it is dropped and
    reconnected. A half-open connection has a live master process and nothing at the far end, so
-   only the round trip can tell. A dark wake delivers neither message (MQ-084), so the agent also
-   notices a sleep on its own clocks and runs the same check at the wake
+   only the round trip can tell. A dark wake delivers neither message
+   ([measured](../quirks/macos.md#dark-wake-sends-no-power-message)), so the agent also notices a
+   sleep on its own clocks and runs the same check at the wake
    ([offline](offline.md#a-sleep-with-no-power-message)).
 
 Sleep and wake come from IOKit (`IORegisterForSystemPower`, `kIOMessageSystemWillSleep`,
 `kIOMessageSystemHasPoweredOn`), not `NSWorkspace`, since the agent runs no `NSApplication`. The
-constants do not import into Swift (MQ-070, gotcha 64). The notification port delivers on a
-dispatch queue (`IONotificationPortSetDispatchQueue`): the agent parks its main thread in
-`dispatchMain()`, which never runs the main run loop, so a source added to it registers and is
-never called (MQ-082, gotcha 68).
+constants do not import into Swift
+([measured](../quirks/macos.md#iokit-sleep-constants-do-not-import)). The notification port
+delivers on a dispatch queue (`IONotificationPortSetDispatchQueue`): the agent parks its main
+thread in `dispatchMain()`, which never runs the main run loop, so a source added to it
+registers and is never called
+([measured](../quirks/macos.md#main-run-loop-source-is-never-serviced-under-dispatch-main)).
 
 ## The binary is `/usr/bin/ssh`
 
-Always spawned by absolute path, with `argv[0]` set to that same path (gotcha 1). The login shell's
-`PATH` is for what `ssh` runs (`ProxyCommand` tools, `Match exec` scripts), never for choosing
-`ssh`. A Homebrew OpenSSH earlier in `PATH` is a different program, with different config keywords
-and without Apple's `UseKeychain` patch, so it refuses the agent's own `-o UseKeychain=no`. Picking
-it would make "works in the terminal" and "works from the agent" two different questions.
+Always spawned by absolute path, with `argv[0]` set to that same path. The login shell's `PATH` is
+for what `ssh` runs (`ProxyCommand` tools, `Match exec` scripts), never for choosing `ssh`. A
+Homebrew OpenSSH earlier in `PATH` is a different program, with different config keywords and
+without Apple's `UseKeychain` patch, so it refuses the agent's own `-o UseKeychain=no`. Picking it
+would make "works in the terminal" and "works from the agent" two different questions.
 
 The cost, a config keyword Apple's build rejects, is caught at `add` ([locations](locations.md)).
 `sshdrive show` prints the binary and its version.
@@ -354,8 +366,8 @@ would then attach to a `ControlMaster auto` socket from the user's terminal, run
 `StrictHostKeyChecking=ask`, use the key agent during the collect step's `IdentityAgent=none` pass
 (so a bastion passphrase is never seen and stored), and keep the config's timeouts.
 
-So the agent never passes a `ProxyJump` through (gotcha 4). When `ssh -G` resolves a `proxyjump`,
-it supplies its own hop, recursively for a multi-hop chain:
+So the agent never passes a `ProxyJump` through. When `ssh -G` resolves a `proxyjump`, it
+supplies its own hop, recursively for a multi-hop chain:
 
 ```
 -o ProxyCommand='/usr/bin/ssh -W %h:%p <overrides> -l <jump-user> -p <jump-port> <jump-host>' \
@@ -365,24 +377,26 @@ it supplies its own hop, recursively for a multi-hop chain:
 - **`ProxyCommand` first, `ProxyJump=none` after.** Both keywords write the same field and `ssh`
   takes the first. On OpenSSH 10.2p1 the reverse order discards the `ProxyCommand` outright and the
   master resolves a hostname that only exists behind the bastion; 9.6p1 and 10.5p1 keep it in
-  either order, and this order works on all three (SQ-038, gotcha 33).
+  either order, and this order works on all three
+  ([measured](../quirks/servers.md#proxy-jump-none-before-proxy-command-wins)).
 - **Nested `%` is doubled once per level.** `ssh` percent-expands the whole `ProxyCommand` string
   before `/bin/sh -c` sees it, including a nested hop's tokens. Hop *n* carries `-W %h:%p`, hop
   *n-1* `-W %%h:%%p`, hop *n-2* `-W %%%%h:%%%%p`, and any other `%` in a nested value is doubled
   with them. Without that, hop 1 dials the destination and the connection ends at hop 2's host-key
-  check (SQ-039).
+  check ([measured](../quirks/servers.md#proxy-command-is-percent-expanded)).
 - **User and port are separate flags.** `user@host:port` is our CLI's sugar, which `ssh` does not
   parse: `ssh -G alec@10.0.0.1:2222` resolves the host to the literal `10.0.0.1:2222`.
 - **Each hop is read as `ssh` reads it.** A hop is `[user@]host[:port]` or
   `ssh://[user@]host[:port]`, and `ssh -G` prints the last hop of a chain in the first form and
-  every hop before it as it was written (SQ-090), so a URI reaches the chain builder from any
-  position but the last. In a URI the user runs to the first `@`, loses a `;` parameter and is
-  percent-decoded, the host is a hostname or an IPv4 address, and a path is refused; in the plain
-  form the user runs to the last `@`, the host to the first `:`, and an empty port is none. In
-  either form a port is a number or a service name, looked up in the Mac's services database as
-  `ssh` looks it up (`bastion:ssh` is port 22). A hop `ssh` accepts and the agent cannot read is
-  refused with `Cannot parse the jump host "<hop>"` rather than guessed at: a user that decodes to
-  bytes that are not UTF-8.
+  every hop before it as it was written
+  ([measured](../quirks/servers.md#ssh-g-normalises-only-the-last-jump-hop)), so a URI reaches the
+  chain builder from any position but the last. In a URI the user runs to the first `@`, loses a
+  `;` parameter and is percent-decoded, the host is a hostname or an IPv4 address, and a path is
+  refused; in the plain form the user runs to the last `@`, the host to the first `:`, and an empty
+  port is none. In either form a port is a number or a service name, looked up in the Mac's
+  services database as `ssh` looks it up (`bastion:ssh` is port 22). A hop `ssh` accepts and the
+  agent cannot read is refused with `Cannot parse the jump host "<hop>"` rather than guessed at: a
+  user that decodes to bytes that are not UTF-8.
 - **A decoded `,` splits the last hop.** `ssh -G` prints a last hop written
   `ssh://a%2Cb@bastion` as `a,b@bastion`, which is also what it prints for the two-hop chain
   `a,b@bastion`. The agent has only the printed value, cannot tell the two apart, and builds the
@@ -391,7 +405,7 @@ it supplies its own hop, recursively for a multi-hop chain:
   place of the mux settings, plus the `ForwardAgent=no`, `PermitLocalCommand=no`,
   `ClearAllForwardings=yes` and `RequestTTY=no` that `ssh` itself would have added. `no` alone
   still attaches to the config's socket for the bastion; only `ControlPath=none` clears it
-  (SQ-040).
+  ([measured](../quirks/servers.md#hop-needs-control-path-none)).
 - **Every value is single-quoted** by the rule for remote scripts ([security](security.md)),
   because `ssh` runs the string through `/bin/sh -c`: identity paths, verbatim `sshOptions`, the
   jump host.
@@ -436,7 +450,7 @@ from the NUL-separated records between the two sentinels.
 |---|---|
 | `-il`, interactive *and* login | Most people put exports in `.zshrc`, not `.zprofile` |
 | `env -0`, not a `printf` of the two variables | The command must be valid in every shell; in fish `"$PATH"` expands to the list joined by spaces |
-| Each NUL printed by its own `printf` | `printf` reads `\0` and the octal digits after it as one character, so a sentinel beginning with a digit loses its first bytes (SQ-020, gotcha 34). Remote scripts print their sentinel the same way ([security](security.md)) |
+| Each NUL printed by its own `printf` | `printf` reads `\0` and the octal digits after it as one character, so a sentinel beginning with a digit loses its first bytes ([measured](../quirks/servers.md#printf-eats-the-sentinels-first-bytes)). Remote scripts print their sentinel the same way ([security](security.md)) |
 | Opening sentinel (random 128-bit, per run) | rc files write to the same stdout; a "Welcome back" glues onto `env`'s first record, and if that is `PATH` the value is lost. NUL separation alone does nothing about it |
 | Closing sentinel | EOF is not a reliable end: an rc file that leaves a background child holding stdout (a version-manager update check, a `(… &)` fetch) keeps the pipe open. The agent stops at the closing sentinel and kills the shell's process group; only a snapshot with no closing sentinel by the timeout has failed |
 | Absolute paths, `;`, quoted arguments with no variables | The only syntax every shell parses the same way |

@@ -39,7 +39,8 @@ enum AgentLifecycleAdapter {
         source.setEventHandler {
             // The decision - every master down, then exit 0 - is
             // `AgentRuntime.AgentLifecycle`, which is where `sshdrive agent stop` takes it
-            // too and where `P4` asserts it. This is the source and nothing else.
+            // too and where `terminationShutsEveryMasterAndExitsZero` asserts it. This is
+            // the source and nothing else.
             Task {
                 await AgentLifecycle.shutdownAndExit(
                     reason: "SIGTERM", manager: manager, environment: environment)

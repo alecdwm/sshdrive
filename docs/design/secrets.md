@@ -35,8 +35,9 @@ notifications, and leaves it unset for secrets.
 4. The agent refuses to answer a request with no token, a retired token, or a caller that is not a
    descendant of the `ssh` the token was issued to.
 5. The agent tells which host is asking by the parent argv, not the prompt text: a hop shares the
-   master's token and is told apart from it only this way (SQ-063). It resolves that argv with
-   `ssh -G`.
+   master's token and is told apart from it only this way
+   ([measured](../quirks/servers.md#hops-are-told-apart-by-argv)). It resolves that argv
+   with `ssh -G`.
 6. The agent classifies the prompt ([below](#prompt-classification)) and replies. askpass prints
    the reply and exits.
 7. The agent retires the token when the master exits. That ends every hop too, since a hop's `-W`
@@ -64,19 +65,20 @@ password oracle for any local process. This one holds nothing.
 | `SSH_ASKPASS_PROMPT=none` (`Confirm user presence for key …`) | none | acknowledged; during `add` this marks the key as touch-required ([below](#prompts-that-need-a-human-every-time)) |
 | `Enter PIN for … key`, a one-time code, anything else | none | refused |
 
-The exact prompt strings, trailing spaces included, are SQ-060.
+The exact prompt strings, trailing spaces included, are in [their row of the server quirk
+table](../quirks/servers.md#prompt-strings-are-exact).
 
 !!! warning "The host-key question has no hint"
     It arrives with `SSH_ASKPASS_PROMPT` **unset**, indistinguishable by hint from a password
-    prompt (SQ-047). A classifier that trusted the hint would answer a stored password to "Are you
-    sure you want to continue connecting". So the question's own text is matched first and the
-    hint is only corroboration. `confirm` exists and is refused outside `add`; nothing we have seen
-    produces it.
+    prompt ([measured](../quirks/servers.md#host-key-question-has-no-hint)). A classifier that
+    trusted the hint would answer a stored password to "Are you sure you want to continue
+    connecting". So the question's own text is matched first and the hint is only corroboration.
+    `confirm` exists and is refused outside `add`; nothing we have seen produces it.
 
 The passphrase prompt names the key through `%.100s`, so a path over 100 bytes arrives truncated
-(SQ-048). The agent maps the prefix back onto the asking `ssh`'s own `identityfile` list from the
-same `ssh -G` resolution and keys on the full path. With no unique match it takes the prompt at its
-word.
+([measured](../quirks/servers.md#passphrase-prompt-truncates)). The agent maps the prefix back onto
+the asking `ssh`'s own `identityfile` list from the same `ssh -G` resolution and keys on the full
+path. With no unique match it takes the prompt at its word.
 
 ## Keychain keys
 
@@ -102,12 +104,12 @@ Items are keyed `password:<user>@<hostname>:<port>` and `passphrase:<keypath>`, 
 ## Prompts with no stored answer
 
 A refused PIN or `confirm` makes `ssh` fail. The domain shows `.notAuthenticated`, the fast backoff
-stops and only the slow retry of [offline behaviour](offline.md) rule 6 is left
-([SSH process management](ssh.md)), and `sshdrive status` prints the prompt text so the user knows
-what the server wanted. Each slow retry meets the same refusal from askpass, with no prompt shown.
-A one-time code is different: it is a keyboard-interactive prompt, and `ssh` sends the server an
-empty answer when askpass refuses it, so the refusal that follows is a refused password and nothing
-retries it (rule 6).
+stops and only the slow retry after a refused credential is left ([offline
+behaviour](offline.md#failing-fast-the-gating-rules), [SSH process management](ssh.md)), and
+`sshdrive status` prints the prompt text so the user knows what the server wanted. Each slow retry
+meets the same refusal from askpass, with no prompt shown. A one-time code is different: it is a
+keyboard-interactive prompt, and `ssh` sends the server an empty answer when askpass refuses it, so
+the refusal that follows is a refused password and nothing retries it.
 
 A passphrase prompt for a key with no stored item is answered with an empty passphrase, and nothing
 is stopped:
@@ -124,8 +126,9 @@ is stopped:
 
 A password prompt with no stored item is answered the same way. `ssh` gets one password attempt and
 sends the empty answer, so the exit that follows is a refused password: the location stops and
-nothing retries it until the user acts ([offline behaviour](offline.md) rule 6), which is the right
-outcome for a server that has started asking for a credential the location does not have.
+nothing retries it until the user acts ([offline
+behaviour](offline.md#failing-fast-the-gating-rules)), which is the right outcome for a server that
+has started asking for a credential the location does not have.
 
 `ssh` says `Permission denied (publickey)` or `Permission denied (publickey,password)` after either,
 which reads as a server refusing a credential it was offered, when the server never saw this one.
@@ -192,8 +195,8 @@ connection runs at most twice.
 - When pass 1 falls through to a password prompt, the CLI says so: "your key files did not
   authenticate and the server accepts passwords; press Enter to skip this and try your key agent
   instead". Without it, a user whose only key lives in 1Password and whose server also accepts
-  passwords (SQ-064) would type a password and end up with a location that quietly authenticates by
-  password.
+  passwords ([measured](../quirks/servers.md#key-and-password-together)) would type a password and
+  end up with a location that quietly authenticates by password.
 - An empty answer refuses that prompt: nothing is stored and the pass fails over. The same
   Enter-to-skip works for a passphrase prompt for a key the user does not mean to use here; `ssh`
   moves to the next identity, exactly as at runtime ([above](#prompts-with-no-stored-answer)).
@@ -214,11 +217,12 @@ Pass 1 sees every passphrase because every `ssh` the agent authenticates with ru
 `-o UseKeychain=no` ([SSH process management](ssh.md)). With `UseKeychain yes` in the user's config,
 Apple's `ssh` takes a key's passphrase from the login keychain instead of asking for it, so the
 collect connection never sees it and stores nothing. That read answers while the screen is unlocked
-and not while it is locked (MQ-083), and then `ssh` asks the askpass for a passphrase nobody
-stored and the key is refused: every reconnect behind a locked screen fails, and every one in front
-of it succeeds. With the option off, the passphrase reaches the askpass at `add` and on every
-reconnect, and the agent's own item, readable after the first unlock since boot, answers it whether
-the screen is locked or not.
+and not while it is locked
+([measured](../quirks/macos.md#use-keychain-answers-only-while-unlocked)), and then `ssh` asks the
+askpass for a passphrase nobody stored and the key is refused: every reconnect behind a locked
+screen fails, and every one in front of it succeeds. With the option off, the passphrase reaches the
+askpass at `add` and on every reconnect, and the agent's own item, readable after the first unlock
+since boot, answers it whether the screen is locked or not.
 
 ### A stale stored answer
 
@@ -226,10 +230,11 @@ A second location on a host whose password has since changed finds the shared
 `password:<user>@<hostname>:<port>` item; `ssh` uses it for its single prompt
 (`NumberOfPasswordPrompts=1`) and is refused. On a running location that refusal stops reconnection
 with no retry of any kind, because every retry would be one more failed login on the server's count
-([offline behaviour](offline.md) rule 6). `add` then repeats the collect connection with the
-stored items for that host masked, so every prompt reaches the terminal, and on success replaces
-the item for every location that names it. An item masked once stays masked for every later
-attempt of the same command, the key-agent pass included, so a stale value is sent once at most.
+([offline behaviour](offline.md#failing-fast-the-gating-rules)). `add` then repeats the collect
+connection with the stored items for that host masked, so every prompt reaches the terminal, and on
+success replaces the item for every location that names it. An item masked once stays masked for
+every later attempt of the same command, the key-agent pass included, so a stale value is sent once
+at most.
 
 Replacing a stored secret on purpose is `sshdrive auth <name>`, the same for a location that exists,
 and after a refused password it does not send the refused value at all ([below](#sshdrive-auth)).
@@ -239,9 +244,9 @@ and after a refused password it does not send the refused value at all ([below](
 `sshdrive auth <name>` is the collect connection `add` makes, for a location that already exists:
 the same two passes, the same masking of a stored answer the server refuses, the prompts relayed to
 the terminal, and nothing stored unless the connection authenticates. It is what the user runs when
-`status` names an item that is not stored, after a refused password (which nothing else retries,
-[offline behaviour](offline.md) rule 6), after a password change on the server, and after a
-host-key stop, where it is how the new key is accepted ([below](#host-keys)).
+`status` names an item that is not stored, after a refused password (which nothing else retries:
+[offline behaviour](offline.md#failing-fast-the-gating-rules)), after a password change on the
+server, and after a host-key stop, where it is how the new key is accepted ([below](#host-keys)).
 
 After a refused password it never offers the server the stored password that was refused: that
 would be one more failed login with a password already known to be wrong, which is what the stop
@@ -388,7 +393,9 @@ Two things re-arm the attempt:
 The rules around it:
 
 - The domain is not disconnected for a deadline stop ([offline behaviour](offline.md)), so requests
-  keep arriving and failing fast (MQ-038), which is what the request trigger rides on.
+  keep arriving and failing fast
+  ([measured](../quirks/macos.md#requests-keep-arriving-while-calls-fail-fast)), which is what the
+  request trigger rides on.
 - An `agentDependent` location whose last attempt ran out the authentication deadline or found the
   key agent not ready has shown that it needs the user, and makes no attempt while the screen is
   locked, wake included: the unlock is its next one, so it never spends 60 s prompting a key agent
@@ -397,8 +404,8 @@ The rules around it:
   A CLI command is: someone typed it (over `ssh`, the screen can be locked), so for five minutes
   after a command naming the location - and after `add` - its calls may connect. That window is
   measured on the clock that counts sleep, so no step of the wall clock ends it early or holds it
-  open (`F16`), and a sleep longer than what is left of it ends it, power message or not; the
-  will-sleep message closes it as well.
+  open, and a sleep longer than what is left of it ends it, power message or not; the will-sleep
+  message closes it as well.
 - Any other `agentDependent` location connects while the screen is locked like a location with no
   key agent: one whose key agent has its keys loaded needs nobody, and a server that restarts
   overnight, or a `cron` job working against the mount from another machine, must not wait for the
@@ -409,24 +416,27 @@ The rules around it:
   user is there to see it.
 - Refused prompts (a PIN, a one-time code, a `confirm` outside `add`) are never re-armed: they
   cannot succeed attended or unattended. A PIN or a `confirm` is an authentication failure and gets
-  the slow retry of [offline behaviour](offline.md) rule 6 rather than this one; a one-time code
-  put an empty answer on the wire, and is a refused password with no retry at all.
+  the slow retry after a refused credential ([offline
+  behaviour](offline.md#failing-fast-the-gating-rules)) rather than this one; a one-time code put
+  an empty answer on the wire, and is a refused password with no retry at all.
 - An `agentDependent` location's master that exits with nothing but a bare
   `Permission denied (publickey)` is the key agent not being ready only when the agent's socket is
-  missing or refuses a connection, checked again after the exit: stderr cannot tell a missing,
-  dead or locked agent from a key the server refused, since all of them end in exactly that line
-  ([SSH process management](ssh.md)). Then it is retried on the key-agent backoff. With the socket
-  answering it is a refused key, on the slow retry of [offline behaviour](offline.md) rule 6, and
-  the screen unlock - which is usually when a locked agent is unlocked too - is its early attempt:
-  a wake or a path change behind the locked screen leaves that attempt to the unlock.
+  missing or refuses a connection, checked again after the exit: stderr cannot tell a missing, dead
+  or locked agent from a key the server refused, since all of them end in exactly that line ([SSH
+  process management](ssh.md)). Then it is retried on the key-agent backoff. With the socket
+  answering it is a refused key, on the slow retry after a refused credential ([offline
+  behaviour](offline.md#failing-fast-the-gating-rules)), and the screen unlock - which is usually
+  when a locked agent is unlocked too - is its early attempt: a wake or a path change behind the
+  locked screen leaves that attempt to the unlock.
 
 Measured against a forced deadline stop (2026-09-04): the unlock trigger re-arms exactly one
 attempt, a request with input idle at 45 s re-arms nothing, a request with input idle at 2 s re-arms
 one, and a burst of requests inside one minute costs a single presence reading.
 
-`launchctl setenv` does not reach a launchd agent on macOS 26 (MQ-067), so anything that overrides
-the presence reading for a test does it through a file in the group container, never the
-environment.
+`launchctl setenv` does not reach a launchd agent on macOS 26
+([measured](../quirks/macos.md#launchctl-setenv-does-not-reach-an-agent)), so anything that
+overrides the presence reading for a test does it through a file in the group container, never
+the environment.
 
 ## Host keys
 
@@ -435,8 +445,8 @@ of our own, so `ssh`, `sftp` and SSH Drive can never disagree about a server.
 
 | Connection | Host-key options | An unknown or changed key |
 |---|---|---|
-| collect (`add`, `auth`, and a `set` of the host, user, port, identity or an option that changes what `ssh -G` resolves) | `ssh`'s default `StrictHostKeyChecking=ask`; `add --trust-first` passes `accept-new` instead | Unknown: `ssh`'s fingerprint question arrives at askpass with `SSH_ASKPASS_PROMPT` unset, is recognised by its text, and is relayed to the terminal; `ssh` writes the answer to `known_hosts` as it would from a tty. Under `--trust-first` no question is asked. Changed: no question at all (SQ-049); `ssh` prints its banner and exits, and the command fails, stores nothing, and names the `ssh-keygen -R` line to run first |
-| every other | `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`; any `confirm` prompt is refused | Both: `ssh` exits with "Host key verification failed.", after its "REMOTE HOST IDENTIFICATION HAS CHANGED" banner for a changed key, and the agent recognises either on stderr. The domain goes `.notAuthenticated`, the fast backoff stops ([SSH process management](ssh.md)), and `status` shows what `ssh` reported, the fingerprint of a changed key included, and the commands that fix it, and the domain is disconnected with the same sentence and commands ([offline behaviour](offline.md#when-disconnectreason-is-used)). The slow retry of [offline behaviour](offline.md) rule 6 continues behind the disconnect, each attempt a fresh `ssh` against `known_hosts`, so a key the user accepts in a terminal connects at the next attempt, a location that met another server's key on a foreign network comes back on its own at home, and either attempt reconnects the domain; it never connects to the other server |
+| collect (`add`, `auth`, and a `set` of the host, user, port, identity or an option that changes what `ssh -G` resolves) | `ssh`'s default `StrictHostKeyChecking=ask`; `add --trust-first` passes `accept-new` instead | Unknown: `ssh`'s fingerprint question arrives at askpass with `SSH_ASKPASS_PROMPT` unset, is recognised by its text, and is relayed to the terminal; `ssh` writes the answer to `known_hosts` as it would from a tty. Under `--trust-first` no question is asked. Changed: no question at all ([measured](../quirks/servers.md#changed-host-key-raises-no-prompt)); `ssh` prints its banner and exits, and the command fails, stores nothing, and names the `ssh-keygen -R` line to run first |
+| every other | `StrictHostKeyChecking=yes`, `UpdateHostKeys=no`; any `confirm` prompt is refused | Both: `ssh` exits with "Host key verification failed.", after its "REMOTE HOST IDENTIFICATION HAS CHANGED" banner for a changed key, and the agent recognises either on stderr. The domain goes `.notAuthenticated`, the fast backoff stops ([SSH process management](ssh.md)), and `status` shows what `ssh` reported, the fingerprint of a changed key included, and the commands that fix it, and the domain is disconnected with the same sentence and commands ([offline behaviour](offline.md#when-disconnectreason-is-used)). The slow retry after a refused credential or host key ([offline behaviour](offline.md#failing-fast-the-gating-rules)) continues behind the disconnect, each attempt a fresh `ssh` against `known_hosts`, so a key the user accepts in a terminal connects at the next attempt, a location that met another server's key on a foreign network comes back on its own at home, and either attempt reconnects the domain; it never connects to the other server |
 
 The fix is `sshdrive auth <name>`. Its collect connection runs under `ask`, so an unknown key's
 fingerprint question reaches the terminal, `ssh` writes the answer to `known_hosts`, and the

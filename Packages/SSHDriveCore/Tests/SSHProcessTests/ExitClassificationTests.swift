@@ -36,11 +36,11 @@ final class ExitClassificationTests: XCTestCase {
             "an unattended attempt at a deadline stop can raise a prompt nobody answers")
     }
 
-    /// Gotcha 40: a missing, dead or locked key agent all end in the same bare
-    /// `Permission denied (publickey)`, and so does a key the server refused. Only the
-    /// socket check tells them apart: with the socket missing or refusing it is the key
-    /// agent not being ready, on its own backoff; with the socket there it is a refusal,
-    /// on the slow retry.
+    /// A missing, dead or locked key agent all end in the same bare
+    /// `Permission denied (publickey)`, and so does a key the server refused. Only
+    /// the socket check tells them apart: with the socket missing or refusing it is
+    /// the key agent not being ready, on its own backoff; with the socket there it is
+    /// a refusal, on the slow retry.
     func testABarePublickeyDenialIsTheKeyAgentOnlyWhenItsSocketFailed() {
         for text in [
             "alec@nas: Permission denied (publickey).\r\n",

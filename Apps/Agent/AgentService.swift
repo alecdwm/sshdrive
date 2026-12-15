@@ -482,12 +482,14 @@ final class AgentService: NSObject, SSHDriveAgentProtocol {
     /// item that is not kept and skips the rest, "Don't Keep Downloaded" unpins every
     /// selected item that is kept - which is exactly `pin`/`unpin` semantics per item, so
     /// the same `applyPin` runs and `PinPolicy` decides which marker each one gets
-    /// (situations A, D, E for the first; B, C for the second). A mixed selection shows
-    /// both entries and each does its own half.
+    /// (`.plain`, `.exclusionRoot` and `.inheritingExclusion` for the first; `.pinRoot`
+    /// and `.inheritingPin` for the second). A mixed selection shows both entries and
+    /// each does its own half.
     ///
-    /// Finder has no output channel, so nothing is reported back beyond success; the
-    /// clearing of nested markers that invariant 2 does is silent here, which section
-    /// 7.1.1 accepts and `sshdrive pins` is the way to see.
+    /// Finder has no output channel, so nothing is reported back beyond success. A
+    /// change to a path's explicit state first deletes every explicit state beneath
+    /// it, and from Finder that clearing is silent; docs/design/pinning.md accepts
+    /// it, and `sshdrive pins` is the way to see it.
     func performAction(
         domainIdentifier: String, actionIdentifier: String, itemIdentifiers: [String],
         reply: @escaping (Error?) -> Void

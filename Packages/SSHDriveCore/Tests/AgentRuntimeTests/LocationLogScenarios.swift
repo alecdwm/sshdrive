@@ -10,8 +10,8 @@ import SSHProcess
 import Secrets
 import XCTest
 
-/// **N14** - every line the agent logs about a location names it, which is what
-/// `sshdrive logs <name>` finds it by (docs/design/cli.md, `LogQuery`).
+/// Every line the agent logs about a location names it, which is what `sshdrive logs
+/// <name>` finds it by (docs/design/cli.md, `LogQuery`).
 ///
 /// The named form narrows our half of the unified log to the lines that hold the
 /// location's identifier or its display name. A line logged while serving one location
@@ -29,7 +29,7 @@ import XCTest
 /// `os.Logger`, whose lines never reach a capture, so the check is the Linux build's.
 final class LocationLogScenarios: XCTestCase {
 
-    func testN14EveryLineAboutALocationNamesIt() async throws {
+    func testEveryLineAboutALocationNamesIt() async throws {
         #if canImport(os)
             throw XCTSkip("Log.* is os.Logger on Darwin, and its lines never reach a LogCapture")
         #else
@@ -37,7 +37,7 @@ final class LocationLogScenarios: XCTestCase {
             do {
                 try await Self.workload(harness)
             } catch {
-                XCTFail("N14: \(error)")
+                XCTFail("\(error)")
             }
             let identifier = harness.location.id
             // Read before the teardown, whose lines are the agent's exit.
@@ -47,7 +47,7 @@ final class LocationLogScenarios: XCTestCase {
             let unnamed = lines.filter { !LogQuery.shows($0, domainIdentifier: identifier) }
             XCTAssertEqual(
                 unnamed, [],
-                "N14: \(unnamed.count) of \(lines.count) line(s) about the location do not name it")
+                "\(unnamed.count) of \(lines.count) line(s) about the location do not name it")
 
             // The lines a save, a conflict copy, a connection and a change on the server
             // write are the ones this is about; a workload that stopped writing them would
@@ -59,7 +59,7 @@ final class LocationLogScenarios: XCTestCase {
                 "signalled", "keep docs -> pinned",
             ] {
                 XCTAssertTrue(
-                    lines.contains { $0.contains(kind) }, "N14: no line says \"\(kind)\"")
+                    lines.contains { $0.contains(kind) }, "no line says \"\(kind)\"")
             }
         #endif
     }
@@ -69,13 +69,13 @@ final class LocationLogScenarios: XCTestCase {
     /// a prompt, and a key-agent socket that refuses, which an `agentDependent` location's
     /// spawn checks first. The workload above writes none of them: the harness resolves
     /// from a table and depends on no key agent.
-    func testN14TheSSHLinesNameTheLocation() throws {
+    func testTheSSHLinesNameTheLocation() throws {
         #if canImport(os)
             throw XCTSkip("Log.* is os.Logger on Darwin, and its lines never reach a LogCapture")
         #else
             let identifier = UUID().uuidString
             let directory = FileManager.default.temporaryDirectory
-                .appendingPathComponent("n14-\(UUID().uuidString)")
+                .appendingPathComponent("log-\(UUID().uuidString)")
             try FileManager.default.createDirectory(
                 at: directory, withIntermediateDirectories: true)
             defer { try? FileManager.default.removeItem(at: directory) }
@@ -94,20 +94,20 @@ final class LocationLogScenarios: XCTestCase {
                 let slow = SSHGResolver(sshPath: silent.path, timeout: 0.2)
                 XCTAssertNil(slow.resolve(argv: ["ssh", "nas"], locationID: identifier))
                 let probe = IdentityAgentCheck.probe(notASocket.path, locationID: identifier)
-                XCTAssertTrue(probe.isTransientFailure, "N14: a regular file is no key agent")
+                XCTAssertTrue(probe.isTransientFailure, "a regular file is no key agent")
                 return capture.messages(category: Log.Category.ssh)
             }
 
             let unnamed = lines.filter { !LogQuery.shows($0, domainIdentifier: identifier) }
             XCTAssertEqual(
                 unnamed, [],
-                "N14: \(unnamed.count) of \(lines.count) ssh line(s) do not name the location")
+                "\(unnamed.count) of \(lines.count) ssh line(s) do not name the location")
             for kind in [
                 "ssh -G could not be started", "ssh -G did not finish within the deadline",
                 "identity agent socket",
             ] {
                 XCTAssertTrue(
-                    lines.contains { $0.contains(kind) }, "N14: no line says \"\(kind)\"")
+                    lines.contains { $0.contains(kind) }, "no line says \"\(kind)\"")
             }
         #endif
     }
@@ -115,7 +115,7 @@ final class LocationLogScenarios: XCTestCase {
     /// The location up to the helper's tier, and then what a user and the server do to it.
     private static func workload(_ harness: ResilienceHarness) async throws {
         let settled = try await harness.start()
-        XCTAssertTrue(settled, "N14: the location reached the helper's tier")
+        XCTAssertTrue(settled, "the location reached the helper's tier")
         let location = harness.location
         let runtime = try await harness.currentRuntime()
         let container = harness.base.container
@@ -123,7 +123,7 @@ final class LocationLogScenarios: XCTestCase {
         // A file opened in Finder.
         let notes = try await runtime.identifier(forPath: "notes.txt").identifier
         try await harness.perform("opening notes.txt") {
-            let url = container.appendingPathComponent("n14-fetched")
+            let url = container.appendingPathComponent("fetched")
             try Data().write(to: url)
             let handle = try FileHandle(forWritingTo: url)
             defer { try? handle.close() }
@@ -141,7 +141,7 @@ final class LocationLogScenarios: XCTestCase {
                 contents: try Self.contents("the local edit\n", in: container)
             ).evictAfterReply
         }
-        XCTAssertTrue(conflicted, "N14: the save left a conflict copy")
+        XCTAssertTrue(conflicted, "the save left a conflict copy")
         let replica = harness.replica
         let clock = harness.clock
         try await harness.perform("the conflict copy's signal and eviction") {
@@ -158,7 +158,7 @@ final class LocationLogScenarios: XCTestCase {
                 parentIdentifier: IndexWriter.rootIdentifier, filename: "new.txt",
                 isDirectory: false, symlinkTarget: nil, mayAlreadyExist: true,
                 contents: try Self.contents("new\n", in: container), transferID: "create")
-            return try XCTUnwrap(result.snapshot, "N14: new.txt was created").identifier
+            return try XCTUnwrap(result.snapshot, "new.txt was created").identifier
         }
         try await harness.perform("touching new.txt") {
             _ = try await runtime.modifyItem(
@@ -188,7 +188,7 @@ final class LocationLogScenarios: XCTestCase {
 
     /// A file holding `text`, opened for reading, as the extension hands contents over.
     private static func contents(_ text: String, in container: URL) throws -> FileHandle {
-        let url = container.appendingPathComponent("n14-\(UUID().uuidString)")
+        let url = container.appendingPathComponent("contents-\(UUID().uuidString)")
         try Data(text.utf8).write(to: url)
         return try FileHandle(forReadingFrom: url)
     }

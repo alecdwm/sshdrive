@@ -7,8 +7,8 @@ import XPCProtocols
 @testable import SSHProcess
 @testable import ServerModel
 
-/// Suite K: the `ssh` command lines, the master, the mux clients and the auth prompts,
-/// run against `FakeSSH` (`docs/design/testing.md`).
+/// The transport scenarios: the `ssh` command lines, the master, the mux clients and
+/// the auth prompts, run against `FakeSSH` (`docs/design/testing.md`).
 ///
 /// `SSHMaster` spawns the stub by the same `posix_spawn` and the same argv it spawns
 /// `/usr/bin/ssh` with, so `SSHInvocation`'s assembly, `ControlSocket`, `Spawn` and
@@ -69,15 +69,15 @@ final class TransportScenarios: XCTestCase {
         stub.directory.appendingPathComponent("ctl").path
     }
 
-    // MARK: - K1: ProxyCommand first, then the cancellation
+    // MARK: - ProxyCommand first, then the cancellation
 
-    /// **K1** (`SQ-038`): on OpenSSH 10.2p1, which the stub follows, `-o ProxyJump=none`
-    /// written **before** `-o ProxyCommand=…` silently discards the ProxyCommand -
-    /// readconf takes the first setting of the field and `ProxyJump none` marks it set -
-    /// and the master then resolves the inner hostname itself and dies `Could not resolve
-    /// hostname`. Both orders are run for real here, so the ordering rule is defended by
-    /// the failure it prevents and not by a comment.
-    func testK1_theProxyCommandIsWrittenFirstAndTheReversedOrderReallyDiscardsIt() async throws {
+    /// On OpenSSH 10.2p1, which the stub follows, `-o ProxyJump=none` written **before**
+    /// `-o ProxyCommand=…` silently discards the ProxyCommand - readconf takes the first
+    /// setting of the field and `ProxyJump none` marks it set - and the master then
+    /// resolves the inner hostname itself and dies `Could not resolve hostname`. Both
+    /// orders are run for real here, so the ordering rule is defended by the failure it
+    /// prevents and not by a comment.
+    func testTheProxyCommandIsWrittenFirstAndTheReversedOrderReallyDiscardsIt() async throws {
         let stub = try fakeSSH(.debian)
         let invocation = SSHCommandBuilder.master(
             target: SSHTarget(host: "deb", user: "alec"),
@@ -87,15 +87,15 @@ final class TransportScenarios: XCTestCase {
         XCTAssertNotNil(proxyIndex)
         XCTAssertNotNil(jumpIndex)
         XCTAssertLessThan(proxyIndex!, jumpIndex!,
-                          "SQ-038: the ProxyCommand must be written first")
+                          "the ProxyCommand must be written first")
 
         // The order we ship: the ProxyCommand really runs and the master comes up. The
         // master is `-N` with `ControlPersist=no`, so it stays in the foreground as our
-        // own child (SQ-041) and only its control socket says it authenticated.
+        // own child and only its control socket says it authenticated.
         let live = self.master(.debian, controlPath: controlPath(stub), proxyCommand: "/bin/true")
         try await live.connect()
         XCTAssertEqual(stub.proxyCommandsRun, ["/bin/true"],
-                       "SQ-038: with the right order the ProxyCommand is honoured")
+                       "with the right order the ProxyCommand is honoured")
         await live.shutdown()
 
         // The wrong order: readconf keeps `none` and discards the ProxyCommand outright.
@@ -110,19 +110,19 @@ final class TransportScenarios: XCTestCase {
         XCTAssertEqual(bad.exit.status, 255)
         let stderr = String(decoding: bad.stderr, as: UTF8.self)
         XCTAssertTrue(stderr.contains("Could not resolve hostname deb-inner"),
-                      "SQ-038: the master resolved the inner hostname itself and died")
+                      "the master resolved the inner hostname itself and died")
         XCTAssertEqual(stub.proxyCommandsRun.last, "discarded")
-        // And every line of it ends CRLF, which is `SQ-035`'s whole point.
-        XCTAssertTrue(stderr.contains("\r\n"), "SQ-035: ssh's stderr lines end CRLF")
+        // And every line of it ends CRLF, as every line of `ssh`'s stderr does.
+        XCTAssertTrue(stderr.contains("\r\n"), "ssh's stderr lines end CRLF")
     }
 
-    /// **K1** (`SQ-038`): `ssh` keeps the first value it is given for each keyword, on the
-    /// command line as in a config file, and `-p` and `-l` set the same fields as
-    /// `-o Port=` and `-o User=`. The stub keeps the first of each too, so an option a
-    /// location brings never outweighs the destination the agent writes ahead of it:
-    /// `ssh -G` of a location on port 2201 whose options say `Port=2222` resolves to 2201,
-    /// and a mux client's `BatchMode=yes` holds against a `BatchMode=no` after it.
-    func testK1_eachKeywordKeepsItsFirstValue() throws {
+    /// `ssh` keeps the first value it is given for each keyword, on the command line as in
+    /// a config file, and `-p` and `-l` set the same fields as `-o Port=` and `-o User=`.
+    /// The stub keeps the first of each too, so an option a location brings never
+    /// outweighs the destination the agent writes ahead of it: `ssh -G` of a location on
+    /// port 2201 whose options say `Port=2222` resolves to 2201, and a mux client's
+    /// `BatchMode=yes` holds against a `BatchMode=no` after it.
+    func testEachKeywordKeepsItsFirstValue() throws {
         let stub = try fakeSSH(.debian)
         func run(_ arguments: [String]) throws -> (exit: ProcessExit, stdout: Data, stderr: Data) {
             try Spawn.capture(
@@ -165,29 +165,28 @@ final class TransportScenarios: XCTestCase {
                 sshOptions: ["-o", "Port=2222", "-o", "User=bob"]),
             ignoringConfigFiles: false)
         let values = try resolved(location.arguments)
-        XCTAssertEqual(values["port"], "2201", "SQ-038: the agent's Port is written first")
+        XCTAssertEqual(values["port"], "2201", "the agent's Port is written first")
         XCTAssertEqual(values["user"], "alec")
 
         // A mux client whose socket is missing fails rather than falling back, because
-        // its `BatchMode=yes` is the first one (SQ-042).
+        // its `BatchMode=yes` is the first one.
         let mux = try run([
             "-F", "/dev/null", "-S", controlPath(stub), "-o", "BatchMode=yes",
             "-o", "BatchMode=no", "-o", "ProxyCommand=/usr/bin/false", "deb", "true",
         ])
         XCTAssertEqual(mux.exit.status, 255)
-        XCTAssertEqual(stub.unsupervisedFallbacks, [], "SQ-042: BatchMode=yes held")
+        XCTAssertEqual(stub.unsupervisedFallbacks, [], "BatchMode=yes held")
     }
 
-    /// **K1** (`SQ-038`): `ControlPersist` and `LogLevel` keep their first value too, and
-    /// the agent writes its own ahead of a location's options. The stub's `ssh -G` prints
-    /// neither keyword, so the master is run. With `ControlPersist=yes` and
-    /// `LogLevel=DEBUG3` in a location's options, the master the agent builds stays in the
-    /// foreground as our own child (`SQ-041`) and writes no `debug1:` line, and the
-    /// collect connection's `DEBUG1` holds against a `LogLevel=QUIET`, so it still prints
-    /// the server's identification string (`SQ-036`). Written ahead of ours, the same
-    /// options take effect: the master forks away and writes at debug level, and `QUIET`
-    /// hides the identification string.
-    func testK1_controlPersistAndLogLevelKeepTheirFirstValue() async throws {
+    /// `ControlPersist` and `LogLevel` keep their first value too, and the agent writes
+    /// its own ahead of a location's options. The stub's `ssh -G` prints neither keyword,
+    /// so the master is run. With `ControlPersist=yes` and `LogLevel=DEBUG3` in a
+    /// location's options, the master the agent builds stays in the foreground as our own
+    /// child and writes no `debug1:` line, and the collect connection's `DEBUG1` holds
+    /// against a `LogLevel=QUIET`, so it still prints the server's identification string.
+    /// Written ahead of ours, the same options take effect: the master forks away and
+    /// writes at debug level, and `QUIET` hides the identification string.
+    func testControlPersistAndLogLevelKeepTheirFirstValue() async throws {
         let stub = try fakeSSH(.debian)
         let options = ["-o", "ControlPersist=yes", "-o", "LogLevel=DEBUG3"]
         let environment = ProcessInfo.processInfo.environment.merging(["USER": "alec"]) { $1 }
@@ -207,7 +206,7 @@ final class TransportScenarios: XCTestCase {
                 + Array(masterLine(socket, options: [], logLevel: logLevel).dropFirst())
         }
         /// Runs a master command line until its socket is up and half a second after, by
-        /// when one that forks away has gone (`SQ-041`), and ends whatever it left.
+        /// when one that forks away has gone, and ends whatever it left.
         func run(_ arguments: [String], socket: String) async throws
             -> (stayed: Bool, stderr: String)
         {
@@ -234,16 +233,16 @@ final class TransportScenarios: XCTestCase {
         ] {
             let first = try XCTUnwrap(ours.firstIndex(of: agent))
             let second = try XCTUnwrap(ours.firstIndex(of: location))
-            XCTAssertLessThan(first, second, "SQ-038: \(agent) is written first")
+            XCTAssertLessThan(first, second, "\(agent) is written first")
         }
         let shipped = try await run(ours, socket: controlPath(stub) + "-ours")
-        XCTAssertTrue(shipped.stayed, "SQ-041: ControlPersist=no held, the master is our child")
+        XCTAssertTrue(shipped.stayed, "ControlPersist=no held, the master is our child")
         XCTAssertFalse(shipped.stderr.contains("debug1:"), "LogLevel=ERROR held")
 
         let reversed = try await run(
             optionsFirst(controlPath(stub) + "-reversed", options: options),
             socket: controlPath(stub) + "-reversed")
-        XCTAssertFalse(reversed.stayed, "SQ-041: ControlPersist=yes first forks the master away")
+        XCTAssertFalse(reversed.stayed, "ControlPersist=yes first forks the master away")
         XCTAssertTrue(reversed.stderr.contains("debug1:"), "LogLevel=DEBUG3 first is in force")
 
         let quiet = ["-o", "LogLevel=QUIET"]
@@ -252,7 +251,7 @@ final class TransportScenarios: XCTestCase {
             socket: controlPath(stub) + "-collect")
         XCTAssertTrue(
             collect.stderr.contains("remote software version"),
-            "SQ-036: the collect connection's DEBUG1 held against QUIET")
+            "the collect connection's DEBUG1 held against QUIET")
         let hidden = try await run(
             optionsFirst(controlPath(stub) + "-hidden", options: quiet, logLevel: "DEBUG1"),
             socket: controlPath(stub) + "-hidden")
@@ -261,44 +260,44 @@ final class TransportScenarios: XCTestCase {
             "QUIET first hides the identification string")
     }
 
-    /// **K11** (`SQ-035`): in Swift `"\r\n"` is one `Character`, so `split(separator:
-    /// "\n")` finds no separator in `ssh -v` output at all and the whole transcript is one
-    /// "line". The captured version became `Tailscale` followed by a hundred `debug1:`
-    /// lines, which `status` then printed. Line endings are normalised on **unicode
-    /// scalars** first, and this runs that on stderr a real process really wrote.
-    func testK11andK12_theIdentificationStringIsOneTokenOutOfCRLFStderr() async throws {
+    /// In Swift `"\r\n"` is one `Character`, so `split(separator: "\n")` finds no
+    /// separator in `ssh -v` output at all and the whole transcript is one "line". The
+    /// captured version became `Tailscale` followed by a hundred `debug1:` lines, which
+    /// `status` then printed. Line endings are normalised on **unicode scalars** first,
+    /// and this runs that on stderr a real process really wrote.
+    func testTheIdentificationStringIsOneTokenOutOfCRLFStderr() async throws {
         let stub = try fakeSSH(.tailscaleSSH)
         let path = controlPath(stub)
         let master = self.master(.tailscaleSSH, controlPath: path, capturesRemoteVersion: true)
         try await master.connect()
         let version = await master.remoteSoftwareVersion
         XCTAssertEqual(version, "Tailscale",
-                       "SQ-035/SQ-036: one token, not the whole transcript")
+                       "one token, not the whole transcript")
         let stderr = await master.lastStderr
         XCTAssertFalse(stderr.contains("debug1:"),
                        "the debug lines are stripped before anything else reads it")
         await master.shutdown()
     }
 
-    // MARK: - K2: %h/%p doubled once per level
+    // MARK: - %h/%p doubled once per level
 
-    /// **K2** (`SQ-039`, `SQ-040`): `ssh` percent-expands the **whole** `ProxyCommand`
-    /// before `/bin/sh -c` sees it, including the `%h:%p` belonging to a hop nested inside
-    /// it. Without the doubling, hop 1 dials the *destination's* host and port instead of
-    /// hop 2's - which is what the testbed measured as hop 2 talking to `inner` while
-    /// checking `bastion-b`'s host key. Every hop also carries `ControlPath=none`, because
-    /// `ControlMaster=no` alone still attaches to the config's socket.
-    func testK2_theNestedHopsPercentsAreDoubledOncePerLevel() async throws {
+    /// `ssh` percent-expands the **whole** `ProxyCommand` before `/bin/sh -c` sees it,
+    /// including the `%h:%p` belonging to a hop nested inside it. Without the doubling,
+    /// hop 1 dials the *destination's* host and port instead of hop 2's - which is what
+    /// the testbed measured as hop 2 talking to `inner` while checking `bastion-b`'s host
+    /// key. Every hop also carries `ControlPath=none`, because `ControlMaster=no` alone
+    /// still attaches to the config's socket.
+    func testTheNestedHopsPercentsAreDoubledOncePerLevel() async throws {
         let stub = try fakeSSH(.debian)
         let hops = [JumpHop(host: "bastion-a", user: "hop", port: 2210),
                     JumpHop(host: "bastion-b", user: "hop")]
         let chain = ProxyChainBuilder.proxyCommand(for: hops, identityAgentNone: true)
         let proxyCommand = try XCTUnwrap(chain)
         XCTAssertTrue(proxyCommand.contains("%%h:%%p"),
-                      "SQ-039: the inner hop's marker is doubled once for the level it sits below")
+                      "the inner hop's marker is doubled once for the level it sits below")
         XCTAssertEqual(
             proxyCommand.components(separatedBy: "ControlPath=none").count - 1, 2,
-            "SQ-040: ControlMaster=no alone is not enough - every hop carries ControlPath=none")
+            "ControlMaster=no alone is not enough - every hop carries ControlPath=none")
 
         let live = self.master(
             .debian.with(name: "inner", port: 2222), controlPath: controlPath(stub),
@@ -314,16 +313,16 @@ final class TransportScenarios: XCTestCase {
                       "the outermost hop dials the destination, which is right")
         XCTAssertTrue(
             targets.contains("bastion-b:22"),
-            "SQ-039: hop 1 dials **hop 2**, not the destination. Got \(targets)")
+            "hop 1 dials **hop 2**, not the destination. Got \(targets)")
         XCTAssertFalse(
             targets.filter { $0 == "inner:2222" }.count > 1,
-            "SQ-039: without the doubling both hops would dial the destination")
+            "without the doubling both hops would dial the destination")
     }
 
-    /// **K2** (`SQ-039`): the counter-example, run for real. A chain built without the
-    /// per-level doubling has hop 1 dialling the destination, which is the failure the
-    /// escaping exists to prevent.
-    func testK2_withoutTheDoublingHopOneDialsTheDestination() async throws {
+    /// The counter-example, run for real. A chain built without the per-level
+    /// doubling has hop 1 dialling the destination, which is the failure the escaping
+    /// exists to prevent.
+    func testWithoutTheDoublingHopOneDialsTheDestination() async throws {
         let stub = try fakeSSH(.debian)
         // A hand-built two-hop chain with the inner %h:%p left undoubled.
         let inner = ShellQuoting.commandLine(
@@ -344,18 +343,18 @@ final class TransportScenarios: XCTestCase {
         }
         XCTAssertEqual(
             targets.filter { $0 == "inner:2222" }.count, 2,
-            "SQ-039: undoubled, one expansion reaches both hops and hop 1 dials the destination")
+            "undoubled, one expansion reaches both hops and hop 1 dials the destination")
     }
 
-    // MARK: - K13 / K14: a dead master is not a refusal
+    // MARK: - A dead master is not a refusal
 
-    /// **K13 / K14** (`SQ-079`, `SQ-021`): a channel open that failed because the master
-    /// died is not distinguishable from a refused session by anything but the master.
-    /// A refusal `ssh` really prints, on a master that is still running, may be cached as
-    /// the location's channel budget; everything a dead master produces must not be - the
-    /// field failure was a location stuck at "MaxSessions 1, SFTP-only" against a healthy
-    /// server, across every restart, because nothing re-probes.
-    func testK13andK14_aDeadMasterIsNeverCachedAsAMaxSessionsBudget() async throws {
+    /// A channel open that failed because the master died is not distinguishable from a
+    /// refused session by anything but the master. A refusal `ssh` really prints, on a
+    /// master that is still running, may be cached as the location's channel budget;
+    /// everything a dead master produces must not be - the field failure was a location
+    /// stuck at "MaxSessions 1, SFTP-only" against a healthy server, across every
+    /// restart, because nothing re-probes.
+    func testADeadMasterIsNeverCachedAsAMaxSessionsBudget() async throws {
         let stub = try fakeSSH(.debianMaxSessions)
         let path = controlPath(stub)
         let master = self.master(.debianMaxSessions, controlPath: path)
@@ -371,17 +370,17 @@ final class TransportScenarios: XCTestCase {
                 readinessDeadline: 10)
             _ = try await master.openExecChannel(
                 script: RemoteScript(body: "printf '%s\\000' two"), readinessDeadline: 10)
-            XCTFail("SQ-021: MaxSessions 2 leaves exactly one spare channel")
+            XCTFail("MaxSessions 2 leaves exactly one spare channel")
         } catch let error as SSHProcessError {
             refusal = "\(error)"
             XCTAssertEqual(error.classification, .channelLimitReached,
-                           "SQ-021: a refused session is not 'master lost'")
+                           "a refused session is not 'master lost'")
         }
-        XCTAssertTrue(refusal.contains("session request failed"), "SQ-021: ssh's own wording")
+        XCTAssertTrue(refusal.contains("session request failed"), "ssh's own wording")
         XCTAssertEqual(
             ChannelProbeVerdict.classify(diagnostics: refusal, masterIsRunning: true),
             .sessionRefused,
-            "SQ-079: a refusal on a live master is a fact about the server and may be cached")
+            "a refusal on a live master is a fact about the server and may be cached")
         held?.close()
 
         // Now the master goes. The mux client's stderr is completely different, and
@@ -395,25 +394,27 @@ final class TransportScenarios: XCTestCase {
         } catch let error as SSHProcessError {
             deathDiagnostics = "\(error)"
             XCTAssertEqual(error.classification, .masterLost,
-                           "SQ-042: a mux client that never opened its channel is master lost")
+                           "a mux client that never opened its channel is master lost")
         }
-        XCTAssertTrue(deathDiagnostics.contains("Control socket connect"), "SQ-079")
+        XCTAssertTrue(
+            deathDiagnostics.contains("Control socket connect"),
+            "`ssh` words a master that has gone as a failed connect to the control socket")
         XCTAssertEqual(
             ChannelProbeVerdict.classify(diagnostics: deathDiagnostics, masterIsRunning: false),
             .connectionDied,
-            "SQ-079: nothing is recorded when the connection is what failed")
+            "nothing is recorded when the connection is what failed")
         // Even with the master wrongly believed alive, the wording alone is enough.
         XCTAssertEqual(
             ChannelProbeVerdict.classify(diagnostics: deathDiagnostics, masterIsRunning: true),
             .connectionDied)
     }
 
-    /// **N3 / J12** (`SQ-021`, `SQ-022`): the probe asks "may I hold three at once", and a
-    /// `MaxSessions 2` server leaves exactly one spare beside the metadata channel - so
-    /// the bulk channel is dropped and the spare is kept for exec, which the sweep, the
-    /// probe and the helper cannot share. With that one exec channel **held**, tier 2 has
-    /// nothing left, and `status` says so rather than the location retrying for ever.
-    func testN3andJ12_theSpareChannelIsSingularAndAHeldOneLeavesNothingForTierTwo() async throws {
+    /// The probe asks "may I hold three at once", and a `MaxSessions 2` server leaves
+    /// exactly one spare beside the metadata channel - so the bulk channel is dropped and
+    /// the spare is kept for exec, which the sweep, the probe and the helper cannot share.
+    /// With that one exec channel **held**, tier 2 has nothing left, and `status` says so
+    /// rather than the location retrying for ever.
+    func testTheSpareChannelIsSingularAndAHeldOneLeavesNothingForTierTwo() async throws {
         let stub = try fakeSSH(.debianMaxSessions)
         let path = controlPath(stub)
         let master = self.master(.debianMaxSessions, controlPath: path)
@@ -430,7 +431,7 @@ final class TransportScenarios: XCTestCase {
             _ = try await master.openExecChannel(
                 script: RemoteScript(body: "printf '%s\\000' helper", heartbeat: .standard),
                 readinessDeadline: 10)
-            XCTFail("SQ-021: there is exactly one spare and it is already held")
+            XCTFail("there is exactly one spare and it is already held")
         } catch let error as SSHProcessError {
             XCTAssertEqual(error.classification, .channelLimitReached)
         }
@@ -448,12 +449,12 @@ final class TransportScenarios: XCTestCase {
 
     // MARK: - The `add` flow's prompts
 
-    /// **K7 / K10** (`SQ-060`, `SQ-047`, `SQ-062`): the `add` flow against a server whose
-    /// password prompt strings are the captured OpenSSH 10.2 ones, **trailing spaces
-    /// included**. The host-key question arrives with `SSH_ASKPASS_PROMPT` unset, exactly
-    /// like a password, so classifying on the hint would answer a stored password to "Are
-    /// you sure you want to continue connecting"; the text is what decides.
-    func testK7andK10_theAddFlowsPromptsAreTheCapturedOpenSSHStrings() async throws {
+    /// The `add` flow against a server whose password prompt strings are the captured
+    /// OpenSSH 10.2 ones, **trailing spaces included**. The host-key question arrives
+    /// with `SSH_ASKPASS_PROMPT` unset, exactly like a password, so classifying on the
+    /// hint would answer a stored password to "Are you sure you want to continue
+    /// connecting"; the text is what decides.
+    func testTheAddFlowsPromptsAreTheCapturedOpenSSHStrings() async throws {
         let stub = try fakeSSH(.debianPassword, hostKeyKnown: false)
         let askpass = try stub.makeAskpass(answers: [
             (match: "continue connecting", answer: "yes"),
@@ -471,17 +472,17 @@ final class TransportScenarios: XCTestCase {
         let prompts = stub.askpassPrompts
         XCTAssertEqual(prompts.count, 2, "one host-key question, then one password")
 
-        // SQ-047: the host-key question carries no hint.
+        // The host-key question carries no hint.
         XCTAssertTrue(prompts[0].prompt.hasSuffix(
             "Are you sure you want to continue connecting (yes/no/[fingerprint])? "),
-            "SQ-060: the exact wording, trailing space included")
-        XCTAssertEqual(prompts[0].hint, "", "SQ-047: SSH_ASKPASS_PROMPT is unset for it")
+            "the exact wording, trailing space included")
+        XCTAssertEqual(prompts[0].hint, "", "SSH_ASKPASS_PROMPT is unset for it")
         XCTAssertEqual(
             AskpassPromptClassifier.classify(prompt: prompts[0].prompt, promptKind: prompts[0].hint),
             .confirmation(question: prompts[0].prompt, isHostKey: true),
             "the text is what classifies it, never the hint")
 
-        // SQ-060: `<user>@<host>'s password: `.
+        // `<user>@<host>'s password: `.
         XCTAssertEqual(prompts[1].prompt,
                        OpenSSHPrompts.password(
                         user: "alec", host: hostName(ServerProfile.debianPassword)))
@@ -489,12 +490,12 @@ final class TransportScenarios: XCTestCase {
         XCTAssertEqual(
             AskpassPromptClassifier.classify(prompt: prompts[1].prompt, promptKind: prompts[1].hint),
             .password(promptUser: "alec", promptHost: hostName(ServerProfile.debianPassword)),
-            "SQ-060: and the password prompt names the account the keychain keys on")
+            "and the password prompt names the account the keychain keys on")
     }
 
-    /// **K7** (`SQ-062`): a keyboard-interactive password reaches askpass as
-    /// `(<user>@<host>) Password: ` and is stored under the same key as a plain password.
-    func testK7_keyboardInteractiveHasItsOwnPromptShapeAndTheSameKeychainKey() async throws {
+    /// A keyboard-interactive password reaches askpass as `(<user>@<host>) Password: `
+    /// and is stored under the same key as a plain password.
+    func testKeyboardInteractiveHasItsOwnPromptShapeAndTheSameKeychainKey() async throws {
         let stub = try fakeSSH(.debianKbdInt)
         let askpass = try stub.makeAskpass(answers: [(match: "Password:", answer: "testbed-password")])
         let master = self.master(
@@ -508,15 +509,15 @@ final class TransportScenarios: XCTestCase {
         XCTAssertEqual(prompts.first?.prompt,
                        OpenSSHPrompts.keyboardInteractive(
                         user: "kbd", host: hostName(ServerProfile.debianKbdInt)),
-                       "SQ-062: `(<user>@<host>) Password: `")
+                       "`(<user>@<host>) Password: `")
     }
 
-    /// **K9** (`SQ-052`): a wrong password, a missing key agent, a dead one and a *locked*
-    /// one all produce the same bare `Permission denied (publickey,password).` at
-    /// `LogLevel=ERROR` - so stderr distinguishes no key-agent state and the pre-spawn
-    /// socket probe is the only signal there is. The classification is an authentication
-    /// stop either way, which is what keeps a stale password out of a `fail2ban` ban.
-    func testK9_aWrongPasswordIsTheSameSentenceAsEveryKeyAgentStateAndStopsReconnection()
+    /// A wrong password, a missing key agent, a dead one and a *locked* one all produce
+    /// the same bare `Permission denied (publickey,password).` at `LogLevel=ERROR` - so
+    /// stderr distinguishes no key-agent state and the pre-spawn socket probe is the only
+    /// signal there is. The classification is an authentication stop either way, which is
+    /// what keeps a stale password out of a `fail2ban` ban.
+    func testAWrongPasswordIsTheSameSentenceAsEveryKeyAgentStateAndStopsReconnection()
         async throws
     {
         let stub = try fakeSSH(.debianPassword)
@@ -533,17 +534,17 @@ final class TransportScenarios: XCTestCase {
             XCTAssertEqual(error.classification, .authenticationFailed)
         }
         let stderr = await master.lastStderr
-        XCTAssertTrue(stderr.contains(OpenSSHPrompts.permissionDenied), "SQ-052: the bare sentence")
+        XCTAssertTrue(stderr.contains(OpenSSHPrompts.permissionDenied), "the bare sentence")
         let classification = await master.lastClassification
         XCTAssertEqual(classification?.stopsReconnection, true,
                        "docs/design/ssh.md: a stale password retried every minute is a ban within the hour")
     }
 
-    /// **K10** (`SQ-041`, docs/design/secrets.md): the authentication deadline is signalled by the
-    /// control socket appearing, and it is the *whole* budget - the 15 s `ConnectTimeout`
-    /// is contained in it, never added. A master that never authenticates inside it is
+    /// The authentication deadline (docs/design/secrets.md) is signalled by the control
+    /// socket appearing, and it is the *whole* budget - the 15 s `ConnectTimeout` is
+    /// contained in it, never added. A master that never authenticates inside it is
     /// stopped, and for a first-pass location that stop is transient, not an auth refusal.
-    func testK10_theAuthenticationDeadlineIsTheControlSocketsAppearance() async throws {
+    func testTheAuthenticationDeadlineIsTheControlSocketsAppearance() async throws {
         let stub = try fakeSSH(.debian, authenticationDelay: 30)
         var environment = ProcessInfo.processInfo.environment
         environment["USER"] = "alec"
@@ -568,7 +569,7 @@ final class TransportScenarios: XCTestCase {
 }
 
 /// The two-line reader every exec-channel test needs. Every read has a deadline, harnesses
-/// included: `bashbg` never sends EOF (`SQ-016`).
+/// included: `bashbg` never sends EOF.
 enum Testbedish {
     static func read(_ channel: ExecChannel, timeout: TimeInterval = 15) async throws -> Data {
         var out = Data()

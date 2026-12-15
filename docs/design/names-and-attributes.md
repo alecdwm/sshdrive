@@ -37,8 +37,10 @@ a listing's XPC pages ([the File Provider extension](extension.md)) cut, in the 
 reported them, so two listings of an untouched directory agree.
 
 Left to itself the system copes: it renames the older item in its replica to `<name> 2.<ext>`
-and reports nothing back (`MQ-016`). The server is untouched, but the user sees a name the server
-does not have, which is why SSH Drive hides one instead.
+and reports nothing back
+([measured](../quirks/macos.md#case-collision-is-renamed-on-the-replica-only)). The server is
+untouched, but the user sees a name the server does not have, which is why SSH Drive hides
+one instead.
 
 ### Names that are not UTF-8
 
@@ -83,9 +85,9 @@ Without `.userExecutable`, a script or binary fetched from the server arrives no
 the upload side ([writes](writes.md)) would faithfully send it back as `0644`.
 
 In the other direction, a `modifyItem` whose `changedFields` contains `.fileSystemFlags` (a
-`chmod +x` inside the mount, `MQ-047`) sets or clears the execute bits with `setstat` and
-re-records the mode. Read and write bits are never changed that way; `allowsWriting` already
-expresses them.
+`chmod +x` inside the mount, [measured](../quirks/macos.md#chmod-is-file-system-flags)) sets or
+clears the execute bits with `setstat` and re-records the mode. Read and write bits are never
+changed that way; `allowsWriting` already expresses them.
 
 ### ACLs and the `permissions` setting
 
@@ -112,34 +114,40 @@ A delete in the mount deletes on the server. This is honest for a remote filesys
 inventing a server-side trash other SFTP clients would not understand.
 
 - **`allowsTrashing` is never set.** Finder still labels the contextual-menu route **"Move to
-  Bin"**; the File menu carries both "Move to Bin" and "Delete Immediately…" (`MQ-058`).
+  Bin"**; the File menu carries both "Move to Bin" and "Delete Immediately…"
+  ([measured](../quirks/macos.md#move-to-bin-is-offered-without-allows-trashing)).
 - **Finder's own alert is what makes it honest.** It asks *"Are you sure you want to delete
   “<name>”?"* over *"This item will be deleted immediately. You can't undo this action."* with a
   **Delete** button, then calls `deleteItem`. The strings are Finder's own MT16/MT18/AL7.
   `NSExtensionFileProviderAllowsSystemDeleteAlerts = 0` would suppress that alert for a provider
   drawing its own; we want Finder's, so it stays unset.
 - **The domain is added with `supportsSyncingTrash = false`.** `allowsTrashing` only governs whether
-  an *item* may be trashed, and the domain property defaults to YES (`MQ-008`).
+  an *item* may be trashed, and the domain property defaults to YES
+  ([measured](../quirks/macos.md#supports-syncing-trash-defaults-yes)).
 - **`enumerator(for: .trashContainer)` answers `NSFeatureUnsupportedError` from
   `NSCocoaErrorDomain`,** as the header prescribes for a provider without a trash; the system then
-  gives up after two attempts (`MQ-010`). Answering `.noSuchItem` instead tells the system its own
-  trash container was deleted: it re-materializes and re-asks about once a second for ever,
-  hanging anything that `stat`s `.Trash` in the mount (`MQ-009`).
+  gives up after two attempts
+  ([measured](../quirks/macos.md#feature-unsupported-retires-the-trash)). Answering `.noSuchItem`
+  instead tells the system its own trash container was deleted: it re-materializes and re-asks about
+  once a second for ever, hanging anything that `stat`s `.Trash` in the mount
+  ([measured](../quirks/macos.md#no-such-item-on-the-trash-loops-for-ever)).
 
 ## Extended attributes stay local
 
 Any xattr the system sends in `modifyItem` (`changedFields` contains `.extendedAttributes`) is
 stored in the index row and returned on every item. Nothing is sent to the server.
 
-- They survive an eviction: the framework treats xattrs as metadata, not content, and keeps them
-  on a dataless file (`MQ-045`).
+- They survive an eviction: the framework treats xattrs as metadata, not content, and keeps them on
+  a dataless file ([measured](../quirks/macos.md#xattrs-survive-an-eviction)).
 - They are lost if the remote item is deleted or the index is rebuilt, which `sshdrive status` does
   not need to mention.
 - **The system chooses what we see.** It decides which xattrs are syncable, largely by name: one
   written with `XATTR_FLAG_SYNCABLE` arrives; an ordinary name does not, and stays in the replica
-  without the extension being told (`MQ-044`). An extension widens the set with
-  `NSExtensionFileProviderAdditionalSyncableExtendedAttributes` in its Info.plist. Whatever we do
-  not ask for still works for the user; it is local to this Mac and outside our index.
+  without the extension being told
+  ([measured](../quirks/macos.md#only-syncable-xattrs-reach-the-extension)). An extension widens
+  the set with `NSExtensionFileProviderAdditionalSyncableExtendedAttributes` in its Info.plist.
+  Whatever we do not ask for still works for the user; it is local to this Mac and outside
+  our index.
 
 ### Finder tags
 
@@ -149,26 +157,32 @@ are deliberately excluded from `extendedAttributes`: tags reach a provider as th
 
 - **A tag change** is one `modifyItem` with `changedFields = 0x10` (`NSFileProviderItemTagData`), an
   empty `extendedAttributes`, and a `tagData` that is an `NSKeyedArchiver` archive, not the property
-  list the xattr holds (`MQ-042`). It is stored and served opaquely and never parsed.
+  list the xattr holds ([measured](../quirks/macos.md#tags-arrive-as-tag-data)). It is stored and
+  served opaquely and never parsed.
 - **Tags are stored like xattrs,** in the row and hashed into the metadata version, but served
   through `tagData`.
 - **An item must return its `tagData`.** The system rebuilds the tags xattr from it on every update,
-  so an item that returns none loses the user's tags on the next re-download (`MQ-043`).
+  so an item that returns none loses the user's tags on the next re-download
+  ([measured](../quirks/macos.md#tags-are-wiped-on-re-download)).
 - **The system asks once,** even when the reply carries the metadata version the item already had,
-  so there is no retry loop to prevent (`MQ-079`). The xattr hash exists for the other direction:
-  it is the only thing that moves an item's version when the *agent* changes the stored blob, as a
-  restore from the index backup does ([the index](item-index.md#restore)). Without it the system
-  would never re-read the item and would keep serving tags that are no longer there.
+  so there is no retry loop to prevent
+  ([measured](../quirks/macos.md#a-frozen-metadata-version-still-ends-the-modify)). The xattr hash
+  exists for the other direction: it is the only thing that moves an item's version when the *agent*
+  changes the stored blob, as a restore from the index backup does ([the
+  index](item-index.md#restore)). Without it the system would never re-read the item and would keep
+  serving tags that are no longer there.
 
 !!! warning "The xattr blob is JSON with sorted keys"
     `JSONEncoder` promises no key order without `.sortedKeys`, so the same attributes encode to two
     different byte strings within one process, the hash moves on its own, and the system re-reads
-    every item the agent holds for nothing (gotcha 67).
+    every item the agent holds for nothing.
 
 ## `.DS_Store` is swallowed {#ds-store}
 
 A `.DS_Store` written into the mount never reaches the extension: the system keeps it in the
-replica and never asks anyone to upload it (`MQ-046`). The server stays clean for free.
+replica and never asks anyone to upload it
+([measured](../quirks/macos.md#ds-store-never-reaches-the-extension)). The server stays clean
+for free.
 
 SSH Drive still has a path for it, because the exclusion is the system's choice rather than a
 contract, and any other writer of a `.DS_Store` would take that path:

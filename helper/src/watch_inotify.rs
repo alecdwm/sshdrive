@@ -48,17 +48,17 @@ pub struct Watcher {
     /// A `MOVED_FROM` waiting for its `MOVED_TO`, by cookie.
     pending_moves: HashMap<u32, Vec<u8>>,
     /// Directories a watch was refused on for want of permission or of watches, tried
-    /// again every `RETRY_INTERVAL` until the root set changes (`SQ-091`, `SQ-092`).
+    /// again every `RETRY_INTERVAL` until the root set changes.
     refused: BTreeSet<Vec<u8>>,
     /// A watch was refused for want of watches or of kernel memory since the retry pass
     /// began, and the rest of the pass would be refused the same way.
     exhausted: bool,
     /// Watched directories owed a `rescan`, by watch descriptor, each reported once the
-    /// account can read and search it (`SQ-091`): one an event arrived in while the
-    /// account could not, one that gained its watch before the account could, and one the
-    /// walk of a directory that appeared inside a recursive root could not read. The
-    /// agent learns what such a directory holds only by listing it, and until then a
-    /// listing fails, or leaves out every entry it cannot `lstat`.
+    /// account can read and search it: one an event arrived in while the account could
+    /// not, one that gained its watch before the account could, and one the walk of a
+    /// directory that appeared inside a recursive root could not read. The agent learns
+    /// what such a directory holds only by listing it, and until then a listing fails, or
+    /// leaves out every entry it cannot `lstat`.
     owed: BTreeMap<i32, Vec<u8>>,
     /// Whether the account can read and search each directory asked about in this poll.
     accessible: HashMap<Vec<u8>, bool>,
@@ -156,11 +156,10 @@ impl Watcher {
                 // A watch refused for want of permission or of watches is tried again
                 // until it can be had (`retry`), with one complaint when it is first
                 // refused, not one a try. EACCES is a directory the account cannot read,
-                // or cannot reach for want of search permission above it (`SQ-091`);
-                // ENOSPC is `max_user_watches`, a limit per user that other programs'
-                // watches count against too, and ENOMEM the kernel's memory for them
-                // (`SQ-092`). Until then the agent is told to sweep, because the watch
-                // set is incomplete.
+                // or cannot reach for want of search permission above it; ENOSPC is
+                // `max_user_watches`, a limit per user that other programs' watches
+                // count against too, and ENOMEM the kernel's memory for them. Until then
+                // the agent is told to sweep, because the watch set is incomplete.
                 let reason = match error.raw_os_error() {
                     Some(libc::EACCES) => error.to_string(),
                     Some(libc::ENOSPC) => {
@@ -250,15 +249,15 @@ impl Watcher {
         }
     }
 
-    /// Tries again every directory refused a watch and every directory owed a `rescan`
-    /// (`SQ-091`, `SQ-092`). A refused directory that can be watched now is, with
-    /// everything under it a recursive watch reaches, and each directory that gains a
-    /// watch is reported as `rescan`, or owed one while the account cannot read and
-    /// search it: nothing saw what changed in it while it had none. An owed directory is
-    /// reported once the account can read and search it. One that has gone is dropped,
-    /// since the watch on the directory it sat in reports that. The pass ends at the
-    /// first watch refused for want of watches, and a directory is walked only once its
-    /// own watch is in place, so a retry that cannot succeed costs next to nothing.
+    /// Tries again every directory refused a watch and every directory owed a `rescan`.
+    /// A refused directory that can be watched now is, with everything under it a
+    /// recursive watch reaches, and each directory that gains a watch is reported as
+    /// `rescan`, or owed one while the account cannot read and search it: nothing saw
+    /// what changed in it while it had none. An owed directory is reported once the
+    /// account can read and search it. One that has gone is dropped, since the watch on
+    /// the directory it sat in reports that. The pass ends at the first watch refused
+    /// for want of watches, and a directory is walked only once its own watch is in
+    /// place, so a retry that cannot succeed costs next to nothing.
     fn retry(&mut self, out: &mut Coalescer, tick: &mut dyn FnMut()) {
         self.retry_at = Instant::now() + walk::RETRY_INTERVAL;
         self.exhausted = false;
@@ -731,7 +730,7 @@ mod tests {
         assert_eq!(seen, vec![("delete".to_string(), "pin/raw".to_string())]);
     }
 
-    // J17: a root whose parent is not watched, deleted or renamed on the server.
+    // A root whose parent is not watched, deleted or renamed on the server.
 
     /// Two roots two levels down in a directory nothing watches, as a pinned directory
     /// and an opened one are: the root's own watch is the only one that sees it go.
@@ -792,8 +791,8 @@ mod tests {
         assert!(!seen.iter().any(|(op, _)| op == "root_gone"), "{seen:?}");
     }
 
-    /// SQ-091: inotify reads no directory to say what changed in it. A watched directory
-    /// that loses read or search permission keeps its watch, and the watch on its parent
+    /// inotify reads no directory to say what changed in it. A watched directory that
+    /// loses read or search permission keeps its watch, and the watch on its parent
     /// reports the mode change; nothing in it is reported deleted, and a change inside it
     /// is still reported as the kernel saw it.
     #[test]
@@ -848,8 +847,8 @@ mod tests {
         assert_eq!(reasons, vec!["could not watch docs/locked: Permission denied (os error 13)".to_string()]);
     }
 
-    // SQ-091: what changed in a directory while it could not be watched, or read, is
-    // listed once it can be.
+    // What changed in a directory while it could not be watched, or read, is listed
+    // once it can be.
 
     /// A directory without read permission when the root set arrives gets no watch. It
     /// is tried again, quietly, and once its mode is back it is watched with the
@@ -930,7 +929,7 @@ mod tests {
         assert_eq!(ops(&drain_retrying(&mut watcher)), vec![pair("rescan", "docs/sub")]);
     }
 
-    // J24: a directory whose open is refused where `access(2)` grants it (SQ-094).
+    // A directory whose open is refused where `access(2)` grants it.
 
     /// Has Landlock refuse every open of a directory on the calling thread from now on,
     /// and nothing else. Any process may do this to itself, it reaches no other thread,
@@ -998,8 +997,8 @@ mod tests {
         assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once");
     }
 
-    // J25: a directory that appears inside a recursive root where the account cannot
-    // list it (SQ-091).
+    // A directory that appears inside a recursive root where the account cannot
+    // list it.
 
     /// `x` is moved into the pinned `docs` holding `a.txt` and `inner`, which holds
     /// `b.txt`, and the account can read each of the two directories and search neither.
@@ -1036,7 +1035,7 @@ mod tests {
         assert!(ops(&drain_retrying(&mut watcher)).is_empty(), "once each");
     }
 
-    // SQ-092: a watch refused for want of watches is tried again as watches come free.
+    // A watch refused for want of watches is tried again as watches come free.
 
     /// Past `max_user_watches` a watch is refused with `ENOSPC`, complained about once
     /// and tried again quietly, the retry stopping at the first refusal. A watched

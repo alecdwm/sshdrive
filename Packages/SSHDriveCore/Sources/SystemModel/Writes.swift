@@ -3,10 +3,10 @@ import ProviderCore
 
 /// What the system is holding for us, and how it re-offers it.
 ///
-/// Offline writes just queue (docs/design/offline.md), and this is the queue: the user's
-/// write lands in the replica at once, the provider is asked afterwards, and a
-/// failure is re-offered **for ever** on the measured backoff (`MQ-035`), each retry on a
-/// freshly launched instance (`MQ-003`).
+/// Offline writes just queue (docs/design/offline.md), and this is the queue: the
+/// user's write lands in the replica at once, the provider is asked afterwards, and a
+/// failure is re-offered **for ever** on the measured backoff, each retry on a freshly
+/// launched instance.
 public struct PendingWrite: Equatable, Sendable {
     public enum Kind: Equatable, Sendable {
         case create
@@ -24,15 +24,15 @@ public struct PendingWrite: Equatable, Sendable {
     public var attempts = 0
     public var nextAttemptAt: Double = 0
     public var lastFailure: ProviderFailure?
-    /// `MQ-014`: a create being retried because the name is taken is **not** in the set
+    /// A create being retried because the name is taken is **not** in the set
     /// `enumeratorForPendingItems` lists. The caller was told it succeeded and there is no
     /// alert anywhere; the only trace is the retry.
     public var isCollisionRetry = false
 }
 
-/// One item of the set `enumeratorForPendingItems()` lists (`MQ-086`): an upload carries
-/// the item's `uploadingError`, and a download carries no error, which is all a held
-/// listing reports (`MQ-088`).
+/// One item of the set `enumeratorForPendingItems()` lists: an upload carries the
+/// item's `uploadingError`, and a download carries no error, which is all a held
+/// listing reports.
 public struct PendingSetItem: Equatable, Sendable {
     public var identifier: ProviderItemIdentifier
     public var isUploading: Bool
@@ -66,12 +66,12 @@ extension ModelDomain {
 
     // MARK: What a scenario reads
 
-    /// The set the system's own pending-items enumerator lists. `MQ-014` keeps a
-    /// collision-retried create out of it, which is why a standing `.filenameCollision`
-    /// is invisible to everything except the retry counter. What is held after failing
-    /// `.cannotSynchronize` is in it (`MQ-087`): a write as an upload with its error, and
-    /// a listing as a download with none (`MQ-088`). confidence: measured on 27.2 alone,
-    /// for a save and a listing.
+    /// The set the system's own pending-items enumerator lists. A create retried for a
+    /// `.filenameCollision` is not in it (measured on macOS 26.4, 2026-09-04), which is
+    /// why a standing `.filenameCollision` is invisible to everything except the retry
+    /// counter. What is held after failing `.cannotSynchronize` is in it: a write as an
+    /// upload with its error, and a listing as a download with none. confidence: measured
+    /// on macOS 27.2 alone (2026-12-08), for a save and a listing.
     public var pendingItems: [PendingSetItem] {
         let upload = { (write: PendingWrite) in
             PendingSetItem(
@@ -95,7 +95,8 @@ extension ModelDomain {
     }
 
     /// The intervals between successive offers of one write, which is the measured
-    /// schedule of `MQ-035` (or `MQ-014`) and nothing else.
+    /// schedule of a queued write (or of a `.filenameCollision` create) and
+    /// nothing else.
     public func retryIntervals(ofSequence sequence: Int) -> [Double] {
         let times = offers(ofSequence: sequence).map(\.at)
         return zip(times.dropFirst(), times).map { ($0 - $1) }
@@ -124,8 +125,8 @@ extension ModelDomain {
 
     /// One offer of one queued write.
     ///
-    /// `MQ-003`: every retry arrives on a **freshly launched instance**, which is why an
-    /// extension may not carry anything it learned into the next attempt.
+    /// Every retry arrives on a **freshly launched instance**, which is why an extension
+    /// may not carry anything it learned into the next attempt.
     func offer(sequence: Int) {
         guard let index = queued.firstIndex(where: { $0.sequence == sequence }) else { return }
         var write = queued[index]
@@ -152,8 +153,8 @@ extension ModelDomain {
                 .modifyItem(
                     identifier: write.identifier.rawValue,
                     changedFields: write.changedFields.rawValue, attempt: attempt))
-            // `MQ-092`: a content change comes with a contents URL the extension can open,
-            // and a change to metadata alone without one.
+            // A content change comes with a contents URL the extension can open, and a
+            // change to metadata alone without one.
             let contents =
                 write.changedFields.contains(.contents) ? openContents(of: write.identifier) : nil
             var changes = write.changes
@@ -211,12 +212,12 @@ extension ModelDomain {
                 filename: write.filename, instance: instancesLaunched, failure: failure))
     }
 
-    /// A create's answer (`MQ-089`). A returned item replaces the one on disk, and with
-    /// `shouldFetchContent` the system fetches the item's content straight after. No item
-    /// and no error removes the item from disk, a directory with all it holds; the
-    /// extension answers that only for an item offered with `mayAlreadyExist`, and the
-    /// reply was measured for a reimported dataless file. confidence: measured on 27.2
-    /// alone.
+    /// A create's answer. A returned item replaces the one on disk, and with
+    /// `shouldFetchContent` the system fetches the item's content straight after. No
+    /// item and no error removes the item from disk, a directory with all it holds;
+    /// the extension answers that only for an item offered with `mayAlreadyExist`, and
+    /// the reply was measured for a reimported dataless file. confidence: measured on
+    /// 27.2 alone.
     private func finish(
         sequence: Int, attempt: Int, created: Result<CreatedItem, ProviderFailure>
     ) {
@@ -262,10 +263,10 @@ extension ModelDomain {
         }
     }
 
-    /// `MQ-013`: the system **believes whatever version the reply carries**. It records
-    /// it, marks the item most-recent-version-downloaded, sets no conflict flag, never
-    /// re-fetches and never re-offers - so a reply that names the remote version leaves
-    /// the replica holding the *local* bytes under it until something evicts.
+    /// The system **believes whatever version the reply carries**. It records it, marks
+    /// the item most-recent-version-downloaded, sets no conflict flag, never re-fetches
+    /// and never re-offers - so a reply that names the remote version leaves the
+    /// replica holding the *local* bytes under it until something evicts.
     private func apply(reply view: ItemView, to write: PendingWrite) {
         if write.kind == .create {
             replica.reidentify(from: write.identifier, to: view.identifier)
@@ -277,9 +278,9 @@ extension ModelDomain {
             item.uploadingErrorCode = nil
         }
         if write.kind == .modify {
-            // `MQ-017`: an `evictItem` issued straight after this reply is refused -2008,
-            // because the system is still finishing the modification it has just been
-            // told about. The first retry has always been enough.
+            // An `evictItem` issued straight after this reply is refused -2008, because
+            // the system is still finishing the modification it has just been told about.
+            // The first retry has always been enough.
             settlingAfterModify.insert(view.identifier)
         }
         if write.kind == .create { reimportAnswered(write, as: view.identifier) }
@@ -291,17 +292,17 @@ extension ModelDomain {
         write.lastFailure = failure
         switch failure {
         case .filenameCollision:
-            // `MQ-014`: retried for ever with no alert, on the measured backoff, and the
+            // Retried for ever with no alert, on the measured backoff, and the
             // pending-items enumerator stays empty. Nothing tells the user; nothing gives
-            // up. That is why a standing `.filenameCollision` is forbidden by `D3`.
+            // up. That is why the scenarios forbid a standing `.filenameCollision`.
             write.isCollisionRetry = true
             queued[index] = write
             reschedule(write, schedule: quirks.durations(.filenameCollisionRetrySchedule))
         case .noSuchItem where write.kind == .modify:
-            // `MQ-080`: the system does not lose a pending edit on an item we
-            // report deleted - it re-offers it as a **createItem** of the same name,
-            // which then collides with the path that is still there, for ever. `D5`'s
-            // mass-deletion guard exists because of this.
+            // The system does not lose a pending edit on an item we report deleted -
+            // it re-offers it as a **createItem** of the same name, which then
+            // collides with the path that is still there, for ever. The mass-deletion
+            // guard holds the deletion of a pending item because of this.
             queued.remove(at: index)
             let local = replica.item(write.identifier)
             let parent = local?.parentIdentifier ?? .rootContainer
@@ -313,19 +314,19 @@ extension ModelDomain {
                         parentIdentifier: parent, filename: write.filename,
                         isDirectory: false, isSymlink: false)))
         case .serverUnreachable, .notAuthenticated, .insufficientQuota:
-            // `MQ-035`: re-offered for ever on the doubling backoff, no ceiling in sight.
+            // Re-offered for ever on the doubling backoff, no ceiling in sight.
             replica.mutate(write.identifier) { $0.uploadingErrorCode = failure.appleErrorCode }
             queued[index] = write
             reschedule(write, schedule: quirks.durations(.queuedWriteRetrySchedule))
         default:
             // Everything else leaves the item where it is and surfaces as the item's
-            // `uploadingError` and nowhere else (`MQ-078`): `ln -s` exited 0, the file is
-            // in the mount, and only `sshdrive status` can say why it is not on the
-            // server. Nothing re-offers it on a schedule. A `.cannotSynchronize` is held,
-            // not dropped: `signalErrorResolved(.cannotSynchronize)` retries it, once
-            // (`MQ-087`). confidence: that hold was measured on 27.2 only, against a
-            // `modifyItem` and a `createItem` refused by a read-only directory, and the
-            // header documents it for both.
+            // `uploadingError` and nowhere else: `ln -s` exited 0, the file is in the
+            // mount, and only `sshdrive status` can say why it is not on the server.
+            // Nothing re-offers it on a schedule. A `.cannotSynchronize` is held, not
+            // dropped: `signalErrorResolved(.cannotSynchronize)` retries it, once.
+            // confidence: that hold was measured on 27.2 only, against a `modifyItem` and
+            // a `createItem` refused by a read-only directory, and the header documents
+            // it for both.
             replica.mutate(write.identifier) { $0.uploadingErrorCode = failure.appleErrorCode }
             queued.remove(at: index)
             if failure == .cannotSynchronize, quirks.bool(.cannotSynchronizeIsHeldUntilSignalled) {
@@ -350,11 +351,11 @@ extension ModelDomain {
         clock.schedule(after: delay) { [weak self] in self?.offer(sequence: write.sequence) }
     }
 
-    /// `MQ-087`: `signalErrorResolved(.cannotSynchronize)` retries every write and every
-    /// listing held after failing with it, once each, 15-66 ms after the call (`MQ-088`;
-    /// the model retries at the slowest of those). One that fails again is held again,
-    /// and the next signal retries it once more however often it has failed. confidence:
-    /// measured on 27.2 alone.
+    /// `signalErrorResolved(.cannotSynchronize)` retries every write and every listing
+    /// held after failing with it, once each, 15-66 ms after the call (the model retries
+    /// at the slowest of those). One that fails again is held again, and the next signal
+    /// retries it once more however often it has failed. confidence: measured on macOS
+    /// 27.2 alone, 2026-12-08 and 2026-12-09.
     func retryHeldOperationsAfterErrorResolved() {
         let delay = quirks.duration(.cannotSynchronizeRetryDelay)
         let writes = throttledWrites
@@ -369,8 +370,8 @@ extension ModelDomain {
         clock.drain()
     }
 
-    /// `MQ-037`: `signalErrorResolved(.serverUnreachable)` is the only thing that flushes
-    /// the queue - the `modifyItem` arrived 20 ms after it. `signalEnumerator` alone did
+    /// `signalErrorResolved(.serverUnreachable)` is the only thing that flushes the
+    /// queue - the `modifyItem` arrived 20 ms after it. `signalEnumerator` alone did
     /// nothing in 60 s and a plain reconnect nothing in 75 s.
     func flushQueuedWritesAfterErrorResolved() {
         let sequences = queued.map(\.sequence)

@@ -145,26 +145,26 @@ extension LocationRuntime {
         writePinsSidecar()
     }
 
-    // MARK: The pin change itself (steps 1, 2 and 4)
+    // MARK: The pin change itself
 
-    /// One `pin` or `unpin`, on exactly the path named (invariant 1).
+    /// One `pin` or `unpin`, on exactly the path named, never on an ancestor.
     ///
-    /// The five steps of a pin change, in order:
+    /// What a pin change does, in order (docs/design/pinning.md, "How a pin takes effect"):
     ///
     /// 1. **Store the pin.** From Finder the row always exists. From the CLI the path may
     ///    never have been enumerated, so each missing ancestor is `readdir`ed into the
     ///    index from the nearest known one; a path that is not on the server, or is a
-    ///    symlink, is refused: a link is never followed, so "keep the folder it points
-    ///    at" is not a thing a pin can mean.
+    ///    symlink, is refused: a link is never followed, so "keep the folder it points at"
+    ///    is not a thing a pin can mean.
     /// 2. **Declare the policy.** The marker is written, every explicit state beneath it is
-    ///    deleted (invariant 2), and the row *and every known descendant row* get their
-    ///    `kept`, `capabilities` and metadata version rewritten in one transaction with an
-    ///    anchor each. The descendants are not optional: `contentPolicy` is inherited by
-    ///    the system, but `userInfo.kept`, the badge and the capabilities are per item and
+    ///    deleted, and the row *and every known descendant row* get their `kept`,
+    ///    `capabilities` and metadata version rewritten in one transaction with an anchor
+    ///    each. The descendants are not optional: `contentPolicy` is inherited by the
+    ///    system, but `userInfo.kept`, the badge and the capabilities are per item and
     ///    cached until that item's own metadata version moves.
-    /// 3. **Keep it current** is the root set, which reads the markers: a pinned
-    ///    directory is watched recursively, the directory any pinned item sits in one
-    ///    level deep, and both leave the set when the marker goes.
+    /// 3. **Keep it current** is the root set, which reads the markers: a pinned directory
+    ///    is watched recursively, the directory any pinned item sits in one level deep, and
+    ///    both leave the set when the marker goes.
     /// 4. The working-set signal and the **replica lookup** are the caller's, because both
     ///    are File Provider calls and nothing that talks to the system should run while
     ///    this actor holds the index.
@@ -234,9 +234,10 @@ extension LocationRuntime {
     /// The write half of a marker change, shared by `pin`/`unpin`, by Finder's two
     /// entries and by the `debug policy` hook.
     ///
-    /// Invariant 2 first: every explicit state beneath the path is deleted, which is what
-    /// makes the rewrite below a single value rather than a per-row ancestor walk - after
-    /// the clearing, every known descendant inherits exactly what the changed path says.
+    /// Clearing comes first: every explicit state beneath the path is deleted, which
+    /// is what makes the rewrite below a single value rather than a per-row ancestor
+    /// walk - after the clearing, every known descendant inherits exactly what the
+    /// changed path says.
     private func commit(
         _ change: PinPolicy.Change, at pathBytes: Data, row: IndexItem,
         markers: inout PinMarkerSet
@@ -251,8 +252,8 @@ extension LocationRuntime {
         try index.batch {
             // A row that waits for its path after a server move holds its marker and
             // nothing else, and the system was never told of it: it takes the new marker
-            // with no anchor, and goes when the marker does. Invariant 2 clears every
-            // marker beneath the path, so every waiting row beneath it goes too.
+            // with no anchor, and goes when the marker does. A marker change clears
+            // every marker beneath the path, so every waiting row beneath it goes too.
             try index.dropAwaitingRows(at: pathBytes, includingPath: false)
             var changed = row
             changed.pinState = marker.rawValue
@@ -287,10 +288,11 @@ extension LocationRuntime {
 
     /// `sshdrive debug policy <name> <path> eager-keep|lazy|inherit`: the raw marker, for
     /// driving the content policy from a runbook. `pin` and `unpin` are the user-facing
-    /// pair (invariant 3); this writes whichever of the three states is named and then
-    /// does exactly what they do to the subtree. It finds the row as they do: a row the
-    /// index holds is used as it is, one that waits for its path after a server move
-    /// included, and only a missing one is listed for.
+    /// pair, writing the smallest marker change that gives the effect asked for; this
+    /// writes whichever of the three states is named and then does exactly what they do
+    /// to the subtree. It finds the row as they do: a row the index holds is used as it
+    /// is, one that waits for its path after a server move included, and only a missing
+    /// one is listed for.
     @discardableResult
     public func setPinState(pathString: String, marker rawMarker: Int64) async throws -> [String: Any] {
         let path = try LocationRuntime.pinPath(pathString)

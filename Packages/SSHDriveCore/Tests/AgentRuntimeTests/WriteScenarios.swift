@@ -10,39 +10,38 @@ import ServerModel
 import Testing
 import XPCProtocols
 
-/// Suite D's write half and suite G's scheduler, on the agent's side
+/// The write scenarios and the transfer scheduler's, on the agent's side
 /// (docs/design/testing.md).
 ///
 /// Most of these run against the in-memory agent fakes, because what they are about is a
-/// decision `LocationRuntime` and `RemoteWriter` make. Two of them - **D10** and **D11** -
-/// run against `ServerModel.FakeSFTPServer` over a real SFTP v3 wire, handed to the
-/// location through `FakeTransportLauncher.transportFactory`, because what they are about
-/// is what the *server* does: the umask a create's attributes go through (`SQ-033`), the
-/// two rename semantics (`SQ-034`), and a `remove` that really removes.
+/// decision `LocationRuntime` and `RemoteWriter` make. Two of them - the temp+rename
+/// upload and the stale temp sweep - run against `ServerModel.FakeSFTPServer` over a real
+/// SFTP v3 wire, handed to the location through `FakeTransportLauncher.transportFactory`,
+/// because what they are about is what the *server* does: the umask a create's attributes
+/// go through, the two rename semantics, and a `remove` that really removes.
 extension AgentScenarios {
 
     @Suite struct WriteScenarios {
 
-        // MARK: - D2: the conflict copy evicts, retried
+        // MARK: - The conflict copy evicts, retried
 
-        /// **D2** (`MQ-013`, `MQ-017`, `MQ-018`) - the conflict copy evicts, retried.
+        /// The conflict copy evicts, retried.
         ///
         /// A local edit meets a remote change made between the `baseVersion` the system
         /// passed us and now. The write policy (docs/design/writes.md): the temp file,
-        /// which already holds the local content, becomes
-        /// `<name> (conflicted copy from <Mac> <date>).<ext>` beside the original, the
-        /// **remote** item is returned, the new sibling gets an anchor so Finder shows it
-        /// at once, and the item is then evicted - because the system believes whatever
-        /// version a `modifyItem` reply carries (`MQ-013`), so returning the remote version
-        /// on its own would leave the replica holding the *local* bytes under the *remote*
-        /// version for ever.
+        /// which already holds the local content, becomes `<name> (conflicted copy from
+        /// <Mac> <date>).<ext>` beside the original, the **remote** item is returned, the
+        /// new sibling gets an anchor so Finder shows it at once, and the item is then
+        /// evicted - because the system believes whatever version a `modifyItem` reply
+        /// carries, so returning the remote version on its own would leave the replica
+        /// holding the *local* bytes under the *remote* version for ever.
         ///
         /// The eviction cannot be done once: issued straight after the reply it is refused
         /// `-2008 NSFileProviderErrorNonEvictable`, because the system is still finishing
-        /// the modification it has just been told about (`MQ-017`). The refusal says
-        /// nothing about why (`MQ-018`), so the loop does not read it - it waits and asks
-        /// again. This asserts the **schedule**, not just the outcome.
-        @Test func d2TheConflictCopyIsEvictedOnTheRetry() async throws {
+        /// the modification it has just been told about. The refusal says nothing about
+        /// why, so the loop does not read it - it waits and asks again. This asserts the
+        /// **schedule**, not just the outcome.
+        @Test func theConflictCopyIsEvictedOnTheRetry() async throws {
             let clock = VirtualAgentClock(autoAdvance: true)
             let harness = try AgentHarness(clock: clock)
             let (location, fake, runtime) = try await Self.oneFile(harness)
@@ -66,30 +65,30 @@ extension AgentScenarios {
                 newParentIdentifier: nil,
                 newFilename: nil,
                 newExtendedAttributes: nil,
-                contents: try Self.handle(harness, name: "d2-local", bytes: localBytes))
+                contents: try Self.handle(harness, name: "local-edit", bytes: localBytes))
 
-            #expect(result.evictAfterReply, "D2: the reply owes an eviction")
+            #expect(result.evictAfterReply, "the reply owes an eviction")
             #expect(
                 result.snapshot.size == Int64(remoteBytes.count),
-                "D2: the **remote** item is what is returned as current")
+                "the **remote** item is what is returned as current")
             #expect(
                 harness.replica.calls.isEmpty,
-                "D2: `modifyItem` itself evicts nothing; the eviction follows the reply")
+                "`modifyItem` itself evicts nothing; the eviction follows the reply")
 
             // The conflict copy is a sibling holding the local content, with an anchor of
-            // its own so the working-set signal below can carry it (docs/design/writes.md,
-            // MQ-001: a folder is enumerated once, ever).
+            // its own so the working-set signal below can carry it (docs/design/writes.md:
+            // a folder is enumerated once, ever).
             let rows = try await runtime.dumpIndex()
             let copyRow = try #require(
                 rows.first { String(decoding: $0.path, as: UTF8.self).contains("conflicted copy from") })
             let copyPath = String(decoding: copyRow.path, as: UTF8.self)
-            #expect(copyPath.hasSuffix(".txt"), "D2: the extension is kept (docs/design/writes.md)")
+            #expect(copyPath.hasSuffix(".txt"), "the extension is kept (docs/design/writes.md)")
             let kept = try await fake.read(try RelativePath(string: copyPath), offset: 0, length: nil)
-            #expect(kept == localBytes, "D2: the copy holds the local bytes, so nothing is lost")
+            #expect(kept == localBytes, "the copy holds the local bytes, so nothing is lost")
             let anchors = try await runtime.dumpAnchors(limit: 50)
             #expect(
                 anchors.contains { $0.identifier == copyRow.identifier && $0.kind == .modified },
-                "D2: the new sibling has an anchor, or nobody will ever ask for it")
+                "the new sibling has an anchor, or nobody will ever ask for it")
 
             // Now the caller's half, exactly as `Apps/Agent`'s `modifyItem` runs it: the
             // reply, then the working-set signal, then the eviction with its backoff.
@@ -102,13 +101,13 @@ extension AgentScenarios {
 
             #expect(
                 harness.replica.signalledContainers.contains { $0.contains("WorkingSet") },
-                "D2: without the signal Finder shows the copy only at the next enumeration")
+                "without the signal Finder shows the copy only at the next enumeration")
             #expect(
                 harness.replica.evictedIdentifiers == [identifier],
-                "D2: the retry evicted it, so the next open downloads the remote content")
+                "the retry evicted it, so the next open downloads the remote content")
             #expect(
                 Array(clock.requestedSleeps.dropFirst(sleepsBefore)) == [0.25, 0.25],
-                "D2: 0.25 s before the first attempt (MQ-017), then 0.25 s before the retry")
+                "0.25 s before the first attempt, then 0.25 s before the retry")
 
             // The order matters as much as the fact: the signal goes out before the
             // eviction, and the eviction is two calls, not one.
@@ -123,17 +122,18 @@ extension AgentScenarios {
             let evictions = calls.indices.filter {
                 if case .evict = calls[$0] { return true } else { return false }
             }
-            #expect(evictions.count == 2, "D2: the first was refused, the second was taken")
+            #expect(evictions.count == 2, "the first was refused, the second was taken")
             #expect(signalled < evictions[0])
         }
 
-        /// **D2** (`MQ-017`, `MQ-018`) - the retry schedule itself: 0.25 s doubling, capped
-        /// at 8 s, seven attempts, and a giving-up that is logged rather than silent.
+        /// The retry schedule itself: 0.25 s doubling, capped at 8 s, seven attempts, and a
+        /// giving-up that is logged rather than silent.
         ///
-        /// The measurement behind `MQ-017` is only ever "the first retry was enough". The
-        /// schedule the agent runs is the one docs/design/writes.md writes down, and this
-        /// is what pins it: a run that needs five attempts, and a run that never succeeds.
-        @Test func d2TheEvictionBackoffDoublesAndIsCappedAtEight() async throws {
+        /// The measurement of the eviction refused straight after a reply is only ever
+        /// "the first retry was enough". The schedule the agent runs is the one
+        /// docs/design/writes.md writes down, and this is what pins it: a run that needs
+        /// five attempts, and a run that never succeeds.
+        @Test func theEvictionBackoffDoublesAndIsCappedAtEight() async throws {
             let clock = VirtualAgentClock(autoAdvance: true)
             let harness = try AgentHarness(clock: clock)
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
@@ -145,7 +145,7 @@ extension AgentScenarios {
                 locationID: location.id, identifier: "slow", sleeper: clock)
             #expect(
                 Array(clock.requestedSleeps.dropFirst(before)) == [0.25, 0.25, 0.5, 1, 2],
-                "D2: the pre-attempt wait, then a doubling backoff")
+                "the pre-attempt wait, then a doubling backoff")
             #expect(harness.replica.evictedIdentifiers == ["slow"])
 
             // And one that never becomes evictable: seven attempts, the delay capped at
@@ -157,28 +157,28 @@ extension AgentScenarios {
                 locationID: location.id, identifier: "stuck", sleeper: clock)
             #expect(
                 Array(clock.requestedSleeps.dropFirst(before)) == [0.25, 0.25, 0.5, 1, 2, 4, 8, 8],
-                "D2: seven attempts, doubling from 0.25 s, capped at 8 s")
+                "seven attempts, doubling from 0.25 s, capped at 8 s")
             #expect(!harness.replica.evictedIdentifiers.contains("stuck"))
         }
 
-        // MARK: - D6: in-flight paths are invisible to change detection
+        // MARK: - In-flight paths are invisible to change detection
 
-        /// **D6** (`MQ-013`) - an upload in flight is invisible to change detection.
+        /// An upload in flight is invisible to change detection.
         ///
         /// Between the rename landing and the post-upload `lstat` (docs/design/writes.md),
         /// the path on the server carries content the index does not know about yet. A
         /// differ that looked in that window would report the agent's own write as a
         /// remote change and make the system re-fetch the file it had just written - and
         /// since the system believes the version in our reply and never re-fetches on its
-        /// own (`MQ-013`), what the index says about that path is the only account of it
-        /// there is. So every path with an upload in flight sits in a per-location
-        /// in-flight set and the differ skips it.
+        /// own, what the index says about that path is the only account of it there is. So
+        /// every path with an upload in flight sits in a per-location in-flight set and
+        /// the differ skips it.
         ///
         /// The cycle is held open at the `setstat` that follows the rename, which is
         /// exactly that window, and the control at the end is what makes the assertion mean
         /// something: the same cycle, over the same directory, *does* report a real remote
         /// change.
-        @Test func d6AnUploadInFlightIsNotReadBackAsARemoteChange() async throws {
+        @Test func anUploadInFlightIsNotReadBackAsARemoteChange() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -210,7 +210,7 @@ extension AgentScenarios {
                     newParentIdentifier: nil,
                     newFilename: nil,
                     newExtendedAttributes: nil,
-                    contents: try Self.handle(harness, name: "d6-local", bytes: bytes))
+                    contents: try Self.handle(harness, name: "in-flight", bytes: bytes))
             }
             #expect(
                 await Self.waitUntil { !wire.arrivals(of: .setstat).isEmpty },
@@ -218,23 +218,23 @@ extension AgentScenarios {
             let dirty = await runtime.writerInFlightPaths()
             #expect(
                 dirty.contains(Data("Docs/note.txt".utf8)),
-                "D6: the path is in the in-flight set while the upload is landing")
+                "the path is in the in-flight set while the upload is landing")
 
             // A detection cycle over the same directory, right now.
             let sequenceBefore = try await runtime.currentSequence()
             let cycle = await runtime.listOne(Data("Docs".utf8))
             #expect(
                 !cycle.changed.contains { $0.identifier == identifier },
-                "D6: our own write is not a remote change")
-            #expect(cycle.deleted.isEmpty, "D6: nor is it a deletion; the path was seen")
+                "our own write is not a remote change")
+            #expect(cycle.deleted.isEmpty, "nor is it a deletion; the path was seen")
             let carried = try await runtime.workingSetChanges(since: sequenceBefore)
             #expect(
                 !carried.items.contains { $0.identifier == identifier },
-                "D6: and nothing about it reaches the working set")
+                "and nothing about it reaches the working set")
             let held = try await runtime.row(identifier: identifier)
             #expect(
                 held?.contentVersion == versionBeforeTheSave,
-                "D6: the row is the upload's to write, and it has not written it yet")
+                "the row is the upload's to write, and it has not written it yet")
 
             // Released, the upload's own post-upload `lstat` is what writes the row.
             wire.release(.setstat)
@@ -249,7 +249,7 @@ extension AgentScenarios {
             let quiet = await runtime.listOne(Data("Docs".utf8))
             #expect(
                 !quiet.changed.contains { $0.identifier == identifier },
-                "D6: the post-upload row is what makes the next cycle silent")
+                "the post-upload row is what makes the next cycle silent")
 
             // The control: a change that really is the server's is still found. Without
             // this the assertions above would pass for a differ that reports nothing at all.
@@ -260,15 +260,14 @@ extension AgentScenarios {
             let real = await runtime.listOne(Data("Docs".utf8))
             #expect(
                 real.changed.contains { $0.identifier == identifier },
-                "D6: a real remote change is still reported")
+                "a real remote change is still reported")
             _ = directoryRow
         }
 
-        // MARK: - D10: the temp+rename upload, on the wire
+        // MARK: - The temp+rename upload, on the wire
 
-        /// **D10** (`SQ-033`, `SQ-028`, `MQ-013`) - the upload protocol
-        /// (docs/design/writes.md), end to end, against a server that really speaks
-        /// SFTP v3.
+        /// The upload protocol (docs/design/writes.md), end to end, against a server
+        /// that really speaks SFTP v3.
         ///
         /// The bytes go to `.sshdrive-upload-<mac8>-<uuid>` beside the destination, the
         /// destination is `lstat`ed immediately before the rename, the replacement is
@@ -276,14 +275,14 @@ extension AgentScenarios {
         /// set back and the result `lstat`ed. Two of those steps are only there because of
         /// the server:
         ///
-        /// - `SQ-033`: a create's attributes go through the server's **umask**, so the temp
-        ///   file lands with bits taken off the mode that was asked for. This holds the
-        ///   upload at the rename and looks at the temp file to prove it, then asserts the
-        ///   `setstat` afterwards is what makes the asked-for mode true.
-        /// - the post-upload `lstat` (`MQ-013`): the system believes whatever version the
-        ///   reply carries, so a version we invent is one nothing will ever correct. The
-        ///   row's version has to come from what the server read back.
-        @Test func d10TheTempRenameUploadRestoresModeAndMtimeOnTheWire() async throws {
+        /// - the umask: a create's attributes go through the server's **umask**, so the
+        ///   temp file lands with bits taken off the mode that was asked for. This holds
+        ///   the upload at the rename and looks at the temp file to prove it, then asserts
+        ///   the `setstat` afterwards is what makes the asked-for mode true.
+        /// - the post-upload `lstat`: the system believes whatever version the reply
+        ///   carries, so a version we invent is one nothing will ever correct. The row's
+        ///   version has to come from what the server read back.
+        @Test func theTempRenameUploadRestoresModeAndMtimeOnTheWire() async throws {
             let harness = try AgentHarness()
             let server = FakeSFTPServer(profile: .debian)
             server.putDirectory("Docs")
@@ -313,7 +312,7 @@ extension AgentScenarios {
                     newFilename: nil,
                     newModificationDate: modified,
                     newExtendedAttributes: nil,
-                    contents: try Self.handle(harness, name: "d10-local", bytes: bytes))
+                    contents: try Self.handle(harness, name: "upload", bytes: bytes))
             }
             #expect(
                 await Self.waitUntil { wire.arrivals(of: .posixRename).contains("Docs/notes.txt") },
@@ -322,20 +321,20 @@ extension AgentScenarios {
             let temporaries = server.names(in: "Docs").filter {
                 $0.hasPrefix(".sshdrive-upload-")
             }
-            #expect(temporaries.count == 1, "D10: one temp file, beside the destination")
+            #expect(temporaries.count == 1, "one temp file, beside the destination")
             let temporary = try #require(temporaries.first)
             #expect(
                 temporary.hasPrefix(".sshdrive-upload-\(Self.macID)-"),
-                "D10: the name carries the Mac that made it (docs/design/writes.md)")
+                "the name carries the Mac that made it (docs/design/writes.md)")
             #expect(
                 server.contents(of: "Docs/\(temporary)") == bytes,
-                "D10: the bytes are in the temp file, not in the destination")
+                "the bytes are in the temp file, not in the destination")
             #expect(
                 server.contents(of: "Docs/notes.txt") == Data("old".utf8),
-                "D10: the destination is untouched until the rename")
+                "the destination is untouched until the rename")
             #expect(
                 server.mode(of: "Docs/\(temporary)") == 0o664 & ~ServerProfile.debian.umask,
-                "SQ-033: the create's attributes went through the server's umask")
+                "the create's attributes went through the server's umask")
 
             wire.release(.posixRename)
             let saved = try await save.value
@@ -344,19 +343,19 @@ extension AgentScenarios {
             #expect(server.contents(of: "Docs/notes.txt") == bytes)
             #expect(
                 server.names(in: "Docs").allSatisfy { !$0.hasPrefix(".sshdrive-upload-") },
-                "D10: the temp name is gone; the rename is what consumed it")
+                "the temp name is gone; the rename is what consumed it")
             #expect(
                 server.mode(of: "Docs/notes.txt") == 0o664,
-                "SQ-033: a `setstat` after the rename is what makes the asked-for mode true")
+                "a `setstat` after the rename is what makes the asked-for mode true")
             #expect(
                 server.node("Docs/notes.txt")?.mtime == modified,
-                "D10: the date the system passed in, truncated to whole seconds")
+                "the date the system passed in, truncated to whole seconds")
 
             // The reply carries what the server read back, never a version of our own.
             #expect(saved.snapshot.size == Int64(bytes.count))
             #expect(
                 saved.snapshot.contentVersion.hasPrefix("\(bytes.count)-\(modified)-"),
-                "MQ-013: the version comes from the post-upload `lstat`")
+                "the version comes from the post-upload `lstat`")
             let stored = try #require(try await runtime.row(identifier: identifier))
             #expect(stored.inode == nil, "docs/design/item-index.md: the rename gave the path a new inode")
             #expect(stored.mtimeNanoseconds == nil)
@@ -380,22 +379,22 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **D10** (`SQ-034`, `SQ-028`) - a create meets the two rename semantics.
+        /// A create meets the two rename semantics.
         ///
         /// The destination is free when the upload `lstat`s it and taken by the time the
         /// rename runs - "a file created meanwhile", which is the case the plain,
-        /// non-overwriting rename exists for (docs/design/writes.md). What happens next is
-        /// the server's to decide, and the probe is what tells the agent which server it
-        /// has (`SQ-034`):
+        /// non-overwriting rename exists for (docs/design/writes.md). What happens next
+        /// is the server's to decide, and the probe is what tells the agent which server
+        /// it has:
         ///
         /// - OpenSSH refuses, as `link` + `unlink` does. The refusal is a bare `FAILURE`
-        ///   with no errno (`SQ-028`), so the agent asks the second question - an `lstat`
-        ///   of the destination - before it takes the name as taken, which it settles
-        ///   with a conflict copy of ours beside the bystander's file (D20).
+        ///   with no errno, so the agent asks the second question - an `lstat` of the
+        ///   destination - before it takes the name as taken, which it settles with a
+        ///   conflict copy of ours beside the bystander's file.
         /// - a server whose plain `rename` overwrites would eat the bystander's file, so
         ///   every create there gets an `lstat` preflight instead and never reaches the
         ///   rename at all.
-        @Test func d10ACreateMeetsBothRenameSemantics() async throws {
+        @Test func aCreateMeetsBothRenameSemantics() async throws {
             for overwrites in [false, true] {
                 let harness = try AgentHarness()
                 let server = FakeSFTPServer(
@@ -410,7 +409,7 @@ extension AgentScenarios {
 
                 // The probe runs once, in the location root, and its answer is what decides.
                 let refuses = await runtime.probeRenameSemantics()
-                #expect(refuses == !overwrites, "SQ-034: the probe is what decides")
+                #expect(refuses == !overwrites, "the probe is what decides")
 
                 // Somebody else takes the name inside the conflict window.
                 let bystander = Data("not ours".utf8)
@@ -424,14 +423,14 @@ extension AgentScenarios {
                     symlinkTarget: nil,
                     mayAlreadyExist: false,
                     contents: try Self.handle(
-                        harness, name: "d10-create", bytes: Data("ours".utf8)))
+                        harness, name: "create", bytes: Data("ours".utf8)))
                 #expect(
                     created.snapshot?.size == Int64(bystander.count) && created.madeConflictCopy,
-                    "SQ-028: the second question is what tells a taken name from a failure")
+                    "the second question is what tells a taken name from a failure")
 
                 #expect(
                     server.contents(of: "new.txt") == bystander,
-                    "SQ-034: the file that was there is still there")
+                    "the file that was there is still there")
                 let copy = try #require(
                     server.names(in: "").first { $0.hasPrefix("new (conflicted copy from ") })
                 #expect(server.contents(of: copy) == Data("ours".utf8), "and ours is beside it")
@@ -444,38 +443,37 @@ extension AgentScenarios {
                 if overwrites {
                     #expect(
                         renames.isEmpty,
-                        "SQ-034: on an overwriting server the preflight refuses before the rename")
+                        "on an overwriting server the preflight refuses before the rename")
                 } else {
                     #expect(
                         renames.count == 1,
-                        "SQ-034: on a refusing server the rename itself is the check")
+                        "on a refusing server the rename itself is the check")
                     let renamed = try #require(log.firstIndex { $0.hasPrefix("rename ") })
                     let confirmed = try #require(
                         log.lastIndex { $0 == "lstat \(server.root)/new.txt" })
                     #expect(
                         renamed < confirmed,
-                        "SQ-028: the FAILURE is confirmed with an `lstat`, not read as an errno")
+                        "the FAILURE is confirmed with an `lstat`, not read as an errno")
                 }
                 await harness.manager.dropRuntime(locationID: location.id)
             }
         }
 
-        // MARK: - D11: the stale temp sweep takes only our prefix
+        // MARK: - The stale temp sweep takes only our prefix
 
-        /// **D11** (`SQ-074`'s class, `SQ-033`) - the stale temp sweep takes our prefix and
-        /// nothing else.
+        /// The stale temp sweep takes our prefix and nothing else.
         ///
         /// A temp file carrying **this** Mac's `<mac8>` that is not in the
         /// in-flight set died with a connection or an agent and is removed as soon as the
         /// agent lists its directory, however new it is; one from another Mac is left alone
         /// until it is 30 days old. Everything else in the directory is the user's.
         ///
-        /// This is the same class of bug as `SQ-074`'s orphan sweep, where a name-only rule
-        /// over `$TMPDIR` found six "orphaned sockets" on a clean install and would have
-        /// deleted them. The bite-proof at the end is that rule, run for real against a
-        /// second server seeded identically: it takes the bystanders and the live upload
-        /// the real sweep leaves alone.
-        @Test func d11TheStaleTempSweepTakesOnlyOurPrefix() async throws {
+        /// This is the same class of bug as an orphan control-socket sweep that matches on
+        /// the name: a name-only rule over `$TMPDIR` found six "orphaned sockets" on a
+        /// clean install and would have deleted them. The bite-proof at the end is that
+        /// rule, run for real against a second server seeded identically: it takes the
+        /// bystanders and the live upload the real sweep leaves alone.
+        @Test func theStaleTempSweepTakesOnlyOurPrefix() async throws {
             let harness = try AgentHarness()
             let server = FakeSFTPServer(profile: .debian)
             server.putDirectory("drop")
@@ -507,7 +505,7 @@ extension AgentScenarios {
                     filename: "live.txt",
                     isDirectory: false,
                     symlinkTarget: nil,
-                    contents: try Self.handle(harness, name: "d11-live", bytes: Data("live".utf8)))
+                    contents: try Self.handle(harness, name: "live-upload", bytes: Data("live".utf8)))
             }
             #expect(
                 await Self.waitUntil { wire.arrivals(of: .rename).contains("drop/live.txt") },
@@ -521,18 +519,18 @@ extension AgentScenarios {
             _ = await runtime.listOne(Data("drop".utf8))
             let left = Set(server.names(in: "drop"))
 
-            #expect(!left.contains(Self.ourStale), "D11: our own stale temp file went, however new")
+            #expect(!left.contains(Self.ourStale), "our own stale temp file went, however new")
             #expect(
                 !left.contains(Self.foreignAncient),
-                "D11: another Mac's went too, but only at 30 days")
+                "another Mac's went too, but only at 30 days")
             #expect(
                 left.contains(Self.foreignFresh),
-                "D11: another Mac's upload may legitimately still be running")
+                "another Mac's upload may legitimately still be running")
             #expect(
                 left.contains(liveTemporary),
-                "D11: the temp file of an upload in flight is not stale by definition")
+                "the temp file of an upload in flight is not stale by definition")
             for bystander in Self.bystanders {
-                #expect(left.contains(bystander), "D11: \(bystander) is not ours to delete")
+                #expect(left.contains(bystander), "\(bystander) is not ours to delete")
             }
             #expect(left.contains("notes.txt"))
 
@@ -542,8 +540,9 @@ extension AgentScenarios {
                 server.names(in: "drop").contains("live.txt"),
                 "and the upload that was in flight landed")
 
-            // The bite-proof. A name-only rule - `SQ-074`'s bug, written the way it reads
-            // in a hurry - against a second server with the same directory in it.
+            // The bite-proof. A name-only rule - the orphan socket sweep's bug, written
+            // the way it reads in a hurry - against a second server with the same
+            // directory in it.
             let naive = FakeSFTPServer(profile: .debian)
             naive.putDirectory("drop")
             naive.put("drop/notes.txt", contents: Data("mine".utf8))
@@ -575,25 +574,25 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        // MARK: - D17: a reimported item is the server's
+        // MARK: - A reimported item is the server's
 
-        /// **D17** (`MQ-089`) - an item the system offers back from disk with
-        /// `mayAlreadyExist` is answered with the item the server already has, and nothing
-        /// on disk that may be an edit is lost.
+        /// An item the system offers back from disk with `mayAlreadyExist` is answered
+        /// with the item the server already has, and nothing on disk that may be an edit
+        /// is lost.
         ///
         /// `reimportItems(below:)` offers every item under the directory as a `createItem`
-        /// with `NSFileProviderCreateItemMayAlreadyExist`. Answered `.filenameCollision`,
-        /// each one would be retried for ever (`MQ-014`). `ReimportMatch` decides
-        /// instead (docs/design/writes.md): a
-        /// directory, a dataless file and a file whose size and mtime match the server's
-        /// are the server's item; a file that matches the row but not the server is the
-        /// server's item, fetched; a file that matches neither goes beside it as a conflict
-        /// copy first, and so does a link with another target; a dataless file the server
-        /// no longer has is refused; a file with content that the server does not have is
+        /// with `NSFileProviderCreateItemMayAlreadyExist` (measured on macOS 27.2,
+        /// 2026-12-09). Answered `.filenameCollision`, each one would be retried for ever.
+        /// `ReimportMatch` decides instead (docs/design/writes.md): a directory, a
+        /// dataless file and a file whose size and mtime match the server's are the
+        /// server's item; a file that matches the row but not the server is the server's
+        /// item, fetched; a file that matches neither goes beside it as a conflict copy
+        /// first, and so does a link with another target; a dataless file the server no
+        /// longer has is refused; a file with content that the server does not have is
         /// created, under the identifier of a row still at its path; and a file offered
         /// where the server has a directory goes beside it as a conflict copy, which is
         /// the answer.
-        @Test func d17AReimportedItemIsTheServersAndAnEditIsKept() async throws {
+        @Test func aReimportedItemIsTheServersAndAnEditIsKept() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -646,14 +645,14 @@ extension AgentScenarios {
                     parentIdentifier: parent ?? docs, filename: name, isDirectory: directory,
                     symlinkTarget: link, modificationDate: mtime, mayAlreadyExist: true,
                     contents: try bytes.map {
-                        try Self.handle(harness, name: "d17-\(name)", bytes: Data($0.utf8))
+                        try Self.handle(harness, name: "reimport-\(name)", bytes: Data($0.utf8))
                     })
             }
 
             // The directory itself, which `reimportItems(below:)` offers first.
             let directory = try await offer(
                 "Docs", in: IndexWriter.rootIdentifier, directory: true)
-            #expect(directory.snapshot?.identifier == docs, "D17: the directory is the server's")
+            #expect(directory.snapshot?.identifier == docs, "the directory is the server's")
             #expect(!directory.shouldFetchContent)
             let sub = try await offer("Sub", directory: true)
             #expect(sub.snapshot?.identifier == (try await row("Sub")).identifier)
@@ -662,7 +661,7 @@ extension AgentScenarios {
             let same = try await row("same.txt")
             let sameResult = try await offer("same.txt", bytes: "same", mtime: same.mtime)
             #expect(sameResult.snapshot?.identifier == same.identifier)
-            #expect(!sameResult.shouldFetchContent, "D17: unchanged content is not fetched again")
+            #expect(!sameResult.shouldFetchContent, "unchanged content is not fetched again")
 
             // Dataless on disk: the server's item, left dataless.
             let dataless = try await row("dataless.txt")
@@ -676,8 +675,8 @@ extension AgentScenarios {
             let staleResult = try await offer("stale.txt", bytes: "old", mtime: stale.mtime)
             #expect(staleResult.snapshot?.identifier == stale.identifier)
             #expect(staleResult.snapshot?.size == Int64("newer on the server".utf8.count))
-            #expect(staleResult.shouldFetchContent, "D17: the server's newer content is fetched")
-            #expect(!staleResult.madeConflictCopy, "D17: an unedited old copy is no conflict")
+            #expect(staleResult.shouldFetchContent, "the server's newer content is fetched")
+            #expect(!staleResult.madeConflictCopy, "an unedited old copy is no conflict")
 
             // An edit the server never saw: written beside the server's item, which is
             // left alone and answered.
@@ -697,12 +696,12 @@ extension AgentScenarios {
             #expect(
                 try await server(String(decoding: copy.path, as: UTF8.self))
                     == Data("an edit made on the Mac".utf8),
-                "D17: the edit is on the server, so nothing is lost")
+                "the edit is on the server, so nothing is lost")
 
             // Dataless on disk and gone from the server: refused, which removes it from
             // disk, and nothing is uploaded for it. Its row goes with the next listing.
             let goneResult = try await offer("gone.txt")
-            #expect(goneResult.snapshot == nil, "D17: nothing on the server and nothing on disk")
+            #expect(goneResult.snapshot == nil, "nothing on the server and nothing on disk")
             #expect((try? await server("Docs/gone.txt")) == nil)
 
             // On disk with content and deleted on the server: created again, since the
@@ -772,19 +771,18 @@ extension AgentScenarios {
             #expect(anchored.isDisjoint(with: [same.identifier, dataless.identifier, link.identifier]))
         }
 
-        // MARK: - D19: a content change with no contents uploads nothing
+        // MARK: - A content change with no contents uploads nothing
 
-        /// **D19** (`MQ-092`) - a content change that reaches the agent with no contents
-        /// uploads nothing.
+        /// A content change that reaches the agent with no contents uploads nothing.
         ///
         /// Every content change comes with its contents, a file emptied to nothing as an
-        /// empty one (`MQ-092`), and the extension fails one whose contents it could not
-        /// open (D18). One that reaches the agent without them all the same is refused
-        /// `.serverUnreachable` before anything reaches the server, a rename made with it
-        /// included, so neither a file nor a link becomes an empty file, and the system
-        /// offers the change again. The same change with its contents goes through, and
-        /// an empty file empties the file.
-        @Test func d19AContentChangeWithNoContentsUploadsNothing() async throws {
+        /// empty one (measured on macOS 27.2, 2026-12-09), and the extension fails one
+        /// whose contents it could not open. One that reaches the agent without them all
+        /// the same is refused `.serverUnreachable` before anything reaches the server, a
+        /// rename made with it included, so neither a file nor a link becomes an empty
+        /// file, and the system offers the change again. The same change with its
+        /// contents goes through, and an empty file empties the file.
+        @Test func aContentChangeWithNoContentsUploadsNothing() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -813,21 +811,21 @@ extension AgentScenarios {
                         identifier: identifier, changedFields: fields,
                         baseVersion: row.contentVersion, newParentIdentifier: nil,
                         newFilename: newName, newExtendedAttributes: nil, contents: nil)
-                    Issue.record("D19: \(name) changed 0x\(String(fields.rawValue, radix: 16)) with no contents")
+                    Issue.record("\(name) changed 0x\(String(fields.rawValue, radix: 16)) with no contents")
                 } catch {
                     #expect(
                         (error as NSError).code == SSHDriveAgentError.serverUnreachable.rawValue,
-                        "D19: refused so the system offers it again")
+                        "refused so the system offers it again")
                 }
             }
 
             let after = try await fake.dump()
-            #expect(after.map(\.path) == tree.map(\.path), "D19: nothing created, renamed or removed")
-            #expect(after.map(\.attributes) == tree.map(\.attributes), "D19: nothing written")
+            #expect(after.map(\.path) == tree.map(\.path), "nothing created, renamed or removed")
+            #expect(after.map(\.attributes) == tree.map(\.attributes), "nothing written")
             #expect(try await fake.read(readme, offset: 0, length: nil) == Data("original".utf8))
-            #expect(try await fake.readlink(latest) == "README.txt", "D19: the link is still a link")
-            #expect(try await runtime.dumpIndex() == rows, "D19: no row moved")
-            #expect(try await runtime.dumpAnchors(limit: 1000) == anchors, "D19: nothing to report")
+            #expect(try await fake.readlink(latest) == "README.txt", "the link is still a link")
+            #expect(try await runtime.dumpIndex() == rows, "no row moved")
+            #expect(try await runtime.dumpAnchors(limit: 1000) == anchors, "nothing to report")
 
             // With its contents the change goes through, and an empty file empties it.
             let (identifier, row) = try await runtime.identifier(forPath: "README.txt")
@@ -835,27 +833,28 @@ extension AgentScenarios {
                 identifier: identifier, changedFields: [.contents, .contentModificationDate],
                 baseVersion: row.contentVersion, newParentIdentifier: nil, newFilename: nil,
                 newExtendedAttributes: nil,
-                contents: try Self.handle(harness, name: "d19-empty", bytes: Data()))
+                contents: try Self.handle(harness, name: "emptied", bytes: Data()))
             #expect(emptied.snapshot.size == 0)
             #expect(try await fake.read(readme, offset: 0, length: nil) == Data())
         }
 
-        // MARK: - D20: a create at a name the server holds is the server's item
+        // MARK: - A create at a name the server holds is the server's item
 
-        /// **D20** (`MQ-014`, `MQ-093`) - a create at a name the server already holds is
-        /// answered with the server's item, and nothing of either side is lost.
+        /// A create at a name the server already holds is answered with the server's
+        /// item, and nothing of either side is lost.
         ///
         /// Something made the name on the server after the Mac listed the folder, so the
         /// create's own `rename` or `mkdir` is refused. Answered `.filenameCollision`, the
         /// create would be retried for ever, and the Mac's file stranded under a name that
         /// looks synced; answered with the collision error that carries the server's item,
-        /// the system renames the server's item (`MQ-014`, `MQ-093`). So the agent answers
-        /// it itself (docs/design/writes.md#a-name-the-server-already-holds): a file unlike
-        /// the server's is written beside it as a conflict copy and the server's file is
-        /// the answer, fetched; a file of the server's size and mtime is the server's file;
-        /// a directory is the server's directory, and what the Mac creates in it lands
-        /// there. Nothing on the server is renamed or replaced.
-        @Test func d20ACreateAtANameTheServerHoldsIsTheServersItem() async throws {
+        /// the system renames the server's item (measured on macOS 27.2, 2026-12-09). So
+        /// the agent answers it itself
+        /// (docs/design/writes.md#a-name-the-server-already-holds): a file unlike the
+        /// server's is written beside it as a conflict copy and the server's file is the
+        /// answer, fetched; a file of the server's size and mtime is the server's file; a
+        /// directory is the server's directory, and what the Mac creates in it lands there.
+        /// Nothing on the server is renamed or replaced.
+        @Test func aCreateAtANameTheServerHoldsIsTheServersItem() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -894,7 +893,7 @@ extension AgentScenarios {
                 try await runtime.createItem(
                     parentIdentifier: parent ?? docs, filename: name, isDirectory: directory,
                     symlinkTarget: nil, modificationDate: mtime, mayAlreadyExist: false,
-                    contents: try bytes.map { try Self.handle(harness, name: "d20-\(name)", bytes: $0) })
+                    contents: try bytes.map { try Self.handle(harness, name: "new-\(name)", bytes: $0) })
             }
             func server(_ path: String) async throws -> Data {
                 try await fake.read(try RelativePath(string: path), offset: 0, length: nil)
@@ -908,10 +907,10 @@ extension AgentScenarios {
             #expect(reportResult.snapshot?.identifier == reportRow.identifier)
             #expect(
                 reportResult.snapshot?.size == Int64(report.count),
-                "D20: the server's file is the answer")
-            #expect(reportResult.shouldFetchContent, "D20: and the system fetches its content")
+                "the server's file is the answer")
+            #expect(reportResult.shouldFetchContent, "and the system fetches its content")
             #expect(reportResult.madeConflictCopy)
-            #expect(try await server("Docs/report.txt") == report, "D20: nothing is replaced")
+            #expect(try await server("Docs/report.txt") == report, "nothing is replaced")
             let copy = try #require(
                 try await runtime.dumpIndex().first {
                     String(decoding: $0.path, as: UTF8.self)
@@ -919,7 +918,7 @@ extension AgentScenarios {
                 })
             #expect(
                 try await server(String(decoding: copy.path, as: UTF8.self)) == mine,
-                "D20: the Mac's bytes are on the server, beside the server's")
+                "the Mac's bytes are on the server, beside the server's")
 
             // The server's size and mtime: the server's file, nothing written beside it
             // and nothing fetched.
@@ -952,7 +951,7 @@ extension AgentScenarios {
                     == [String(decoding: copy.path, as: UTF8.self), "Docs/Photos/mac.jpg"])
             #expect(
                 try await server("Docs/same.txt") == same,
-                "D20: and the server's same-sized file is untouched")
+                "and the server's same-sized file is untouched")
 
             // The server's items the Mac had not been given and the copy have anchors, so
             // the working set reports them.
@@ -965,22 +964,21 @@ extension AgentScenarios {
                 ]))
         }
 
-        // MARK: - D21: a create the server's item cannot answer goes beside it
+        // MARK: - A create the server's item cannot answer goes beside it
 
-        /// **D21** (`MQ-014`, `MQ-093`) - a create at a name the server holds with
-        /// another kind of item, or with one the Mac is not shown, is written beside it as
-        /// a conflict copy, which is the answer.
+        /// A create at a name the server holds with another kind of item, or with one the
+        /// Mac is not shown, is written beside it as a conflict copy, which is the answer.
         ///
         /// The server's item cannot answer such a create: one of another kind would have
         /// the system turn the Mac's item into it, and a link out of the share is not the
         /// Mac's to see (docs/design/writes.md#a-name-the-server-already-holds). So a file
-        /// where the server has a directory, a directory where it has a file - and what
-        /// the Mac then creates in that directory - and a file at the name of a link that
+        /// where the server has a directory, a directory where it has a file - and what the
+        /// Mac then creates in that directory - and a file at the name of a link that
         /// leaves the share all go beside the server's item, under the conflict copy's
-        /// name, which the system gives the Mac's item on disk (`MQ-093`), and the server's
-        /// item keeps its name; the link stays hidden. The name of a hidden link the server
-        /// no longer has is free: the create takes it, and the hidden row goes.
-        @Test func d21ACreateTheServersItemCannotAnswerGoesBesideIt() async throws {
+        /// name, which the system gives the Mac's item on disk, and the server's item keeps
+        /// its name; the link stays hidden. The name of a hidden link the server no longer
+        /// has is free: the create takes it, and the hidden row goes.
+        @Test func aCreateTheServersItemCannotAnswerGoesBesideIt() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -1025,7 +1023,7 @@ extension AgentScenarios {
                 try await runtime.createItem(
                     parentIdentifier: parent ?? docs, filename: name, isDirectory: directory,
                     symlinkTarget: nil, mayAlreadyExist: false,
-                    contents: try bytes.map { try Self.handle(harness, name: "d21-\(name)", bytes: $0) })
+                    contents: try bytes.map { try Self.handle(harness, name: "new-\(name)", bytes: $0) })
             }
             func server(_ path: String) async throws -> Data {
                 try await fake.read(try RelativePath(string: path), offset: 0, length: nil)
@@ -1039,7 +1037,7 @@ extension AgentScenarios {
             let mine = Data("the Mac's build".utf8)
             let fileOverDirectory = try await create("build", bytes: mine)
             let fileCopy = try path(of: fileOverDirectory)
-            #expect(fileCopy.hasPrefix("Docs/build (conflicted copy from "), "D21: \(fileCopy)")
+            #expect(fileCopy.hasPrefix("Docs/build (conflicted copy from "), "\(fileCopy)")
             #expect(try await server(fileCopy) == mine)
             #expect(fileOverDirectory.madeConflictCopy && !fileOverDirectory.shouldFetchContent)
             #expect(try await server("Docs/build/out.o") == Data("object".utf8))
@@ -1067,7 +1065,7 @@ extension AgentScenarios {
             #expect(try await fake.readlink(try RelativePath(string: "Docs/passwd")) == "/etc/passwd")
             let stillHidden = try await runtime.identifier(forPath: "Docs/passwd").row
             #expect(stillHidden.identifier == passwd.identifier)
-            #expect(stillHidden.hidden == RowBuilder.hiddenEscapingLink, "D21: still not shown")
+            #expect(stillHidden.hidden == RowBuilder.hiddenEscapingLink, "still not shown")
 
             // The name of a hidden link the server has given up is the Mac's.
             let freed = try await create("shadow", bytes: Data("the Mac's shadow".utf8))
@@ -1079,25 +1077,25 @@ extension AgentScenarios {
             #expect(try await runtime.row(identifier: shadow.identifier) == nil)
         }
 
-        // MARK: - D23: a conflict copy's row is the save's to write
+        // MARK: - A conflict copy's row is the save's to write
 
-        /// **D23** (`MQ-087`) - a listing that runs while a conflict copy is landing
-        /// leaves the copy's name to the save.
+        /// A listing that runs while a conflict copy is landing leaves the copy's
+        /// name to the save.
         ///
         /// The copy is renamed into place, `lstat`ed, and only then given a row, and a
         /// listing of its directory can run in between: at tier 2 the helper reports the
         /// rename within a second and asks for exactly that listing. A listing that wrote a
         /// row of its own for the name, under a new identifier, would make the save's row
         /// collide with it (`UNIQUE constraint failed: items.path`); the save would fail
-        /// `.cannotSynchronize`, which the system holds until the agent signals it resolved
-        /// (`MQ-087`), and a retry before any listing had recorded the remote version would
+        /// `.cannotSynchronize`, which the system holds until the agent signals it
+        /// resolved, and a retry before any listing had recorded the remote version would
         /// meet the same conflict and leave a second copy of the same edit. So the copy's
         /// path is in the in-flight set from before the rename until its row is written, as
-        /// an upload's own path is (`D6`).
+        /// an upload's own path is.
         ///
         /// The save is held at the `lstat` of its copy, the directory is listed, and the
         /// save goes on.
-        @Test func d23AListingWhileAConflictCopyLandsLeavesItsRowToTheSave() async throws {
+        @Test func aListingWhileAConflictCopyLandsLeavesItsRowToTheSave() async throws {
             let harness = try AgentHarness()
             let (fake, wire, runtime, directory) = try await Self.noteInDocs(harness)
             let (identifier, row) = try await runtime.identifier(forPath: "Docs/note.txt")
@@ -1117,38 +1115,38 @@ extension AgentScenarios {
                     newParentIdentifier: nil,
                     newFilename: nil,
                     newExtendedAttributes: nil,
-                    contents: try Self.handle(harness, name: "d23-local", bytes: localBytes))
+                    contents: try Self.handle(harness, name: "conflict-edit", bytes: localBytes))
             }
             let copy = try await Self.heldCopy(wire, runtime)
 
             // A listing of the directory, as a helper event or a sweep hit asks for one.
             let sequenceBefore = try await runtime.currentSequence()
             let cycle = await runtime.listOne(Data("Docs".utf8))
-            #expect(cycle.failure == nil, "D23: the listing itself went through")
+            #expect(cycle.failure == nil, "the listing itself went through")
             #expect(
                 try await Self.rows(runtime, at: copy).isEmpty,
-                "D23: the copy's row is the save's to write, and the listing left it")
+                "the copy's row is the save's to write, and the listing left it")
             let carried = try await runtime.workingSetChanges(since: sequenceBefore)
             #expect(
                 carried.items.isEmpty && carried.deleted.isEmpty,
-                "D23: and nothing reached the working set from the listing")
+                "and nothing reached the working set from the listing")
 
             wire.release(.lstat)
             let saved = try await save.value
-            #expect(saved.evictAfterReply, "D23: the save made its conflict copy and returned")
+            #expect(saved.evictAfterReply, "the save made its conflict copy and returned")
             #expect(
                 saved.snapshot.size == Int64(remoteBytes.count),
-                "D23: the remote item is what the save returned")
+                "the remote item is what the save returned")
             try await Self.expectOneCopy(
                 runtime, fake, at: copy, holding: localBytes, in: directory)
         }
 
-        /// **D23** (`MQ-089`) - the conflict copy a reimport makes is placed the same way.
+        /// The conflict copy a reimport makes is placed the same way.
         ///
         /// A file offered back from disk with an edit the server never saw goes beside the
-        /// server's item as a conflict copy (`D17`), through the same placement, so it
-        /// sits in the in-flight set until its row is written too.
-        @Test func d23AReimportsConflictCopyIsPlacedTheSameWay() async throws {
+        /// server's item as a conflict copy, through the same placement, so it sits in the
+        /// in-flight set until its row is written too.
+        @Test func aReimportsConflictCopyIsPlacedTheSameWay() async throws {
             let harness = try AgentHarness()
             let (fake, wire, runtime, directory) = try await Self.noteInDocs(harness)
             let row = try await runtime.identifier(forPath: "Docs/note.txt").row
@@ -1160,19 +1158,19 @@ extension AgentScenarios {
                     parentIdentifier: directory, filename: "note.txt", isDirectory: false,
                     symlinkTarget: nil, modificationDate: row.mtime + 60,
                     mayAlreadyExist: true,
-                    contents: try Self.handle(harness, name: "d23-reimport", bytes: localBytes))
+                    contents: try Self.handle(harness, name: "reimport-edit", bytes: localBytes))
             }
             let copy = try await Self.heldCopy(wire, runtime)
 
             let cycle = await runtime.listOne(Data("Docs".utf8))
-            #expect(cycle.failure == nil, "D23: the listing itself went through")
+            #expect(cycle.failure == nil, "the listing itself went through")
             #expect(
                 try await Self.rows(runtime, at: copy).isEmpty,
-                "D23: the reimport's copy is the reimport's to write")
+                "the reimport's copy is the reimport's to write")
 
             wire.release(.lstat)
             let offered = try await offer.value
-            #expect(offered.madeConflictCopy, "D23: the edit went beside the server's item")
+            #expect(offered.madeConflictCopy, "the edit went beside the server's item")
             #expect(offered.snapshot?.identifier == row.identifier)
             try await Self.expectOneCopy(
                 runtime, fake, at: copy, holding: localBytes, in: directory)
@@ -1212,7 +1210,7 @@ extension AgentScenarios {
             #expect(copy.hasPrefix("Docs/note (conflicted copy from "))
             #expect(
                 await runtime.writerInFlightPaths().contains(Data(copy.utf8)),
-                "D23: the copy's path is in the in-flight set while it has no row")
+                "the copy's path is in the in-flight set while it has no row")
             return copy
         }
 
@@ -1227,38 +1225,38 @@ extension AgentScenarios {
             holding bytes: Data, in directory: String
         ) async throws {
             let copyRow = try #require(
-                try await rows(runtime, at: copy).first, "D23: the copy has its row")
+                try await rows(runtime, at: copy).first, "the copy has its row")
             #expect(copyRow.parent == directory)
             let named = try await runtime.dumpIndex().filter {
                 String(decoding: $0.path, as: UTF8.self).contains("conflicted copy from")
             }
-            #expect(named.count == 1, "D23: one row for one copy")
+            #expect(named.count == 1, "one row for one copy")
             let onServer = try await fake.readdir(try RelativePath(string: "Docs")).filter {
                 String(decoding: $0.name, as: UTF8.self).contains("conflicted copy from")
             }
-            #expect(onServer.count == 1, "D23: one copy on the server")
+            #expect(onServer.count == 1, "one copy on the server")
             #expect(
                 try await fake.read(try RelativePath(string: copy), offset: 0, length: nil)
                     == bytes,
-                "D23: the copy holds the local bytes")
+                "the copy holds the local bytes")
             #expect(
                 try await runtime.dumpAnchors(limit: 50).contains {
                     $0.identifier == copyRow.identifier && $0.kind == .modified
                 },
-                "D23: the copy's anchor is the write's")
+                "the copy's anchor is the write's")
             #expect(
                 await runtime.writerInFlightPaths().isEmpty,
-                "D23: the copy leaves the set once its row is written")
+                "the copy leaves the set once its row is written")
             let quiet = await runtime.listOne(Data("Docs".utf8))
             #expect(
                 !quiet.changed.contains { $0.identifier == copyRow.identifier },
-                "D23: the next listing finds the copy's row in place")
+                "the next listing finds the copy's row in place")
             #expect(try await rows(runtime, at: copy).map(\.identifier) == [copyRow.identifier])
         }
 
-        // MARK: - G10: the transfer scheduler
+        // MARK: - The transfer scheduler
 
-        /// **G10** (`MQ-031`, `MQ-032`) - four at once, foreground first, the window split.
+        /// Four at once, foreground first, the window split.
         ///
         /// The agent runs at most four transfers at once per location (docs/design/sftp.md),
         /// splits the pipelined window between them, and holds the rest with their XPC
@@ -1266,12 +1264,13 @@ extension AgentScenarios {
         /// Background - the eager downloads of a kept subtree - starts only while no
         /// foreground transfer is waiting, and a running transfer is never pre-empted.
         ///
-        /// `MQ-031` measured the system holding at most six `fetchContents` open at once for
-        /// an eager subtree; `MQ-032` measured eight files opened from a shell arriving as
-        /// eight simultaneous **foreground** calls. So six bounds the *background* class and
-        /// says nothing about what the agent may be asked for: the queue is sized to six and
-        /// not capped there, and a seventh arrival is admitted and counted.
-        @Test func g10FourRunAtOnceAndAForegroundRequestOvertakesTheQueue() async throws {
+        /// The system was measured holding at most six `fetchContents` open at once for an
+        /// eager subtree, and eight files opened from a shell arriving as eight
+        /// simultaneous **foreground** calls (macOS 26.4, 2026-09-04). So six bounds the
+        /// *background* class and says nothing about what the agent may be asked for: the
+        /// queue is sized to six and not capped there, and a seventh arrival is admitted
+        /// and counted.
+        @Test func fourRunAtOnceAndAForegroundRequestOvertakesTheQueue() async throws {
             let harness = try AgentHarness()
             let (_, gate, runtime) = try await Self.tenFiles(harness)
             gate.hold(.read)
@@ -1302,19 +1301,20 @@ extension AgentScenarios {
                 },
                 "the fifth and sixth wait with their calls open")
             stats = await runtime.schedulerStatistics()
-            #expect(stats.running == 4, "G10: the ceiling holds under load")
+            #expect(stats.running == 4, "the ceiling holds under load")
             #expect(gate.arrivals(of: .read).count == 4, "and nothing else has started")
 
             // A foreground request arrives with the queue full: seven held, above the
             // six-fetch ceiling, and it is admitted and counted rather than refused
-            // (`MQ-032`: refusing a call the system did make fails a user's open).
+            // (every open from a shell is a foreground call, and refusing one the
+            // system did make fails a user's open).
             running.append(try await Self.fetch(harness, runtime, index: 6, kind: .foreground))
             #expect(
                 await Self.waitUntil {
                     await runtime.schedulerStatistics().waitingForeground == 1
                 })
             stats = await runtime.schedulerStatistics()
-            #expect(stats.overCeilingAdmissions == 1, "MQ-031/MQ-032: counted, never refused")
+            #expect(stats.overCeilingAdmissions == 1, "counted, never refused")
             #expect(stats.peakHeld == 7)
 
             // One background transfer finishes. The foreground one takes the freed slot,
@@ -1325,7 +1325,7 @@ extension AgentScenarios {
                 "the freed slot should be filled")
             #expect(
                 gate.arrivals(of: .read).last == Self.file(6),
-                "G10: foreground before background, whatever the queue order")
+                "foreground before background, whatever the queue order")
 
             gate.release(.read)
             for task in running { _ = try await task.value }
@@ -1334,14 +1334,14 @@ extension AgentScenarios {
             #expect(final.admitted == 7, "every transfer ran; none was refused")
         }
 
-        /// **G10** (`MQ-032`) - a cancelled transfer really stops, and frees its slot.
+        /// A cancelled transfer really stops, and frees its slot.
         ///
         /// Cancelling the extension's `Progress`, or its connection going away
         /// (docs/design/extension.md), cancels the transfer's Task and every SFTP request
         /// it has not sent yet, which the caller is owed as the transport's own
         /// `.cancelled`. The slot it was holding goes
         /// back to the scheduler, so the transfer that was waiting behind it starts.
-        @Test func g10ACancelledTransferStopsAndFreesItsSlot() async throws {
+        @Test func aCancelledTransferStopsAndFreesItsSlot() async throws {
             let harness = try AgentHarness()
             let (_, gate, runtime) = try await Self.tenFiles(harness)
             gate.hold(.read)
@@ -1371,10 +1371,10 @@ extension AgentScenarios {
             }
             #expect(
                 Self.bytesOnDisk(harness, index: 2) == 0,
-                "G10: the transfer really stopped; nothing more was written")
+                "the transfer really stopped; nothing more was written")
             #expect(
                 await Self.waitUntil { gate.arrivals(of: .read).count == 5 },
-                "G10: the cancelled transfer's slot went back to the queue")
+                "the cancelled transfer's slot went back to the queue")
             #expect(gate.arrivals(of: .read).last == Self.file(5))
 
             gate.release(.read)
@@ -1385,14 +1385,14 @@ extension AgentScenarios {
             #expect(stats.running == 0)
         }
 
-        /// **G10** (`MQ-032`) - eight files opened at once are eight foreground transfers,
-        /// and every one of them is served.
+        /// Eight files opened at once are eight foreground transfers, and every one of
+        /// them is served.
         ///
         /// The six-fetch ceiling is an observation about an eager subtree, not a contract:
         /// eight simultaneous opens from a shell reached the extension as eight
         /// `fetchContents` calls. Four run, the rest are held with their calls open, and
         /// `overCeilingAdmissions` is what `status` shows if the observation ever moves.
-        @Test func g10EightSimultaneousOpensAreAllAdmitted() async throws {
+        @Test func eightSimultaneousOpensAreAllAdmitted() async throws {
             let harness = try AgentHarness()
             let (_, gate, runtime) = try await Self.tenFiles(harness)
             gate.hold(.read)
@@ -1407,7 +1407,7 @@ extension AgentScenarios {
             #expect(stats.running == 4)
             #expect(
                 stats.overCeilingAdmissions == 2,
-                "MQ-031/MQ-032: the seventh and eighth are above the ceiling, and admitted")
+                "the seventh and eighth are above the ceiling, and admitted")
 
             gate.release(.read)
             for task in running { _ = try await task.value }
@@ -1420,8 +1420,10 @@ extension AgentScenarios {
 
         // MARK: - What the scenarios start from
 
-        /// `MQ-017`'s refusal, field by field. `MQ-018`: the code says nothing about why, so
-        /// the loop is handed the whole dictionary and reads none of it.
+        /// The refusal of an `evictItem` made straight after a `modifyItem` reply,
+        /// field by field. The same code answers a pending upload and a kept item, so
+        /// it says nothing about why, and the loop is handed the whole dictionary and
+        /// reads none of it.
         static var nonEvictable: [String: Any] {
             [
                 "errorDomain": "NSFileProviderErrorDomain",

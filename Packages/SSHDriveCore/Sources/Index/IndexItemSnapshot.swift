@@ -15,9 +15,9 @@ extension IndexItem {
             ? .downloadEagerlyAndKeepDownloaded
             : (pinState == -1 ? .downloadLazily : .unset)
         // The row's one local blob carries both the extended attributes and the Finder
-        // tags, and the metadata version hashes exactly that blob, which is what makes a
-        // change the agent itself makes - a restore from the index backup - reach the
-        // system (gotcha 50).
+        // tags, and the metadata version hashes exactly that blob, which is what makes
+        // a change the agent itself makes - a restore from the index backup - reach
+        // the system.
         let local = LocalAttributes.decode(xattrs)
         return SSHDriveItemSnapshot(
             identifier: identifier,

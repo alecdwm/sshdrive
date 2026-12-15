@@ -67,7 +67,7 @@ usage instead of a verdict.
 
 Homebrew leaves `com.apple.quarantine` on the installed bundle, and LaunchServices registers no
 plugin of a quarantined bundle that no person has launched; `open -g` is not an assessed launch
-(MQ-061, gotcha 99).
+([measured](../quirks/macos.md#quarantine-blocks-plugin-registration)).
 
 Nothing else shows it. The agent runs, because launchd starts the main executable directly, and
 the login item registers. Meanwhile `pluginkit -m` prints nothing of ours, `doctor` fails
@@ -100,7 +100,8 @@ incomplete bundle` and `Registration succeeded, but did not actually register an
 returning existing bundle`, and `pkd` says `No plugins found to match query`. PlugInKit discovers
 no appex, so the symptoms are the ones [quarantine](#quarantine) produces - `pluginkit -m`
 silent, `doctor` failing "extension registered" and "file provider domains" - on a bundle
-carrying no quarantine attribute at all (MQ-081, gotcha 107).
+carrying no quarantine attribute at all
+([measured](../quirks/macos.md#second-copy-record-answers-registrations)).
 
 `lsregister -u` on the stale path drops that record, and `lsregister -f -R -trusted` on the
 installed bundle then rebuilds its own; the appex is registered on the next launch. Unlike
@@ -136,8 +137,7 @@ signal: ["TERM", "org.shirls.sshdrive.agent"]
   `SMAppService` and the background-task database still consider the login item enabled, so an
   app launch that registered "only if needed" would do nothing and the mach service would stay
   dead until the next login. A TERM leaves the launchd registration alone.
-- The agent handles TERM itself, runs the same shutdown as `sshdrive agent stop`, and exits 0
-  (gotcha 94).
+- The agent handles TERM itself, runs the same shutdown as `sshdrive agent stop`, and exits 0.
 
 ### `KeepAlive`
 
@@ -157,7 +157,7 @@ starts the new one.
 
 Locations, domains, the local replica and pending uploads all survive an upgrade untouched. A
 pending upload can be re-offered after the replacement, so the same write may arrive twice; the
-conflict check makes that safe (gotcha 97).
+conflict check makes that safe.
 
 ### Unregister, then register
 
@@ -169,7 +169,8 @@ put back keeps its enabled status while launchd can no longer resolve the progra
 fails with `Could not find and/or execute program specified by service` and
 `copy_bundle_path(...) error 0x6f`, on a 10 s retry, for good. `register()` keeps returning
 success throughout, because to `SMAppService` the item is still enabled. Only `unregister()`
-clears it (MQ-062). Hence postflight steps 3 and 4.
+clears it ([measured](../quirks/macos.md#register-does-not-repair-a-replaced-bundle)). Hence the
+postflight rebuilds the LaunchServices records and unregisters before it opens the app.
 
 ### The `unregister` role waits, then waits a 5 s grace
 
@@ -177,7 +178,8 @@ clears it (MQ-062). Hence postflight steps 3 and 4.
 spawning the old record. A `register()` inside that window leaves the job carrying the previous
 bundle's launch constraint: every spawn dies `EXC_CRASH (SIGKILL (Code Signature Invalid))` with a
 `Launch Constraint Violation` on a 10 s retry, for ever, while the mach service accepts
-connections and answers no command (MQ-063, gotcha 93).
+connections and answers no command
+([measured](../quirks/macos.md#unregister-returns-before-launchd-drops)).
 
 - The role polls `launchctl print` until the service is gone.
 - That is not sufficient on its own: the poll can answer "gone" 7 ms after `unregister()` returns
@@ -250,8 +252,8 @@ What `zap` does and cannot do:
 
 The agent dials the server, and when the server's address is on the user's own network macOS asks
 *"Allow “SSH Drive” to find devices on local networks?"* in the app's name, once, on first connect
-(MQ-069, gotcha 57). For this app that is the ordinary case: a NAS is exactly a device on the
-local network.
+([measured](../quirks/macos.md#local-network-prompt-on-first-lan-connect)). For this app that is
+the ordinary case: a NAS is exactly a device on the local network.
 
 Nothing can pre-arm it: no entitlement suppresses it, and a launchd agent has no window to put it
 over. So `add` mentions it, `sshdrive doctor` names it when a location is offline, and the cask's
@@ -302,7 +304,8 @@ release is that file bumped and a `v<version>` tag pushed.
       and its bundled self-contained objects (`helper/.cargo/config.toml`), so they build on a
       plain runner with `rustup target add` and no cross C toolchain.
     - `freebsd/aarch64` is not built: it is a tier 3 Rust target with no prebuilt `rust-std`, so it
-      cannot be built or even `cargo check`ed without `-Z build-std` on nightly (SQ-065, gotcha 90).
+      cannot be built or even `cargo check`ed without `-Z build-std` on nightly
+      ([measured](../quirks/servers.md#no-rust-std-for-aarch64-freebsd)).
     - The macOS job builds `darwin/arm64` natively with `cargo` and ad-hoc signs it with
       `codesign`, because arm64 macOS refuses to run unsigned code even over `ssh`. It collects the
       Linux job's artifacts and records every hash into the app's manifest.
@@ -321,13 +324,14 @@ Three facts about the Apple material, each capable of costing an afternoon (meas
 
 ### The profile must name the signing certificate
 
-A profile carries the `DeveloperCertificates` it was issued for, and AMFI matches on them as well
-as on the entitlements. A Developer ID profile created against a different Developer ID
-Application certificate than the signing one makes every restricted entitlement unsatisfied, and
-the agent is SIGKILLed at exec; `open -g` returns `Launchd job spawn failed` (MQ-064, gotcha 91).
-Such a build signs, verifies, notarizes and staples, because notarization never looks at
-provisioning profiles. Adding `com.apple.application-identifier` to match the profile does not
-help and cannot be done anyway.
+A profile carries the `DeveloperCertificates` it was issued for, and AMFI matches on them as
+well as on the entitlements. A Developer ID profile created against a different Developer ID
+Application certificate than the signing one makes every restricted entitlement unsatisfied,
+and the agent is SIGKILLed at exec; `open -g` returns `Launchd job spawn failed`
+([measured](../quirks/macos.md#profile-must-name-the-signing-certificate)). Such a build
+signs, verifies, notarizes and staples, because notarization never looks at provisioning
+profiles. Adding `com.apple.application-identifier` to match the profile does not help and
+cannot be done anyway.
 
 So `scripts/release.sh` compares the profile's certificate hashes against the signing identity
 before signing, and drops `keychain-access-groups` with a loud warning rather than embed a
@@ -345,10 +349,10 @@ the app out of the image, but a person who double-clicks the download does. `rel
 
 `notarytool store-credentials` cannot run over ssh: it writes a login-keychain item through an
 interactive authorisation and fails with "User interaction is not allowed" even with the keychain
-unlocked (gotcha 92). A headless release authenticates with an App Store Connect API key
-(`--key`, `--key-id`, `--issuer`). The `.p8` stays on the build machine and is never copied into
-the repository, the bundle or the DMG. The `--keychain-profile` form is the fallback for a profile
-someone created at the console.
+unlocked. A headless release authenticates with an App Store Connect API key (`--key`, `--key-id`,
+`--issuer`). The `.p8` stays on the build machine and is never copied into the repository, the
+bundle or the DMG. The `--keychain-profile` form is the fallback for a profile someone created at
+the console.
 
 A read-only API key is enough to notarize. It cannot create a provisioning profile
 (`403 FORBIDDEN_ERROR`); that stays a web-UI job.

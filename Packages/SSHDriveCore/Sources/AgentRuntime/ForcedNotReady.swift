@@ -5,8 +5,8 @@ import Foundation
 /// purpose rather than waited for (docs/design/extension.md).
 ///
 /// Process-lifetime only, and a decision rather than an adapter: the XPC method in
-/// `Apps/Agent` asks it and does nothing else with the answer. It is what suite A's
-/// `A3` drives on the extension side.
+/// `Apps/Agent` asks it and does nothing else with the answer. It is what
+/// `testAFreshInstanceWithANotReadyReaderAsksTheAgent` drives on the extension side.
 public final class ForcedNotReady: @unchecked Sendable {
     public static let shared = ForcedNotReady()
 

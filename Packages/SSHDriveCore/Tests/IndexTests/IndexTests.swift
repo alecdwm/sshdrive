@@ -203,7 +203,7 @@ final class IndexTests: XCTestCase {
 
     /// Age never takes the newest anchor. A table that age had emptied would answer an
     /// anchor the system held from before the prune with an empty change set, which the
-    /// system reads as being up to date (MQ-004); with the newest row kept it is answered
+    /// system reads as being up to date; with the newest row kept it is answered
     /// `.syncAnchorExpired`, and the agent sweeps (docs/design/item-index.md).
     func testAgeKeepsTheNewestAnchorSoAnAnchorHeldBelowItExpires() throws {
         let clock = DrivenStoredClock(StoredTime(wall: 1_000_000_000, continuous: 1000, boot: "a"))
@@ -356,7 +356,7 @@ final class IndexTests: XCTestCase {
 /// A directory listing is written in one transaction, which wraps a loop whose body calls
 /// `appendAnchor` and `delete` - both of which open a transaction of their own. SQLite has
 /// no nested `BEGIN`, so `batch` opens a `SAVEPOINT` rather than a second transaction when
-/// one is already running (gotcha 45).
+/// one is already running.
 final class NestedTransactionTests: XCTestCase {
 
     /// Every database a test made. They are removed once the test is over and its writer

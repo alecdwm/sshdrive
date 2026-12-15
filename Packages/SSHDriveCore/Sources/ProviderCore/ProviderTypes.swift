@@ -89,10 +89,10 @@ public struct ProviderFileSystemFlags: OptionSet, Sendable, Hashable {
     public static let pathExtensionHidden = ProviderFileSystemFlags(rawValue: 1 << 4)
 }
 
-/// `NSFileProviderItemFields`, the `changedFields` bitmask a `modifyItem` carries and the
-/// set a `createItem` is told to read. Three of the measured quirks are statements about
-/// exact values of it - a Finder rename is `0x2` (`MQ-048`), a tag change `0x10`
-/// (`MQ-042`), a `chmod` `0x100` (`MQ-047`) - so the numbers are part of the contract.
+/// `NSFileProviderItemFields`, the `changedFields` bitmask a `modifyItem` carries and
+/// the set a `createItem` is told to read. Three of the measured quirks are statements
+/// about exact values of it - a Finder rename is `0x2`, a tag change `0x10`, a `chmod`
+/// `0x100` - so the numbers are part of the contract.
 public struct ProviderItemFields: OptionSet, Sendable, Hashable {
     public let rawValue: UInt
     public init(rawValue: UInt) { self.rawValue = rawValue }
@@ -112,7 +112,7 @@ public struct ProviderItemFields: OptionSet, Sendable, Hashable {
 
 /// `NSFileProviderContentPolicy` (docs/design/pinning.md). `.unset` is ours: it means
 /// "serve no policy at all", which is not the same as `.inherited`, the neutral value the
-/// system itself uses (`MQ-026`).
+/// system itself uses.
 public enum ProviderContentPolicy: Int, Sendable, Hashable {
     case unset = -1
     case inherited = 0

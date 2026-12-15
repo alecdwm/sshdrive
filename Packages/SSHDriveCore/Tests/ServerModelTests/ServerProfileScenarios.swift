@@ -27,19 +27,19 @@ final class ServerProfileScenarios: XCTestCase {
         }
     }
 
-    /// Every id `ServerModel` keys a rule on is a row of the Markdown catalog. This is
-    /// `scripts/check-quirks.sh`'s first assertion, run from the suite so it cannot rot
-    /// while the script is still to be written (`docs/design/testing.md`).
+    /// Every anchor `ServerModel` keys a rule on is a row of the Markdown catalog. This
+    /// is `scripts/check-quirks.sh`'s first assertion, run from the suite so it cannot
+    /// rot while the script is still to be written (`docs/design/testing.md`).
     func testEveryQuirkTheModelImplementsIsARowOfTheCatalog() throws {
         let text = try catalog
         var missing: [String] = []
-        for id in ServerQuirks.implemented where !text.contains("| \(id.rawValue) |") {
+        for id in ServerQuirks.implemented where !text.contains("| <a id=\"\(id.rawValue)\"></a>") {
             missing.append(id.rawValue)
         }
-        XCTAssertEqual(missing, [], "these ids are keyed on in Sources/ServerModel but are not in docs/quirks/servers.md")
+        XCTAssertEqual(missing, [], "these anchors are keyed on in Sources/ServerModel but are not in docs/quirks/servers.md")
         XCTAssertEqual(
             Set(ServerQuirks.implemented).count, ServerQuirks.implemented.count,
-            "ids are stable and never reused, so the list holds no duplicates")
+            "anchors are stable and never reused, so the list holds no duplicates")
     }
 
     /// Every quirk a profile claims to carry is one the model implements.
@@ -81,12 +81,13 @@ final class ServerProfileScenarios: XCTestCase {
         XCTAssertEqual(ServerProfile.fieldTailscale.extensions, SFTPExtensionSets.goPkgSFTP)
         XCTAssertEqual(ServerProfile.fieldTailscale.sessionGrouping, .sharedWith("tailscaled"))
         XCTAssertEqual(ServerProfile.fieldTailscale.auth, AuthShape.none,
-                       "SQ-061: the tailnet ACL is the auth")
+                       "the tailnet ACL is the auth")
     }
 
-    /// `SQ-021`, `SQ-009`, `SQ-008`, `SQ-054`: the values a scenario reads off a profile.
+    /// The values a scenario reads off a profile.
     func testTheMeasuredValuesAreTheOnesTheCatalogRecords() {
-        XCTAssertEqual(ServerProfile.debianMaxSessions.maxSessions, 2, "SQ-021")
+        XCTAssertEqual(
+            ServerProfile.debianMaxSessions.maxSessions, 2, "`deb-maxsess` runs `MaxSessions 2`")
         XCTAssertEqual(ServerProfile.debian.maxSessions, 10, "the OpenSSH default")
         XCTAssertEqual(ServerProfile.debian.clientAliveInterval, 15,
                        "testbed/README.md: set only on `deb`, 15 s / 3")
@@ -95,52 +96,60 @@ final class ServerProfileScenarios: XCTestCase {
         }
         for profile in ServerProfile.testbed {
             XCTAssertFalse(profile.reapsOrphans,
-                           "\(profile.name): SQ-008 - no server measured reaps a background child")
+                           "\(profile.name): no server measured reaps a background child")
         }
-        // SQ-054: a container cannot be clock-skewed, so every testbed profile is at zero
-        // and the model is the only place a skew will ever exist.
+        // A container cannot be clock-skewed, so every testbed profile is at zero and the
+        // model is the only place a skew will ever exist.
         for profile in ServerProfile.testbed {
-            XCTAssertEqual(profile.clockOffset, 0, "\(profile.name): SQ-054")
+            XCTAssertEqual(profile.clockOffset, 0,
+                           "\(profile.name): a container shares the host's clock")
         }
         XCTAssertEqual(ServerProfile.synologyDSM.clockOffset, -300,
-                       "SQ-054: the model is the only coverage a skewed clock will ever get")
+                       "the model is the only coverage a skewed clock will ever get")
     }
 
-    /// `SQ-001`-`SQ-003`: the flavour table, including the `--version`-exits-0 trap.
+    /// The `find` flavour table as measured on `alp` and `deb`: busybox has neither
+    /// `-cmin` nor `-printf`, and its `--version` exits 0.
     func testTheFindFlavourTableMatchesWhatWasMeasured() {
-        XCTAssertFalse(ServerFindFlavour.busybox.takesCmin, "SQ-001")
-        XCTAssertFalse(ServerFindFlavour.busybox.takesPrintf, "SQ-003")
-        XCTAssertEqual(ServerFindFlavour.busybox.versionBanner.exitStatus, 0, "SQ-002")
+        XCTAssertFalse(ServerFindFlavour.busybox.takesCmin, "no busybox `find` has -cmin")
+        XCTAssertFalse(ServerFindFlavour.busybox.takesPrintf, "nor -printf")
+        XCTAssertEqual(
+            ServerFindFlavour.busybox.versionBanner.exitStatus, 0,
+            "busybox `find --version` prints an error and exits 0")
         XCTAssertTrue(ServerFindFlavour.busybox.versionBanner.line.isEmpty,
-                      "SQ-002: it prints on stderr, so stdout is empty")
+                      "it prints on stderr, so stdout is empty")
         XCTAssertTrue(ServerFindFlavour.gnu.takesCmin)
         XCTAssertTrue(ServerFindFlavour.gnu.takesPrintf)
         XCTAssertTrue(ServerFindFlavour.bsd.takesCmin)
         XCTAssertFalse(ServerFindFlavour.bsd.takesPrintf,
                        "only GNU has -printf; BSD is modelled and never measured")
-        XCTAssertFalse(ServerFindFlavour.busyboxNoCmin.takesCmin, "SQ-001")
+        XCTAssertFalse(
+            ServerFindFlavour.busyboxNoCmin.takesCmin, "no busybox `find` has -cmin")
     }
 
-    /// `SQ-013`, `SQ-014`, `SQ-016`: the shell shapes, and which of them break what.
+    /// The shell shapes, and which of them break what.
     func testTheShellShapesCarryTheirMeasuredConsequences() {
-        XCTAssertTrue(ServerProfile.debianBackgroundHolder.loginShell.holdsStdoutOpen, "SQ-016")
+        XCTAssertTrue(
+            ServerProfile.debianBackgroundHolder.loginShell.holdsStdoutOpen,
+            "its rc file leaves a background child holding stdout")
         XCTAssertFalse(ServerProfile.debianShells.loginShell.holdsStdoutOpen)
-        XCTAssertFalse(ServerProfile.debianForceCommand.hasShellAccess, "SQ-013")
+        XCTAssertFalse(
+            ServerProfile.debianForceCommand.hasShellAccess,
+            "a `ForceCommand internal-sftp` account runs no shell")
         XCTAssertTrue(ServerProfile.debian.hasShellAccess)
         XCTAssertTrue(ServerProfile.debianExternalSFTP.sftpStreamCarriesRCNoise,
-                      "SQ-014: an external sftp-server behind a noisy rc corrupts VERSION")
+                      "an external sftp-server behind a noisy rc corrupts VERSION")
         XCTAssertFalse(ServerProfile.debianExternalSFTPQuiet.sftpStreamCarriesRCNoise)
         XCTAssertFalse(ServerProfile.alpine.sftpStreamCarriesRCNoise,
-                       "SQ-026: internal-sftp is served in-process, so no rc can reach it")
+                       "internal-sftp is served in-process, so no rc can reach it")
         for shell in LoginShell.allCases where shell != .bashQuiet && shell != .none {
             XCTAssertFalse(shell.rcNoise.isEmpty,
-                           "SQ-015: \(shell.rawValue) prints on non-interactive startup")
+                           "\(shell.rawValue) prints on non-interactive startup")
         }
     }
 
-    /// `SQ-060`, `SQ-047`, `SQ-048`, `SQ-062`: the captured OpenSSH 10.2 prompt strings,
-    /// exact, **trailing spaces included**. A character wrong here is a scenario that
-    /// proves nothing.
+    /// The captured OpenSSH 10.2 prompt strings, exact, **trailing spaces included**. A
+    /// character wrong here is a scenario that proves nothing.
     func testThePromptStringsAreTheCapturedOnes() {
         XCTAssertEqual(OpenSSHPrompts.password(user: "alec", host: "nas"),
                        "alec@nas's password: ")
@@ -148,26 +157,27 @@ final class ServerProfileScenarios: XCTestCase {
                        "(kbd@nas) Password: ")
         XCTAssertTrue(OpenSSHPrompts.hostKey(host: "nas")
             .hasSuffix("Are you sure you want to continue connecting (yes/no/[fingerprint])? "))
-        // SQ-048: `%.100s` truncates, so the prompt text alone can never be the key.
+        // `%.100s` truncates, so the prompt text alone can never be the key.
         let longPath = "/Users/alec/" + String(repeating: "d/", count: 60) + "id_ed25519"
         let prompt = OpenSSHPrompts.passphrase(keyPath: longPath)
         XCTAssertEqual(prompt.count, "Enter passphrase for key '': ".count + 100)
-        XCTAssertFalse(prompt.contains(longPath), "SQ-048: it is a prefix, not the path")
+        XCTAssertFalse(prompt.contains(longPath), "it is a prefix, not the path")
     }
 
-    /// `SQ-024`-`SQ-026`: the three extension sets, which is what `status` reads and what
-    /// the server fingerprint is built from.
+    /// The three measured extension sets - Go `pkg/sftp`, OpenSSH's `sftp-server` and
+    /// Alpine's `internal-sftp` - which is what `status` reads and what the server
+    /// fingerprint is built from.
     func testTheThreeExtensionSetsAreTheMeasuredOnes() {
-        XCTAssertEqual(SFTPExtensionSets.goPkgSFTP.count, 3, "SQ-024: exactly three")
+        XCTAssertEqual(SFTPExtensionSets.goPkgSFTP.count, 3, "exactly three")
         XCTAssertFalse(SFTPExtensionSets.goPkgSFTP.contains("fsync@openssh.com"))
         XCTAssertFalse(SFTPExtensionSets.goPkgSFTP.contains("limits@openssh.com"))
         for name in ["fsync@openssh.com", "lsetstat@openssh.com", "limits@openssh.com",
                      "expand-path@openssh.com"] {
             XCTAssertTrue(SFTPExtensionSets.openSSH9_2.contains(name),
-                          "SQ-025: \(name) is what says OpenSSH")
+                          "\(name) is what says OpenSSH")
         }
         XCTAssertEqual(SFTPExtensionSets.alpineInternalSFTP, SFTPExtensionSets.openSSH9_2,
-                       "SQ-026: internal-sftp offers the same set as the external server")
+                       "internal-sftp offers the same set as the external server")
         XCTAssertEqual(
             ServerSoftware(banner: "Tailscale", advertisedExtensions: SFTPExtensionSets.goPkgSFTP)
                 .isOpenSSH, false)

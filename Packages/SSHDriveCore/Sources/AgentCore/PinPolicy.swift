@@ -8,9 +8,10 @@ import Foundation
 /// the badge and the Finder menu act on, and it is what this type computes.
 ///
 /// Nothing here does I/O or reads a clock. It answers four questions: what the effective
-/// state of a path is, which of the five situations an item is in, what the
-/// smallest marker change is that makes an item kept or not kept (invariant 3), and which
-/// explicit states a change wipes out beneath it (invariant 2).
+/// state of a path is, which of the five situations an item is in, what the smallest
+/// marker change is that makes an item kept or not kept, and which explicit states a
+/// change wipes out beneath it: any change to a path's explicit state first deletes every
+/// explicit state beneath it.
 ///
 /// Paths are index path bytes ("a/b/c", no leading slash, empty `Data` for the location root)
 /// and every comparison is byte-wise, because a server name need not be valid UTF-8
@@ -46,15 +47,15 @@ public enum PinPolicy {
 
     /// The five situations. Every item is in exactly one of them.
     public enum Situation: String, Sendable {
-        /// A. no marker at or above.
+        /// No marker at or above.
         case plain
-        /// B. `pinned` on this item.
+        /// `pinned` on this item.
         case pinRoot
-        /// C. `pinned` on an ancestor.
+        /// `pinned` on an ancestor.
         case inheritingPin
-        /// D. `excluded` on this item.
+        /// `excluded` on this item.
         case exclusionRoot
-        /// E. `excluded` on an ancestor.
+        /// `excluded` on an ancestor.
         case inheritingExclusion
 
         public var isKept: Bool { self == .pinRoot || self == .inheritingPin }
@@ -68,8 +69,8 @@ public enum PinPolicy {
         public var isNoOp: Bool
         /// The marker to write on the path itself. Nil only for a no-op.
         public var newMarker: Marker?
-        /// Invariant 2: "any change to a path's explicit state ... first deletes every
-        /// explicit state beneath that path". A no-op clears nothing.
+        /// Any change to a path's explicit state first deletes every explicit state
+        /// beneath that path (docs/design/pinning.md). A no-op clears nothing.
         public var clearsDescendants: Bool
         /// The effective state after the change, which is what the row's `kept` column and
         /// the served `contentPolicy` become.
@@ -123,14 +124,14 @@ public enum PinPolicy {
 
     /// The table of docs/design/pinning.md, row by row.
     ///
-    /// Invariant 3, "minimal markers": the handler writes the smallest explicit state that
-    /// produces the asked-for effective result - removing an exclusion rather than adding
-    /// a pin inside an already-kept subtree, removing a pin rather than adding an exclusion
-    /// when nothing above is kept. Invariant 2 is what makes that safe: a redundant nested
-    /// pin could never behave differently from inheriting, because any change to the
-    /// ancestor wipes it.
+    /// Minimal markers: the handler writes the smallest explicit state that produces the
+    /// asked-for effective result - removing an exclusion rather than adding a pin inside
+    /// an already-kept subtree, removing a pin rather than adding an exclusion when nothing
+    /// above is kept. Clearing every explicit state beneath a changed path is what makes
+    /// that safe: a redundant nested pin could never behave differently from inheriting,
+    /// because any change to the ancestor wipes it.
     ///
-    /// The one case that needs spelling out is situation D with no pin above it: markers
+    /// The one case that needs spelling out is an exclusion with no pin above it: markers
     /// move with their paths, so an exclusion can end up outside the kept tree it was made
     /// in. "Make this kept" there removes the exclusion *and* writes `pinned`, since
     /// removing it alone would leave the item inheriting nothing.
@@ -297,7 +298,7 @@ public struct PinMarkerSet: Sendable, Equatable {
             nearestAncestor: nearestAncestorMarker(of: path)?.marker ?? .inherit)
     }
 
-    /// Invariant 2's victims: every explicit marker strictly beneath `path`.
+    /// What a change at `path` wipes: every explicit marker strictly beneath it.
     public func explicitStatesBelow(_ path: Data) -> [Data] {
         markers.keys
             .filter { PinPolicy.isStrictlyUnder($0, root: path) }

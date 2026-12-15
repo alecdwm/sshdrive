@@ -4,16 +4,15 @@ import SSHProcess
 /// An exec channel whose remote end is **a real POSIX shell on this Linux box**.
 ///
 /// The shell scripts are tested against real shells, which is the deliberate design
-/// choice of the whole harness (docs/design/testing.md): the `;;` dash rejects
-/// (`SQ-018`), the `{ … }` group the heartbeat reader would otherwise eat, and the
-/// `printf "\0<sentinel>"` that eats its own sentinel (`SQ-020`) are all reachable here.
+/// choice of the whole harness (docs/design/testing.md): the `;;` dash rejects, the
+/// `{ … }` group the heartbeat reader would otherwise eat, and the
+/// `printf "\0<sentinel>"` that eats its own sentinel are all reachable here.
 ///
 /// The channel picks the profile's shell, puts the profile's rc-file noise in front of the
-/// sentinel (`SQ-015`), leaves a background child holding stdout where the profile says so
-/// (`SQ-016`), answers with the `ForceCommand` refusal where the profile has one
-/// (`SQ-013`), enforces `MaxSessions` (`SQ-021`), and models the session's process-group
-/// policy with a **real** shared or private pgid, so `kill -TERM 0` really does or does
-/// not reach a bystander (`SQ-010`, `SQ-012`).
+/// sentinel, leaves a background child holding stdout where the profile says so, answers
+/// with the `ForceCommand` refusal where the profile has one, enforces `MaxSessions`, and
+/// models the session's process-group policy with a **real** shared or private pgid, so
+/// `kill -TERM 0` really does or does not reach a bystander.
 ///
 /// It exposes the same `SSHProcess.ByteStream` a mux client's stdio does, so `RemoteScript`,
 /// `Sentinel`/`SentinelParser`, the heartbeat wrapper, `SweepPlan`'s script and the
@@ -28,8 +27,8 @@ public final class FakeExecChannel: @unchecked Sendable {
     public let openingRemainder: Data
     public let sentinel: Sentinel
     public let pid: pid_t
-    /// The process group the session was put in. Equal to `pid` under sshd's policy
-    /// (`SQ-012`); the daemon's under Tailscale SSH's (`SQ-010`).
+    /// The process group the session was put in. Equal to `pid` under sshd's policy;
+    /// the daemon's under Tailscale SSH's.
     public let processGroup: pid_t
 
     private let process: SpawnedProcess
@@ -60,7 +59,7 @@ public final class FakeExecChannel: @unchecked Sendable {
 
     /// What an abrupt client kill looks like from the server's side: the mux client is
     /// gone, the channel's pipes are gone, and sshd reaps the *session* - which does not
-    /// reach a child that has left the foreground job (`SQ-008`, `SQ-009`).
+    /// reach a child that has left the foreground job.
     public func killClientAbruptly() {
         kill(process.pid, SIGKILL)
         stream.close()
@@ -85,7 +84,7 @@ public final class FakeExecChannel: @unchecked Sendable {
     }
 
     /// Reads the payload up to a deadline, returning what arrived. Every read has a
-    /// deadline, harnesses included: `bashbg` never sends EOF (`SQ-016`).
+    /// deadline, harnesses included: `bashbg` never sends EOF.
     public func readPayload(
         until terminatorCount: Int = 1, timeout: TimeInterval = 20
     ) async throws -> Data {
@@ -110,8 +109,8 @@ public final class FakeExecChannel: @unchecked Sendable {
 /// what opens an exec channel.
 ///
 /// One per server, exactly as one sshd serves one host. `MaxSessions` is counted across
-/// the channels it has open (`SQ-021`), and nothing here ever reaps an orphan, because
-/// nothing measured ever did (`SQ-008`, `SQ-009`).
+/// the channels it has open, and nothing here ever reaps an orphan, because nothing
+/// measured ever did.
 public final class FakeSSHD: @unchecked Sendable {
 
     public let profile: ServerProfile
@@ -127,7 +126,7 @@ public final class FakeSSHD: @unchecked Sendable {
     private var openSessions = 0
     /// The session the master itself occupies. sshd counts the master's own session
     /// against `MaxSessions`, which is why `MaxSessions 2` leaves exactly one spare
-    /// beside the metadata SFTP channel (`SQ-021`).
+    /// beside the metadata SFTP channel.
     private var reservedSessions: Int
     private var groupLeader: SpawnedProcess?
 
@@ -181,9 +180,8 @@ public final class FakeSSHD: @unchecked Sendable {
     ///
     /// Every refusal here is one `ssh` really prints:
     /// - over `MaxSessions`, the mux client's `mux_client_request_session: session request
-    ///   failed` with CRLF line endings (`SQ-021`, `SQ-035`);
-    /// - a `ForceCommand internal-sftp` account, the plain sentence or SFTP framing
-    ///   (`SQ-013`).
+    ///   failed` with CRLF line endings;
+    /// - a `ForceCommand internal-sftp` account, the plain sentence or SFTP framing.
     public func openExecChannel(
         script: RemoteScript,
         readinessDeadline: TimeInterval = 20
@@ -204,8 +202,8 @@ public final class FakeSSHD: @unchecked Sendable {
 
         @Sendable func release() { lock.withLock { openSessions -= 1 } }
 
-        // `SQ-013`: a ForceCommand account answers an exec channel with a plain sentence
-        // or with SFTP framing, never with a shell.
+        // A ForceCommand account answers an exec channel with a plain sentence or with
+        // SFTP framing, never with a shell.
         if let forceCommand = profile.forceCommand {
             release()
             let refusal: Data
@@ -267,9 +265,10 @@ public final class FakeSSHD: @unchecked Sendable {
     /// Runs raw text through the profile's shell and returns everything it wrote, with
     /// no sentinel and no wrapper.
     ///
-    /// The counter-example half of a scenario: `J4` needs to *show* that the naive
-    /// `printf "\0<sentinel>"` loses bytes, and a claim about a shell is only worth
-    /// something when the shell is the one that made it.
+    /// The counter-example half of a scenario:
+    /// `testTheNaiveSentinelPrintfEatsItsOwnFirstBytes` needs to *show* that the
+    /// naive `printf "\0<sentinel>"` loses bytes, and a claim about a shell is only
+    /// worth something when the shell is the one that made it.
     public func runRaw(_ script: String, timeout: TimeInterval = 10) async throws -> Data {
         if let reason = FakeSSHD.unavailabilityReason(for: profile) {
             throw ServerModelUnavailable(reason: reason)
@@ -296,7 +295,7 @@ public final class FakeSSHD: @unchecked Sendable {
     }
 
     /// A bystander session on the same server, for the `kill -TERM 0` regression: it does
-    /// nothing but sleep, and whether it survives is the whole assertion (`SQ-010`).
+    /// nothing but sleep, and whether it survives is the whole assertion.
     @discardableResult
     public func openBystander(sleepSeconds: Int = 120) throws -> SpawnedProcess {
         let group = try processGroupPolicy()
@@ -313,8 +312,8 @@ public final class FakeSSHD: @unchecked Sendable {
     }
 
     /// True while the process is neither exited nor a zombie. `pgrep` counts zombies, so
-    /// "did I kill it?" is unanswerable from a name match alone (`SQ-075`); a `waitpid`
-    /// poll is the one that is not.
+    /// "did I kill it?" is unanswerable from a name match alone; a `waitpid` poll is the
+    /// one that is not.
     public static func isAlive(_ pid: pid_t) -> Bool { Spawn.poll(pid: pid) == nil }
 
     public func shutdown() {
@@ -330,15 +329,15 @@ public final class FakeSSHD: @unchecked Sendable {
 
     /// Returns the pgid every session must join, or nil where each session gets its own.
     ///
-    /// `SQ-012`: OpenSSH's sshd gives each session a session and process group of its own,
-    /// so `kill … 0` has a blast radius of exactly that session, which is what hides
-    /// `SQ-010` on every server but the one that has it.
+    /// OpenSSH's sshd gives each session a session and process group of its own, so
+    /// `kill … 0` has a blast radius of exactly that session, which is what hides a
+    /// shared process group on every server but the one that has it.
     ///
-    /// `SQ-010`: `tailscaled` puts every session of every client in **its own** process
-    /// group, so `kill -TERM 0` from one session signals all of them and the connections
-    /// under them. Modelled for real: a long-lived leader process is started in a group of
-    /// its own and every session is spawned into that group, so a `kill -TERM 0` run by a
-    /// real shell really does reach a real bystander.
+    /// `tailscaled` puts every session of every client in **its own** process group, so
+    /// `kill -TERM 0` from one session signals all of them and the connections under them.
+    /// Modelled for real: a long-lived leader process is started in a group of its own and
+    /// every session is spawned into that group, so a `kill -TERM 0` run by a real shell
+    /// really does reach a real bystander.
     private func processGroupPolicy() throws -> pid_t? {
         guard case .sharedWith = profile.sessionGrouping else { return nil }
         lock.lock()
@@ -371,18 +370,18 @@ public final class FakeSSHD: @unchecked Sendable {
 
     /// The command line that reproduces the account's shell shape.
     ///
-    /// Where a real rc mechanism exists it is used, because that is the behaviour
-    /// `SQ-015` is about: `BASH_ENV` is exactly what makes `.bashrc` print for a
-    /// non-interactive bash, and `ZDOTDIR`'s `.zshenv` is read for *every* zsh invocation.
-    /// Where it does not - dash and busybox ash read no rc file for a script on stdin -
-    /// the noise is written ahead of the script on the same stdin, which puts the same
-    /// bytes in the same place for the sentinel to discard.
+    /// Where a real rc mechanism exists it is used, because rc files printing on
+    /// non-interactive startup is the behaviour being modelled: `BASH_ENV` is exactly what
+    /// makes `.bashrc` print for a non-interactive bash, and `ZDOTDIR`'s `.zshenv` is read
+    /// for *every* zsh invocation. Where it does not - dash and busybox ash read no rc
+    /// file for a script on stdin - the noise is written ahead of the script on the same
+    /// stdin, which puts the same bytes in the same place for the sentinel to discard.
     ///
-    /// The login shell runs `sh -s` the way the measured shell does (`SQ-089`): bash and
-    /// zsh replace themselves with it (`exec` in the command), dash forks it (`; exit $?`
-    /// after it), and busybox ash, which replaces itself, is spawned as `sh -s` directly.
-    /// Under sshd's policy the login shell is spawned as the leader of a group of its own
-    /// (`SQ-012`), so `sh -s` leads that group only where the login shell replaced
+    /// The login shell runs `sh -s` the way the measured shell does: bash and zsh
+    /// replace themselves with it (`exec` in the command), dash forks it (`; exit $?`
+    /// after it), and busybox ash, which replaces itself, is spawned as `sh -s`
+    /// directly. Under sshd's policy the login shell is spawned as the leader of a group
+    /// of its own, so `sh -s` leads that group only where the login shell replaced
     /// itself, as on the server.
     ///
     /// **The mechanism is verified rather than assumed.** A shell build that ignores the
@@ -415,7 +414,7 @@ public final class FakeSSHD: @unchecked Sendable {
 
     public enum RCMechanism: String, Sendable {
         /// The shell's own rc variable - `BASH_ENV`, `ZDOTDIR`/`.zshenv` - which is what
-        /// `SQ-015` is a statement about.
+        /// makes a real rc file print on non-interactive startup.
         case rcFile
         /// The same bytes written ahead of the script on the channel's stdin, for a shell
         /// that reads no rc file for a script on stdin, or a build that ignores the one it
@@ -471,8 +470,8 @@ public final class FakeSSHD: @unchecked Sendable {
             guard let sh = ScriptShell.dash.executablePath else {
                 throw ServerModelUnavailable(reason: ScriptShell.dash.skipReason)
             }
-            // A dash login shell forks the `sh -s` it is given (`SQ-089`), which is spelled
-            // out here rather than left to this box's dash: Apple's replaces itself.
+            // A dash login shell forks the `sh -s` it is given, which is spelled out here
+            // rather than left to this box's dash: Apple's replaces itself.
             return ShellInvocation(
                 executable: sh, argv: [sh, "-c", "\(sh) -s; exit $?"], environment: environment,
                 stdinPreamble: rcBody())
@@ -503,23 +502,24 @@ public final class FakeSSHD: @unchecked Sendable {
     ///
     /// This box has GNU findutils and nothing else, so a busybox profile's `find` is a
     /// generated script that behaves the way BusyBox 1.36.1 was measured to: `-cmin` and
-    /// `-printf` rejected with `find: unrecognized: …` and rc 1 (`SQ-001`, `SQ-003`), and
-    /// `--version` printing an error and exiting **0** (`SQ-002`), which is the trap a
-    /// probe keyed on the exit status falls into. A GNU profile gets no shim at all and
-    /// runs the real `find`.
+    /// `-printf` rejected with `find: unrecognized: …` and rc 1, and `--version` printing
+    /// an error and exiting **0**, which is the trap a probe keyed on the exit status
+    /// falls into. A GNU profile gets no shim at all and runs the real `find`.
     ///
-    /// The same directory carries the profile's **clock** where `clockOffset` is not zero
-    /// (`SQ-054`). Docker has no time namespace, so no container can be made to disagree
-    /// with our clock and no testbed service ever will; a shimmed `date` is the only way a
-    /// skewed server can be run at all, and `H4` is the only coverage that case will ever
-    /// get. A profile at offset zero gets no `date` shim and runs the real one.
+    /// The same directory carries the profile's **clock** where `clockOffset` is not zero.
+    /// Docker has no time namespace, so no container can be made to disagree with our
+    /// clock and no testbed service ever will; a shimmed `date` is the only way a skewed
+    /// server can be run at all, and
+    /// `testTheSweepWindowIsElapsedTimeAndNeitherClocksAbsoluteValueEnters` is the only
+    /// coverage that case will ever get. A profile at offset zero gets no `date` shim and
+    /// runs the real one.
     func shimmedPATH(_ base: String) throws -> String {
         // Only a **busybox** profile is shimmed. A `.gnu` or `.bsd` profile runs this box's
-        // own `find`, which is the whole point of running the sweep against a real one - and
-        // shimming either of them would answer `find: unrecognized: -cmin` for a flavour that
-        // takes it. Where the box's `find` is not the flavour the profile claims, the
-        // scenario skips by name (`HostTools.flavourTakingCmin`, `SQ-081`); it never
-        // runs against a shim pretending to be findutils.
+        // own `find`, which is the whole point of running the sweep against a real one -
+        // and shimming either of them would answer `find: unrecognized: -cmin` for a
+        // flavour that takes it. Where the box's `find` is not the flavour the profile
+        // claims, the scenario skips by name (`HostTools.flavourTakingCmin`); it never runs
+        // against a shim pretending to be findutils.
         let needsFindShim: Bool
         switch profile.findFlavour {
         case .busybox, .busyboxNoCmin: needsFindShim = true
@@ -532,7 +532,7 @@ public final class FakeSSHD: @unchecked Sendable {
         guard needsFindShim else { return "\(bin.path):\(base)" }
         let script = """
             #!/bin/sh
-            # BusyBox 1.36.1's `find`, as measured on `alp` (SQ-001, SQ-002, SQ-003).
+            # BusyBox 1.36.1's `find`, as measured on `alp`.
             for __a in "$@"; do
               case "$__a" in
                 -cmin)    echo "find: unrecognized: -cmin" >&2; exit 1 ;;
@@ -567,7 +567,7 @@ public final class FakeSSHD: @unchecked Sendable {
         FileManager.default.isExecutableFile(atPath: $0)
     } ?? "/usr/bin/find"
 
-    /// The profile's own clock, as a `date` on the session's `PATH` (`SQ-054`).
+    /// The profile's own clock, as a `date` on the session's `PATH`.
     ///
     /// Only `date +%s` is shifted, because that is the only spelling anything of ours ever
     /// runs: the sweep script prints `"$(date +%s)"` before its first `find`
@@ -576,8 +576,8 @@ public final class FakeSSHD: @unchecked Sendable {
     ///
     /// The offset is applied to the *reading*, not to the box: nothing here touches this
     /// machine's clock, so a skewed profile and an unskewed one can run side by side in
-    /// one test, which is exactly what `H4` needs to show that the absolute values do not
-    /// enter the window at all.
+    /// one test, which is exactly what the sweep-window scenario needs to show that the
+    /// absolute values do not enter the window at all.
     private func writeClockShim(into bin: URL) throws {
         let real = ["/bin/date", "/usr/bin/date"].first {
             FileManager.default.isExecutableFile(atPath: $0)
@@ -585,7 +585,7 @@ public final class FakeSSHD: @unchecked Sendable {
         let offset = Int(profile.clockOffset.rounded())
         let script = """
             #!/bin/sh
-            # SQ-054: this server's clock is \(offset) s from ours. A container could never
+            # This server's clock is \(offset) s from ours. A container could never
             # be made to say this - Docker has no time namespace - so the model is the
             # only place a skewed server exists.
             for __a in "$@"; do
@@ -604,18 +604,18 @@ public final class FakeSSHD: @unchecked Sendable {
     ///
     /// One definition, used whether it lands in a real rc file or ahead of the script on
     /// stdin, so the two paths cannot drift: the difference between them is *where* the
-    /// bytes come from, never *what* they are. In particular `SQ-016`'s background child
-    /// belongs to both - it is what makes EOF never arrive on the channel, and losing it
-    /// in one path would turn that scenario into a test of nothing.
+    /// bytes come from, never *what* they are. In particular the background child that
+    /// holds stdout belongs to both - it is what makes EOF never arrive on the channel,
+    /// and losing it in one path would turn that scenario into a test of nothing.
     private func rcBody() -> String {
         var body = ""
         let noise = profile.loginShell.rcNoise
         if !noise.isEmpty { body += "printf '%s' \(singleQuoted(noise))\n" }
         if profile.loginShell.holdsStdoutOpen {
-            // `SQ-016`: the rc file leaves a background child holding stdout, so EOF never
-            // arrives on the channel and only the closing sentinel ends the read. Any
-            // reader that waits for EOF hangs - which is the case the sentinel exists
-            // for (docs/design/security.md).
+            // The rc file leaves a background child holding stdout, so EOF never arrives
+            // on the channel and only the closing sentinel ends the read. Any reader that
+            // waits for EOF hangs - which is the case the sentinel exists for
+            // (docs/design/security.md).
             body += "( sleep 120 & )\n"
         }
         return body
@@ -634,8 +634,8 @@ public struct ServerModelUnavailable: Error, LocalizedError {
     public var errorDescription: String? { reason }
 }
 
-/// `SQ-013`: what a `ForceCommand internal-sftp` account answers an exec channel with -
-/// the plain sentence, or SFTP framing. Both mean "no shell access (ForceCommand)".
+/// What a `ForceCommand internal-sftp` account answers an exec channel with - the plain
+/// sentence, or SFTP framing. Both mean "no shell access (ForceCommand)".
 public struct ForceCommandRefusal: Error {
     public let bytes: Data
     public init(bytes: Data) { self.bytes = bytes }
@@ -667,24 +667,25 @@ public struct LoginShellAccount: Sendable {
     public let environment: [String: String]
     public let expectedPATH: String
     public let expectedAuthSock: String?
-    /// The bytes the rc file prints before anything of ours (`SQ-015`).
+    /// The bytes the rc file prints before anything of ours.
     public let noise: String
-    /// `SQ-016`: the rc file leaves a background child holding stdout, so EOF never
-    /// arrives and only the closing sentinel can end the read.
+    /// The rc file leaves a background child holding stdout, so EOF never arrives and
+    /// only the closing sentinel can end the read.
     public let holdsStdoutOpen: Bool
 }
 
 extension FakeSSHD {
 
     /// Builds the account's login-shell shape: an rc file that prints the profile's noise
-    /// and exports a `PATH` and an `SSH_AUTH_SOCK` (docs/design/ssh.md, `SQ-015`).
+    /// and exports a `PATH` and an `SSH_AUTH_SOCK` (docs/design/ssh.md).
     ///
     /// A **different mechanism** from the exec channel's above, deliberately. An exec
     /// channel runs `sh -s` non-interactively, where bash reads `BASH_ENV`; the snapshot
     /// runs `<shell> -ilc`, an *interactive login* shell, where bash reads
     /// `.bash_profile`, zsh reads `.zshenv` under `ZDOTDIR` and dash reads `.profile` -
     /// and `BASH_ENV` is not consulted at all. The bytes are the same and they arrive in
-    /// the same place, in front of the sentinel, which is the whole of `SQ-015`.
+    /// the same place, in front of the sentinel, which is all a server whose rc files
+    /// print does.
     ///
     /// Nothing is faked if the mechanism does not fire: the same rc file exports the
     /// `PATH` the caller then asserts on, so a shell that never read it fails the scenario
@@ -734,8 +735,8 @@ extension FakeSSHD {
             body += "printf '%s' \(loginQuoted(shell.rcNoise))\n"
         }
         if shell.holdsStdoutOpen {
-            // `SQ-016`: the background child inherits the shell's stdout - the pipe the
-            // reader is on - so EOF never arrives however long it waits.
+            // The background child inherits the shell's stdout - the pipe the reader is
+            // on - so EOF never arrives however long it waits.
             body += "( sleep 120 & )\n"
         }
         body += "PATH=\(loginQuoted(path)); export PATH\n"
@@ -754,7 +755,7 @@ extension FakeSSHD {
         case .bashQuiet, .bashNoisy, .bashBackgroundHolder:
             // An interactive login bash reads `.bash_profile` and not `.bashrc`; the
             // testbed's accounts keep the noise in `.bashrc` and source it from there,
-            // which is the ordinary Debian shape and the one `SQ-015` names.
+            // which is the ordinary Debian shape and the one measured on `deb-shells`.
             rcName = ".bashrc"
             try body.write(to: home.appendingPathComponent(".bashrc"),
                            atomically: true, encoding: .utf8)
@@ -763,7 +764,7 @@ extension FakeSSHD {
                 atomically: true, encoding: .utf8)
         case .zsh:
             // `.zshenv` is read for *every* zsh invocation, which is why a zsh account's
-            // noise reaches even a non-interactive channel (`SQ-015`).
+            // noise reaches even a non-interactive channel.
             rcName = ".zshenv"
             environment["ZDOTDIR"] = home.path
             try body.write(to: home.appendingPathComponent(".zshenv"),
@@ -784,7 +785,7 @@ extension FakeSSHD {
     }
 
     /// A real directory with nothing in it, for a script that has to run with **no tools
-    /// on its `PATH`** (`SQ-067`).
+    /// on its `PATH`**.
     ///
     /// A server may have neither `sha256sum` nor `shasum`, which is why the helper's
     /// verification falls back to the remote file's size plus running the binary with

@@ -33,10 +33,10 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: Authentication refused
 
-    /// **R16** - the account's home is not mounted yet when the location reconnects, so
-    /// the key is refused once (`Permission denied (publickey)`); the next attempt works.
-    /// The slow timer's first retry is due five minutes (+/-20 %) after the refusal.
-    @Test func r16ARefusedKeyIsRetriedOnTheSlowTimer() async throws {
+    /// The account's home is not mounted yet when the location reconnects, so the key is
+    /// refused once (`Permission denied (publickey)`); the next attempt works. The slow
+    /// timer's first retry is due five minutes (+/-20 %) after the refusal.
+    @Test func aRefusedKeyIsRetriedOnTheSlowTimer() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.failAuthentication(times: 1)
@@ -49,12 +49,12 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R16** - refused at the reconnect, with the user at the Mac, and a path change
-    /// half a minute later is merged into that attempt. One more a minute after it is the
+    /// Refused at the reconnect, with the user at the Mac, and a path change half a
+    /// minute later is merged into that attempt. One more a minute after it is the
     /// interval's early attempt, and is refused too; a third change in the same interval
     /// makes no attempt at all. The slow timer, which the early attempt did not move,
     /// brings it back.
-    @Test func r16ARefusedKeyIsRetriedOnAPathChange() async throws {
+    @Test func aRefusedKeyIsRetriedOnAPathChange() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.base.presence.setPresent()
@@ -86,11 +86,11 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R16** - refused for two attempts with nothing else happening: the slow timer
-    /// alone brings it back. Its first retry is due five minutes (+/-20 %) after the
+    /// Refused for two attempts with nothing else happening: the slow timer alone
+    /// brings it back. Its first retry is due five minutes (+/-20 %) after the
     /// refusal and it never waits more than thirty, and it is slow: no two refused
     /// attempts less than a minute apart.
-    @Test func r16TwoRefusalsRecoverOnTheSlowTimerAlone() async throws {
+    @Test func twoRefusalsRecoverOnTheSlowTimerAlone() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.failAuthentication(times: 2)
@@ -108,11 +108,11 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The key agent and the authentication deadline
 
-    /// **R17** - a location that depends on a key agent wakes with the screen locked and
-    /// the agent not unlocked yet. Its first attempt finds the key agent not ready, and
-    /// from then on it makes none while nobody is there; once the user unlocks the screen
-    /// it connects, retrying past the key agent's slow start.
-    @Test func r17AKeyAgentLocationWaitsForTheUser() async throws {
+    /// A location that depends on a key agent wakes with the screen locked and the agent
+    /// not unlocked yet. Its first attempt finds the key agent not ready, and from then
+    /// on it makes none while nobody is there; once the user unlocks the screen it
+    /// connects, retrying past the key agent's slow start.
+    @Test func aKeyAgentLocationWaitsForTheUser() async throws {
         await Self.scenario(agentDependent: true) { harness in
             try await harness.run(for: 10)
             try await harness.sleepMac(willSleep: true)
@@ -135,10 +135,11 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R17**, the other side - a location that depends on a key agent whose keys are
-    /// loaded needs nobody at the Mac. The screen is locked overnight, the server restarts,
-    /// and the location reconnects on its own as soon as `sshd` is back.
-    @Test func r17AKeyAgentLocationWithItsKeysLoadedReconnectsWhileLocked() async throws {
+    /// The other side of a key agent that is not ready - a location that depends on a key
+    /// agent whose keys are loaded needs nobody at the Mac. The screen is locked
+    /// overnight, the server restarts, and the location reconnects on its own as soon as
+    /// `sshd` is back.
+    @Test func aKeyAgentLocationWithItsKeysLoadedReconnectsWhileLocked() async throws {
         await Self.scenario(agentDependent: true) { harness in
             try await harness.run(for: 10)
             harness.base.presence.set(idleSeconds: 3600, screenLocked: true)
@@ -152,11 +153,11 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R17** - a location that depends on a key agent hits the 60 s authentication
-    /// deadline (a security key waiting for a touch) while the user is at the Mac, and the
-    /// user walks away. Nothing is attempted while they are gone; the screen unlock
-    /// re-arms one attempt, which connects.
-    @Test func r17ADeadlineStopWaitsForThePresenceGatedReArm() async throws {
+    /// A location that depends on a key agent hits the 60 s authentication deadline (a
+    /// security key waiting for a touch) while the user is at the Mac, and the user walks
+    /// away. Nothing is attempted while they are gone; the screen unlock re-arms one
+    /// attempt, which connects.
+    @Test func aDeadlineStopWaitsForThePresenceGatedReArm() async throws {
         await Self.scenario(agentDependent: true) { harness in
             try await harness.run(for: 10)
             harness.base.presence.setPresent()
@@ -195,11 +196,11 @@ extension AgentScenarios.ResilienceScenarios {
 
     // MARK: The host key
 
-    /// **R18** - the Mac joins a network where the server's name answers with a different
-    /// host key (a captive portal, a hotel's DNS), stays there twenty minutes, and comes
-    /// home. While the key is wrong the agent retries only on the slow cadence; back home,
-    /// with the user at the Mac, the path change brings it back.
-    @Test func r18AWrongHostKeyOnAForeignNetwork() async throws {
+    /// The Mac joins a network where the server's name answers with a different host key
+    /// (a captive portal, a hotel's DNS), stays there twenty minutes, and comes home.
+    /// While the key is wrong the agent retries only on the slow cadence; back home, with
+    /// the user at the Mac, the path change brings it back.
+    @Test func aWrongHostKeyOnAForeignNetworkConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             try await harness.setNetworkPath(false)
@@ -225,10 +226,10 @@ extension AgentScenarios.ResilienceScenarios {
         }
     }
 
-    /// **R18** - the host key is wrong for two minutes (the server's admin restored a
-    /// backup with old keys, then put the right ones back) with no network change at all:
-    /// the slow timer brings it back.
-    @Test func r18AWrongHostKeyFixedOnTheServer() async throws {
+    /// The host key is wrong for two minutes (the server's admin restored a backup with
+    /// old keys, then put the right ones back) with no network change at all: the slow
+    /// timer brings it back.
+    @Test func aWrongHostKeyFixedOnTheServerConverges() async throws {
         await Self.scenario { harness in
             try await harness.run(for: 10)
             harness.host.failHostKey(true)

@@ -32,8 +32,8 @@ public struct JumpHop: Sendable, Equatable {
     /// Parses one comma-separated element of a resolved `proxyjump` value, or of the
     /// `--jump` sugar the CLI accepts. IPv6 literals are written `[::1]:22` as `ssh`
     /// writes them. `ssh -G` prints the last hop of a chain as `[user@]host[:port]` and
-    /// every hop before it as it was written (SQ-090), so an `ssh://` hop reaches this
-    /// from any position but the last, and from a `--jump`.
+    /// every hop before it as it was written, so an `ssh://` hop reaches this from any
+    /// position but the last, and from a `--jump`.
     ///
     /// The host runs to the first `:`, or past the `]` of a bracketed one, and the port
     /// after it is read by `port(_:)`, or is none when it is empty (`bastion:`), as `ssh`
@@ -109,7 +109,7 @@ public struct JumpHop: Sendable, Equatable {
     static let uriScheme = "ssh://"
 
     /// `[user[;parameters]@]host[:port][/]`, the part of an `ssh://` hop after the scheme,
-    /// read as OpenSSH's `parse_ssh_uri` reads it (SQ-090):
+    /// read as OpenSSH's `parse_ssh_uri` reads it:
     ///
     /// - the user runs to the first `@`, loses anything from a `;` on, may not be empty,
     ///   and is percent-decoded, with `+` read as a space;

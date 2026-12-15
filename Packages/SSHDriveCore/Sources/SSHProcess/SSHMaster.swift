@@ -125,7 +125,7 @@ public actor SSHMaster {
     /// PIN is a failure, and "add explains which prompt it saw" has to survive it.
     /// Retiring the session is what stops it answering; forgetting it is what makes it
     /// unreadable, and the collect connection does that itself when it has finished with
-    /// it (scenario `Q8`).
+    /// it (`theTokenIsMintedUsedCommittedAndRetiredAndEveryPromptClassifies`).
     public private(set) var lastAskpassToken: String?
 
     public init(configuration: Configuration) {
@@ -369,7 +369,7 @@ public actor SSHMaster {
 
     /// The socket check again, after `ssh` has given up: a key agent that was there at the
     /// spawn and has gone since leaves the same bare `Permission denied (publickey)` as a
-    /// key the server refused, and only the socket can tell them apart (gotcha 40).
+    /// key the server refused, and only the socket can tell them apart.
     private func keyAgentSocketFailedNow() -> Bool {
         guard configuration.agentDependent else { return false }
         return IdentityAgentCheck.probe(

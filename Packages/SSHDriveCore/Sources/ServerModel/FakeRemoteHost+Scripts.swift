@@ -139,9 +139,9 @@ extension FakeRemoteHost {
     /// The account's permissions are the SFTP model's (`FakeSFTPServer.permits`): `find`
     /// prints nothing below a directory the account cannot read and search and counts it
     /// an error, except that BSD `find` skips a directory it may read and not search
-    /// without a word (`SQ-093`). GNU `find` with `-print0` and no window prints the names
-    /// in such a directory from their directory entries; the agent never sends GNU that
-    /// shape, so the model leaves it out.
+    /// without a word. GNU `find` with `-print0` and no window prints the names in such a
+    /// directory from their directory entries; the agent never sends GNU that shape, so
+    /// the model leaves it out.
     func runSweep(_ script: RemoteScript) -> (Data, Int32, String) {
         let arguments = script.arguments
         guard let canonical = arguments.first else { return (Data(), 1, "") }
@@ -355,7 +355,7 @@ extension FakeRemoteHost {
 /// until `FakeRemoteHost.resumeStalledScripts()` lets it finish.
 ///
 /// A sweep runs under the heartbeat wrapper, so its channel ends with the wrapper's
-/// status rather than the script's (`SQ-089`).
+/// status rather than the script's.
 final class OneShotProcess: HostProcess, @unchecked Sendable {
     private weak var host: FakeRemoteHost?
     private let channel: HostExecChannel
@@ -444,8 +444,10 @@ final class OneShotProcess: HostProcess, @unchecked Sendable {
 /// one kills it, and EOF on stdin kills it at once.
 ///
 /// It is the inotify build (`helper/src/watch_inotify.rs`) on a Linux server and the
-/// kqueue build (`watch_kqueue.rs`) elsewhere, and the two differ where `SQ-091` says:
-/// in a watched directory the account cannot read in full (`kqueueReported(_:at:)`,
+/// kqueue build (`watch_kqueue.rs`) elsewhere, and the two differ as measured on macOS
+/// 27.2 and Linux 6.1 in a watched directory the account cannot read in full: kqueue
+/// says only that the directory changed, while inotify names every entry and goes on
+/// naming them after the mode changes (`kqueueReported(_:at:)`,
 /// `inotifyFollowUp(_:at:)`).
 final class HelperProcess: HostProcess, @unchecked Sendable {
 
@@ -690,7 +692,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
     }
 
     /// `kill -9` of the helper: the wrapper sees its child gone and ends the channel, with
-    /// nothing on stderr (`SQ-089`).
+    /// nothing on stderr.
     func kill() { finish(status: host.profile.wrapperEndStatus) }
 
     /// The wrapper gives up, as `start`'s watchdog does once the server's clock passes its
@@ -749,7 +751,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         }
     }
 
-    // MARK: The inotify build (`SQ-091`)
+    // MARK: The inotify build
 
     /// The inotify build names every entry whatever its directory's mode, and the agent
     /// learns about a new name by listing the directory, which fails while the account
@@ -779,7 +781,7 @@ final class HelperProcess: HostProcess, @unchecked Sendable {
         }
     }
 
-    // MARK: The kqueue build (`SQ-091`)
+    // MARK: The kqueue build
 
     /// A kqueue vnode event says only that a directory changed, so the kqueue build reads
     /// the directory and compares the reading with its last complete one. Between two

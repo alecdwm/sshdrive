@@ -11,14 +11,14 @@ import ServerModel
 import Testing
 import XPCProtocols
 
-/// Suite E's cost half: the first Finder listing of a directory nobody would call small,
-/// end to end over the wire, and the `item(for:)` storm that follows it.
+/// The cost of a large listing: the first Finder listing of a directory nobody would
+/// call small, end to end over the wire, and the `item(for:)` storm that follows it.
 extension AgentScenarios {
 
     @Suite(.serialized) struct LargeListingScenarios {
 
-        /// **E7**: ten thousand entries, listed once, read back once each, and replayed
-        /// through the working set.
+        /// Ten thousand entries, listed once, read back once each, and replayed through
+        /// the working set.
         ///
         /// What it defends is *shape*, not milliseconds. A listing of `n` entries must
         /// cost a constant number of statement compilations, a bounded number of wire
@@ -34,7 +34,7 @@ extension AgentScenarios {
         /// wire 0.20, the name rules 0.05, the row build 0.27, the transaction 0.29), the
         /// `item(for:)` storm 0.31 s, the working-set replay 0.34 s; **release**, 0.49 s,
         /// 0.21 s and 0.20 s.
-        @Test func e7ATenThousandEntryFirstListing() async throws {
+        @Test func aTenThousandEntryFirstListing() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let clock = ContinuousClock()
@@ -104,7 +104,7 @@ extension AgentScenarios {
 
             print(
                 """
-                E7 (\(Self.entryCount) entries): listing \(listingTime.ms) ms, \
+                first listing of \(Self.entryCount) entries: listing \(listingTime.ms) ms, \
                 item(for:) storm \(stormTime.ms) ms, working-set replay \(replayTime.ms) ms, \
                 whole scenario \(total.ms) ms
                 """)
@@ -130,12 +130,13 @@ extension AgentScenarios {
             #expect(opendirs.count == 1, "a listing opens its directory once")
             #expect(
                 server.readdirRequests <= 100 + 16,
-                "SQ-051: a hundred pages cost a hundred readdirs and at most one window of over-issue")
+                "a hundred pages cost a hundred readdirs and at most one window of over-issue")
             #expect(
                 server.requests.filter { $0.hasPrefix("lstat") }.count <= 2,
                 "docs/design/security.md: re-lstats the container, and nothing else is stat'ed per entry")
-            #expect(connection.readlinkCount == 20, "SQ-031: one readlink per link, and no more")
-            // That they go out *concurrently* is `M2`'s assertion, not this one: with no
+            #expect(connection.readlinkCount == 20, "one readlink per link, and no more")
+            // That they go out *concurrently* is asserted by
+            // `aLinkHeavyListingReadsItsTargetsThroughTheWindow`, not here: with no
             // latency in the fake there is nothing to stop the scheduler answering each
             // before the next is issued, and a high-water mark measured that way is a
             // coin toss.
@@ -145,10 +146,10 @@ extension AgentScenarios {
             // many entries there are.
             #expect(
                 compilations.all().count <= 16,
-                "E7: a listing's compilations are a constant, not one per entry")
+                "a listing's compilations are a constant, not one per entry")
             #expect(
                 statements.all().count <= 3 * Self.entryCount + 100,
-                "E7: three statements an entry and a fixed overhead, and no fourth")
+                "three statements an entry and a fixed overhead, and no fourth")
             #expect(
                 statements.all().filter { $0.sql.hasPrefix("BEGIN IMMEDIATE") }.count == 1,
                 "still one transaction (docs/design/item-index.md)")
@@ -158,16 +159,16 @@ extension AgentScenarios {
             // of compilations for the whole storm and the replay together.
             #expect(
                 readerStatements.all().count <= 2 * Self.entryCount + 100,
-                "E7: one statement an item(for:), plus the replay's own reads")
+                "one statement an item(for:), plus the replay's own reads")
             #expect(
                 readerCompilations.all().count <= 8,
-                "E7: the reader compiles a constant number of statements")
+                "the reader compiles a constant number of statements")
 
             // And no log line per entry: a `Logger` call is not free on either platform,
             // and one per row turns a listing into a log flood.
             #expect(
                 listingLogLines <= 50,
-                "E7: a listing logs about the listing, not about each of its entries")
+                "a listing logs about the listing, not about each of its entries")
 
             // One generous guard, so the scenario says something about time without
             // failing whenever the box is busy - and it does get busy: the same pure-CPU
@@ -175,7 +176,7 @@ extension AgentScenarios {
             // scenario went from 1.7 s to 3.9 s with it. The bar is set where only a
             // multiple of the worst of that trips it; the counts above are the real
             // signal, and they do not move with the box at all.
-            #expect(total < .seconds(15), "E7: ten thousand entries, end to end")
+            #expect(total < .seconds(15), "ten thousand entries, end to end")
         }
 
         static let entryCount = 10_000

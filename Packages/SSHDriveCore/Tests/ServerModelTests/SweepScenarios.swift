@@ -7,8 +7,8 @@ import SFTP
 import SSHProcess
 @testable import ServerModel
 
-/// Suite H's server half: the `find` flavour probe and the sweep it selects
-/// (`docs/design/testing.md`).
+/// The change-detection scenarios' server half: the `find` flavour probe and the
+/// sweep it selects (`docs/design/testing.md`).
 ///
 /// This box has GNU findutils and no busybox, so a busybox server's `find` is a generated
 /// shim that behaves the way BusyBox 1.36.1 was **measured** to - `-cmin` and `-printf`
@@ -16,10 +16,10 @@ import SSHProcess
 /// runs the script is a real one either way; the busybox *ash* rows, which need the
 /// busybox binary itself, skip by name.
 ///
-/// A profile with a `clockOffset` gets a `date` shim beside it (`SQ-054`), which is the
-/// only way a clock-skewed server can be run at all: Docker has no time namespace, so no
-/// container and no testbed service will ever disagree with our clock. Everything else -
-/// the shell, the script, `find`, the trees, their mtimes and the kill that truncates a
+/// A profile with a `clockOffset` gets a `date` shim beside it, which is the only way a
+/// clock-skewed server can be run at all: Docker has no time namespace, so no container
+/// and no testbed service will ever disagree with our clock. Everything else - the
+/// shell, the script, `find`, the trees, their mtimes and the kill that truncates a
 /// sweep - is real.
 final class SweepScenarios: XCTestCase {
 
@@ -62,33 +62,32 @@ final class SweepScenarios: XCTestCase {
             .map { String(decoding: $0, as: UTF8.self) }
     }
 
-    // MARK: - H1: the flavour probe
+    // MARK: - The flavour probe
 
-    /// **H1** (`SQ-001`, `SQ-002`, `SQ-003`): busybox `find --version` prints an error and
-    /// **exits 0**, so a flavour probe keyed on the exit status calls every busybox server
-    /// GNU - and every sweep on it then fails outright with nothing on stdout. Ours reads
-    /// the `busybox` banner and the `-cmin` answer, and this runs the shipping
-    /// `ServerProbe.script` to prove it.
-    func testH1_theFlavourProbeReadsTheBannerAndNeverTheExitStatus() async throws {
+    /// busybox `find --version` prints an error and **exits 0**, so a flavour probe keyed
+    /// on the exit status calls every busybox server GNU - and every sweep on it then
+    /// fails outright with nothing on stdout. Ours reads the `busybox` banner and the
+    /// `-cmin` answer, and this runs the shipping `ServerProbe.script` to prove it.
+    func testTheFlavourProbeReadsTheBannerAndNeverTheExitStatus() async throws {
         let server = try sshd(busyboxServer)
 
         // The trap itself, measured: `--version` fails and still exits 0.
         let exitStatus = try await records(
             server, body: "find --version >/dev/null 2>&1; printf '%s\\000' \"$?\"", expecting: 1)
         XCTAssertEqual(exitStatus.first, "0",
-                       "SQ-002: a probe keyed on this would call a busybox server GNU")
+                       "a probe keyed on this would call a busybox server GNU")
 
         let probe = try await records(
             server, body: ServerProbe.script, expecting: ServerProbe.recordCount, timeout: 25)
         XCTAssertGreaterThanOrEqual(probe.count, ServerProbe.recordCount)
-        XCTAssertEqual(probe[6], "no", "SQ-001: `find -cmin` is not accepted")
-        XCTAssertEqual(probe[7], "no", "SQ-003: nor is `-printf`")
+        XCTAssertEqual(probe[6], "no", "`find -cmin` is not accepted")
+        XCTAssertEqual(probe[7], "no", "nor is `-printf`")
         XCTAssertTrue(probe[8].lowercased().contains("busybox"),
-                      "SQ-002: the banner is what the probe reads: \(probe[8])")
+                      "the banner is what the probe reads: \(probe[8])")
         XCTAssertEqual(
             ServerProbe.flavour(fromVersionText: probe[8], takesCmin: probe[6] == "yes"),
             "busybox",
-            "SQ-002: banner plus the -cmin answer, never the exit status")
+            "banner plus the -cmin answer, never the exit status")
 
         // And the control: the same probe against the host's own `find`. A GNU-`find`
         // profile is only a GNU control where this box actually has GNU findutils; on a
@@ -106,31 +105,31 @@ final class SweepScenarios: XCTestCase {
         XCTAssertNotEqual(
             ServerProbe.flavour(fromVersionText: gnuProbe[8], takesCmin: gnuProbe[6] == "yes"),
             "busybox",
-            "SQ-002: and it is never mistaken for busybox, which is the classification that costs a sweep")
+            "and it is never mistaken for busybox, which is the classification that costs a sweep")
         if hostIsGNU {
             XCTAssertEqual(gnuProbe[6], "yes", "GNU find takes -cmin")
-            XCTAssertEqual(gnuProbe[7], "yes", "SQ-003: and -printf")
+            XCTAssertEqual(gnuProbe[7], "yes", "and -printf")
         } else {
-            print("H1: the GNU control row is a BSD one on this box - `find` here is \(gnuProbe[8])")
+            print("the GNU control row is a BSD one on this box - `find` here is \(gnuProbe[8])")
         }
     }
 
-    // MARK: - Q43: the probe and the helper's directory
+    // MARK: - The probe and the helper's directory
 
-    /// **Q43** - the server probe writes nothing for a location that does not run the
-    /// helper, and leaves no directory it did not find for one that does.
+    /// The server probe writes nothing for a location that does not run the helper,
+    /// and leaves no directory it did not find for one that does.
     ///
     /// The shipping `ServerProbe.script` on a real shell, with `$HOME` an empty directory.
     /// Without `check` it names `~/.cache/sshdrive` and makes nothing. With `check` it
     /// makes the directory, finds that a program written there runs, says `exec`, and
     /// removes the directory and the `~/.cache` it made for the test. With the directory
     /// already there and holding a file, the test runs in it and leaves both as they were.
-    func testQ43_theProbeLeavesNoHelperDirectoryItDidNotFind() async throws {
+    func testTheProbeLeavesNoHelperDirectoryItDidNotFind() async throws {
         if ProcessInfo.processInfo.environment["XDG_CACHE_HOME"] != nil {
             throw XCTSkip("XDG_CACHE_HOME is set, so the probe would test the directory there")
         }
         let files = FileManager.default
-        let home = files.temporaryDirectory.appendingPathComponent("q43-home-\(UUID().uuidString)")
+        let home = files.temporaryDirectory.appendingPathComponent("home-\(UUID().uuidString)")
         try files.createDirectory(at: home, withIntermediateDirectories: true)
         defer { try? files.removeItem(at: home) }
         let server = try sshd(ServerProfile.debian.with(home: home.path))
@@ -146,12 +145,12 @@ final class SweepScenarios: XCTestCase {
 
         let unchecked = try await cacheRecord([])
         XCTAssertEqual(unchecked, "unchecked \(directory)")
-        XCTAssertFalse(files.fileExists(atPath: cache), "Q43: no test, no write")
+        XCTAssertFalse(files.fileExists(atPath: cache), "no test, no write")
 
         let made = try await cacheRecord(["check"])
         XCTAssertEqual(made, "exec \(directory)")
         XCTAssertFalse(
-            files.fileExists(atPath: cache), "Q43: the test removes the directories it made")
+            files.fileExists(atPath: cache), "the test removes the directories it made")
 
         try files.createDirectory(atPath: directory, withIntermediateDirectories: true)
         let binary = "sshdrive-helper-0.1.0-linux-x86_64"
@@ -160,17 +159,17 @@ final class SweepScenarios: XCTestCase {
         XCTAssertEqual(found, "exec \(directory)")
         XCTAssertEqual(
             try files.contentsOfDirectory(atPath: directory), [binary],
-            "Q43: a directory that was there keeps what it held, and only that")
+            "a directory that was there keeps what it held, and only that")
     }
 
-    // MARK: - H2 / SQ-004: the second refusal
+    // MARK: - The second refusal
 
-    /// **H2** (`SQ-004`): a busybox `-cmin` does not lose a field, it **fails the whole
-    /// sweep** - `find: unrecognized: -cmin`, rc 1, nothing on stdout. So `SweepPlan`
-    /// refuses `-cmin` and `-printf` on a busybox flavour a *second* time even when the
-    /// probe claims them, and this runs both plans against a real busybox `find` to show
-    /// what the second refusal is worth.
-    func testH2_aWronglyClaimedCminFailsTheWholeSweepAndSweepPlanRefusesItAnyway() async throws {
+    /// A busybox `-cmin` does not lose a field, it **fails the whole sweep** -
+    /// `find: unrecognized: -cmin`, rc 1, nothing on stdout. So `SweepPlan` refuses
+    /// `-cmin` and `-printf` on a busybox flavour a *second* time even when the probe
+    /// claims them, and this runs both plans against a real busybox `find` to show what
+    /// the second refusal is worth.
+    func testAWronglyClaimedCminFailsTheWholeSweepAndSweepPlanRefusesItAnyway() async throws {
         let server = try sshd(busyboxServer)
 
         // The plan is the second line of defence: a probe that got it wrong changes
@@ -178,8 +177,8 @@ final class SweepScenarios: XCTestCase {
         let claimed = SweepPlan(
             shallowRoots: ["."], recursiveRoots: [], flavour: .busybox,
             takesCmin: true, takesPrintf: true, windowMinutes: 60)
-        XCTAssertFalse(claimed.usesCmin, "SQ-004: refused a second time on a busybox flavour")
-        XCTAssertFalse(claimed.usesPrintf, "SQ-003")
+        XCTAssertFalse(claimed.usesCmin, "refused a second time on a busybox flavour")
+        XCTAssertFalse(claimed.usesPrintf, "nor -printf")
 
         // What it is worth: the plan the probe would have built runs `-cmin` for real, and
         // the whole sweep comes back with nothing at all.
@@ -191,7 +190,7 @@ final class SweepScenarios: XCTestCase {
             server, body: wrongScript.body, arguments: wrongScript.arguments, expecting: 3)
         XCTAssertLessThanOrEqual(
             wrongOut.filter { $0.hasPrefix("./") || $0.hasPrefix(".") && $0.count > 1 }.count, 0,
-            "SQ-004: `-cmin` took the whole sweep with it, not one field")
+            "`-cmin` took the whole sweep with it, not one field")
 
         // And the plan we actually build returns records.
         let rightScript = claimed.script()
@@ -202,13 +201,13 @@ final class SweepScenarios: XCTestCase {
         XCTAssertNotNil(Int(rightOut[0]), "the first record is the server's own clock")
     }
 
-    // MARK: - H3: what the fallback costs
+    // MARK: - What the fallback costs
 
-    /// **H3** (`SQ-005`): `-mmin` **misses a ctime-only change**. A `chmod` on a file whose
-    /// mtime was set back to 2020 is found by GNU `-cmin` and missed by `-mmin`, which is
-    /// the whole cost of the busybox fallback - measured here on a real `find` rather than
-    /// asserted from the manual.
-    func testH3_mminMissesACtimeOnlyChangeAndCminFindsIt() async throws {
+    /// `-mmin` **misses a ctime-only change**. A `chmod` on a file whose mtime was set
+    /// back to 2020 is found by GNU `-cmin` and missed by `-mmin`, which is the whole cost
+    /// of the busybox fallback - measured here on a real `find` rather than asserted from
+    /// the manual.
+    func testMminMissesACtimeOnlyChangeAndCminFindsIt() async throws {
         let server = try sshd(.debian)
         let body = """
             __d=$(mktemp -d "${TMPDIR:-/tmp}/sshdrive-sweep-XXXXXX")
@@ -220,8 +219,8 @@ final class SweepScenarios: XCTestCase {
             rm -rf "$__d"
             """
         let out = try await records(server, body: body, expecting: 2)
-        XCTAssertEqual(out[0], "1", "SQ-005: `-cmin` sees the chmod, because ctime moved")
-        XCTAssertEqual(out[1], "0", "SQ-005: `-mmin` does not, because mtime did not")
+        XCTAssertEqual(out[0], "1", "`-cmin` sees the chmod, because ctime moved")
+        XCTAssertEqual(out[1], "0", "`-mmin` does not, because mtime did not")
 
         // Which is exactly what the sweep on a busybox server loses, and what `status`
         // has to carry as a note.
@@ -235,13 +234,13 @@ final class SweepScenarios: XCTestCase {
         XCTAssertTrue(gnu.script().body.contains("-cmin -60"))
     }
 
-    /// **H6** (`SQ-007`, `SQ-050`): `find` has no portable `--`, so a top-level directory
-    /// named `-name` would be read as an option and take the whole sweep with it. Every
-    /// root is spelled `./name`, and the six weird names of the testbed's `weird/` tree go
-    /// through `set --` single-quoted, each returning its own file and creating no `pwned`
-    /// file. Run against a real shell and a real `find`, which is the only way the quoting
-    /// rule means anything.
-    func testH6_everyRootIsSpelledDotSlashAndTheWeirdNamesSurviveTheQuotingRule() async throws {
+    /// `find` has no portable `--`, so a top-level directory named `-name` would be read
+    /// as an option and take the whole sweep with it. Every root is spelled `./name`, and
+    /// the six weird names of the testbed's `weird/` tree go through `set --`
+    /// single-quoted, each returning its own file and creating no `pwned` file. Run
+    /// against a real shell and a real `find`, which is the only way the quoting rule
+    /// means anything.
+    func testEveryRootIsSpelledDotSlashAndTheWeirdNamesSurviveTheQuotingRule() async throws {
         let server = try sshd(.debian)
         let weird = ["$(echo pwned)", "quote'name", "space in name", "*star*",
                      "[bracket]", "back\\slash", "-name"]
@@ -262,7 +261,7 @@ final class SweepScenarios: XCTestCase {
             takesCmin: true, takesPrintf: false, windowMinutes: 60)
         let script = plan.script()
         for root in plan.batches.flatMap(\.roots) {
-            XCTAssertTrue(root.hasPrefix("./"), "SQ-007: every root is spelled ./name")
+            XCTAssertTrue(root.hasPrefix("./"), "every root is spelled ./name")
         }
         body += script.body
         body += """
@@ -274,25 +273,26 @@ final class SweepScenarios: XCTestCase {
             server, body: body, arguments: [String(weird.count)] + weird + script.arguments,
             expecting: 64)
         XCTAssertEqual(out.last(where: { !$0.isEmpty }), "0",
-                       "SQ-050: no `pwned` file: the single-quoting held under a real shell")
+                       "no `pwned` file: the single-quoting held under a real shell")
         for name in weird {
             XCTAssertTrue(
                 out.contains { $0.contains("\(name)/inside.txt") },
-                "SQ-007/SQ-050: `\(name)` was swept as a root and returned its own file")
+                "`\(name)` was swept as a root and returned its own file")
         }
     }
 
-    // MARK: - H12: a shallow root inside an excluded subtree
+    // MARK: - A shallow root inside an excluded subtree
 
-    /// **H12**, the sweep's half: a directory inside an excluded subtree can be a shallow
-    /// root of its own - one opened in Finder, or the directory a file re-pinned inside
-    /// the exclusion sits in (docs/design/root-set.md) - and the exclusion's `-path …
-    /// -prune` belongs to the recursive invocation alone. In the shallow one it would
-    /// match the root itself at depth 0 and prune it before anything under it was printed.
+    /// The sweep's half of watching a pinned item through its parent: a directory inside
+    /// an excluded subtree can be a shallow root of its own - one opened in Finder, or the
+    /// directory a file re-pinned inside the exclusion sits in (docs/design/root-set.md) -
+    /// and the exclusion's `-path … -prune` belongs to the recursive invocation alone. In
+    /// the shallow one it would match the root itself at depth 0 and prune it before
+    /// anything under it was printed.
     ///
     /// Real `find`, real tree: the shallow root returns its own children, and the pin's
     /// walk still skips the excluded subtree.
-    func testH12_aShallowRootInsideAnExcludedSubtreeIsSweptOneLevelDeep() async throws {
+    func testAShallowRootInsideAnExcludedSubtreeIsSweptOneLevelDeep() async throws {
         let server = try sshd(.debian)
         let root = try makeTree([
             "Photos/keep.jpg", "Photos/Raw/best.dng", "Photos/Raw/2023/old.dng",
@@ -313,18 +313,19 @@ final class SweepScenarios: XCTestCase {
             "pruned from the pin's walk, and two levels below the shallow root")
     }
 
-    // MARK: - H16: a root that is no longer a directory
+    // MARK: - A root that is no longer a directory
 
-    /// **H16**, the sweep's half: `find` reports a root that is not there on stderr alone,
-    /// and a root deleted or renamed moves nothing inside it, so each batch prints a
-    /// `gone` record ahead of its `find` for every root that is no longer a directory.
-    /// Real shell, real `find`, real tree, in both output shapes: a deleted root, a
-    /// renamed one, one replaced by a file and one by a link to a directory are each
-    /// reported, in the spelling they were swept under, from a shallow batch and a
-    /// recursive one, and the roots that are still there are swept as before.
-    func testH16_aRootThatIsNoLongerADirectoryIsReportedGone() async throws {
-        // The flavour this box's own `find` really is (`SQ-081`): a GNU plan's `-printf`
-        // has no `find` to run on a Mac.
+    /// The sweep's half of a root that has gone where nothing watches its parent: `find`
+    /// reports a root that is not there on stderr alone, and a root deleted or renamed
+    /// moves nothing inside it, so each batch prints a `gone` record ahead of its `find`
+    /// for every root that is no longer a directory. Real shell, real `find`, real tree,
+    /// in both output shapes: a deleted root, a renamed one, one replaced by a file and
+    /// one by a link to a directory are each reported, in the spelling they were swept
+    /// under, from a shallow batch and a recursive one, and the roots that are still there
+    /// are swept as before.
+    func testARootThatIsNoLongerADirectoryIsReportedGone() async throws {
+        // The flavour this box's own `find` really is: a GNU plan's `-printf` has no
+        // `find` to run on a Mac.
         let host = try XCTUnwrap(HostTools.findFlavour, "this box has a `find`")
         for profile in [ServerProfile.debian.with(findFlavour: host), busyboxServer] {
             let server = try sshd(profile)
@@ -366,12 +367,13 @@ final class SweepScenarios: XCTestCase {
         }
     }
 
-    // MARK: - H23: what a sweep cannot read
+    // MARK: - What a sweep cannot read
 
-    /// **H23**, the sweep's half (`SQ-093`): `find` leaves out a directory it cannot read
-    /// or search and says so only on stderr, so the sweep names each such directory in an
-    /// `unreadable` record, which the agent keeps and lists once a sweep no longer names it
-    /// (H22 is that half). Real shell, real `find`, real tree, real modes:
+    /// The sweep's half of a directory the sweep cannot read: `find` leaves out a directory
+    /// it cannot read or search and says so only on stderr, so the sweep names each such
+    /// directory in an `unreadable` record, which the agent keeps and lists once a sweep no
+    /// longer names it (`DetectionResilienceScenarios` holds that half). Real shell, real
+    /// `find`, real tree, real modes:
     ///
     /// - a shallow root and a recursive root without read permission, named by the shell's
     ///   own tests before `find` runs, a root named twice reported once;
@@ -385,12 +387,12 @@ final class SweepScenarios: XCTestCase {
     ///   named;
     /// - the same tree with every mode back, nothing named.
     ///
-    /// BSD `find` skips a directory it may read and not search without a word and exits 0
-    /// (`SQ-093`), so the second walk does not run for a batch where that is all there is
-    /// to find, and such a directory is named only where the host's `find` is not BSD.
+    /// BSD `find` skips a directory it may read and not search without a word and exits
+    /// 0, so the second walk does not run for a batch where that is all there is to find,
+    /// and such a directory is named only where the host's `find` is not BSD.
     ///
     /// Root reads and searches every directory whatever its mode, so a run as root skips.
-    func testH23_aSweepNamesEveryDirectoryItCannotRead() async throws {
+    func testASweepNamesEveryDirectoryItCannotRead() async throws {
         try XCTSkipIf(geteuid() == 0, "root reads every directory whatever its mode")
         let host = try XCTUnwrap(HostTools.findFlavour, "this box has a `find`")
         for profile in [ServerProfile.debian.with(findFlavour: host), busyboxServer] {
@@ -416,7 +418,7 @@ final class SweepScenarios: XCTestCase {
                 async throws -> (unreadable: Set<String>, gone: Set<String>, hits: [String])
             {
                 // A window, so every flavour reads each entry's times and meets whatever
-                // it cannot search (`SQ-093`); everything in the tree is newer than it.
+                // it cannot search; everything in the tree is newer than it.
                 var plan = plan(profile, shallow: shallow, recursive: recursive, windowMinutes: 60)
                 plan.excluded = excluded.map(SweepPlan.escapeGlob)
                 let outcome = try await sweep(server, root: root, plan: plan)
@@ -448,7 +450,7 @@ final class SweepScenarios: XCTestCase {
             // A batch whose one unreadable directory can be read and not searched.
             let solo = try await named([], ["./solo"])
             if host == .bsd {
-                XCTAssertEqual(solo.unreadable, [], "\(profile.name): SQ-093: BSD `find` says nothing and exits 0")
+                XCTAssertEqual(solo.unreadable, [], "\(profile.name): BSD `find` says nothing and exits 0")
             } else {
                 XCTAssertEqual(solo.unreadable, ["./solo/C"], "\(profile.name): `find` met it and exited non-zero")
             }
@@ -459,7 +461,7 @@ final class SweepScenarios: XCTestCase {
         }
     }
 
-    // MARK: - H4 / H5 / H7: the harness those three share
+    // MARK: - The harness the window, truncation and non-UTF-8 scenarios share
 
     /// A real directory with real files in it. Nothing about these sweeps is in memory:
     /// `find` walks this tree, reads these mtimes and prints these paths.
@@ -483,13 +485,14 @@ final class SweepScenarios: XCTestCase {
     /// The files are made with `open(2)` rather than `FileManager`, which at this count is
     /// the difference between half a second and several.
     ///
-    /// **The names are sized from the box, not written out** (`SQ-085`). `PATH_MAX` is 4096
-    /// on Linux and **1024** on macOS, and a fixed 240-byte segment nested three deep is
-    /// over the Darwin limit with the temporary directory in front of it: every `open` then
-    /// fails `ENAMETOOLONG`, the tree is empty, the sweep returns nothing, and the scenario
-    /// passes its control assertion over an empty directory and never truncates. So the
-    /// budget is `PATH_MAX` less the root and a margin, split between the three segments and
-    /// the filename, and the file count is whatever reaches `bytes` at that record length.
+    /// **The names are sized from the box, not written out**. `PATH_MAX` is 4096 on
+    /// Linux and **1024** on macOS, and a fixed 240-byte segment nested three deep is
+    /// over the Darwin limit with the temporary directory in front of it: every `open`
+    /// then fails `ENAMETOOLONG`, the tree is empty, the sweep returns nothing, and the
+    /// scenario passes its control assertion over an empty directory and never
+    /// truncates. So the budget is `PATH_MAX` less the root and a margin, split between
+    /// the three segments and the filename, and the file count is whatever reaches
+    /// `bytes` at that record length.
     private func makeDeepTree(bytes: Int) throws -> (root: URL, sweepRoot: String, files: Int) {
         let root = try makeTree()
         // Four components below the root, plus a separator each, plus a margin for the
@@ -510,14 +513,14 @@ final class SweepScenarios: XCTestCase {
             let descriptor = open(path, O_CREAT | O_WRONLY, 0o644)
             XCTAssertGreaterThanOrEqual(
                 descriptor, 0,
-                "SQ-085: the deep tree must fit this box's PATH_MAX (\(HostTools.pathMax)); "
+                "the deep tree must fit this box's PATH_MAX (\(HostTools.pathMax)); "
                     + "\(path.count) bytes failed with errno \(errno)")
             if descriptor >= 0 { close(descriptor) }
         }
         return (root, "./\(segment)/\(segment)/\(segment)", fileCount)
     }
 
-    /// A real mtime in the past, which is the only thing `-mmin` has to go on (`SQ-005`).
+    /// A real mtime in the past, which is the only thing `-mmin` has to go on.
     private func backdate(_ url: URL, bySeconds seconds: TimeInterval) throws {
         try FileManager.default.setAttributes(
             [.modificationDate: Date().addingTimeInterval(-seconds)], ofItemAtPath: url.path)
@@ -525,7 +528,7 @@ final class SweepScenarios: XCTestCase {
 
     /// The plan a probe of this profile would build: the flavour and its two answers come
     /// off the profile rather than being written out per test, so a busybox row cannot
-    /// quietly become a GNU one (`SQ-001`, `SQ-003`).
+    /// quietly become a GNU one.
     private func plan(
         _ profile: ServerProfile, shallow: [String] = ["."], recursive: [String] = [],
         windowMinutes: Int?
@@ -575,10 +578,10 @@ final class SweepScenarios: XCTestCase {
         outcome.hits.map { String(decoding: $0.path, as: UTF8.self) }
     }
 
-    // MARK: - H4: the window is elapsed time
+    // MARK: - The window is elapsed time
 
-    /// **H4** (`SQ-054`, `SQ-081`, and `SQ-001`/`SQ-003`/`SQ-005` for the busybox half): the
-    /// sweep window is **elapsed time**, and neither clock's absolute value enters it.
+    /// The sweep window is **elapsed time**, and neither clock's absolute value
+    /// enters it.
     ///
     /// `N = ceil((now - localTimeOfStamp) / 60) + 1`: the stored value is the *server's*
     /// `date +%s` from the last applied sweep, and our own clock is used for exactly one
@@ -586,28 +589,28 @@ final class SweepScenarios: XCTestCase {
     /// are set. A server five minutes behind, one five minutes ahead and one in step
     /// therefore get the same window for the same elapsed time (`SweepWindow.forCycle`).
     ///
-    /// **This is the case a container could never provide** (`SQ-054`): Docker has no time
-    /// namespace, every container shares the host's clock, and no testbed service will ever
-    /// disagree with ours by a second. So the skew is the profile's, applied by a `date`
-    /// shim on the session's `PATH`; everything else here - the shell, the script, `find`,
-    /// the files and their mtimes - is real, and the model is the only coverage this case
-    /// will ever get.
+    /// **This is the case a container could never provide**: Docker has no time namespace,
+    /// every container shares the host's clock, and no testbed service will ever disagree
+    /// with ours by a second. So the skew is the profile's, applied by a `date` shim on
+    /// the session's `PATH`; everything else here - the shell, the script, `find`, the
+    /// files and their mtimes - is real, and the model is the only coverage this case will
+    /// ever get.
     ///
     /// Confidence: the arithmetic and the "never the Mac's clock" rule are
     /// docs/design/change-detection.md's, and the unskewed path is measured against `deb`
-    /// and `alp`. The skew itself is **inferred**, never measured on a server: `SQ-054`
-    /// says why it cannot be.
-    func testH4_theSweepWindowIsElapsedTimeAndNeitherClocksAbsoluteValueEnters() async throws {
+    /// and `alp`. The skew itself is **inferred**, never measured on a server: a
+    /// container shares the host's clock, so it cannot be.
+    func testTheSweepWindowIsElapsedTimeAndNeitherClocksAbsoluteValueEnters() async throws {
         // Two flavours and two directions of skew. One takes `-cmin`, the busybox one falls
         // back to `-mmin`, and the window arithmetic is the same for both.
         //
-        // **The `-cmin` half runs against the flavour this box's own `find` really is**
-        // (`SQ-081`): findutils on Linux, BSD on a Mac, and both take `-cmin`, which is the
-        // only switch this row turns on. Pinning it to `.gnu` would make a scenario about
-        // the sweep *window* fail on every box without findutils - for `-printf`, which it
-        // never asks about - and shimming a `find` here would take the real one out of the
-        // scenario, which is the point of it. A box whose `find` takes no time test at all
-        // has nothing to run and skips by name.
+        // **The `-cmin` half runs against the flavour this box's own `find` really is**:
+        // findutils on Linux, BSD on a Mac, and both take `-cmin`, which is the only switch
+        // this row turns on. Pinning it to `.gnu` would make a scenario about the sweep
+        // *window* fail on every box without findutils - for `-printf`, which it never asks
+        // about - and shimming a `find` here would take the real one out of the scenario,
+        // which is the point of it. A box whose `find` takes no time test at all has
+        // nothing to run and skips by name.
         let timeTested = try HostTools.flavourTakingCmin()
         let behind = ServerProfile.debian
             .with(name: "deb (\(timeTested.rawValue) find, clock five minutes behind)",
@@ -629,10 +632,10 @@ final class SweepScenarios: XCTestCase {
             stamps[profile.name] = (stamp, takenAt)
 
             // The skew is real, and it is the *server's* clock the sweep read: this is the
-            // assertion a container cannot host (`SQ-054`).
+            // assertion a container cannot host.
             XCTAssertEqual(
                 Double(stamp) - takenAt, profile.clockOffset, accuracy: 5,
-                "\(profile.name): SQ-054 - the sweep's stamp is the server's clock, offset and all")
+                "\(profile.name): the sweep's stamp is the server's clock, offset and all")
 
             // A change, made between the cycles.
             let changed = root.appendingPathComponent("changed.txt")
@@ -664,7 +667,7 @@ final class SweepScenarios: XCTestCase {
         let other = try XCTUnwrap(stamps[ahead.name])
         XCTAssertEqual(
             Double(other.stamp - one.stamp), 600, accuracy: 10,
-            "SQ-054: five minutes behind and five minutes ahead")
+            "five minutes behind and five minutes ahead")
 
         // ...and for one and the same elapsed time the window is identical, because no
         // absolute value enters it. Five minutes on from each stored pair:
@@ -679,7 +682,7 @@ final class SweepScenarios: XCTestCase {
         }
         XCTAssertEqual(
             minutes.count, 1,
-            "SQ-054: behind, ahead and in step give one window; the skew is not in the answer")
+            "behind, ahead and in step give one window; the skew is not in the answer")
 
         // The bite-proof: the arithmetic this rule replaced. Measuring the server's own
         // stamp against the **Mac's** wall clock folds the whole skew into the window.
@@ -723,8 +726,8 @@ final class SweepScenarios: XCTestCase {
         // What the clamp costs, against a real `find` and a real mtime: a change four
         // minutes old is inside the six-minute window the elapsed-time rule builds and
         // outside the one-minute window the Mac's clock builds. `-mmin` is what makes the
-        // demonstration possible at all (`SQ-005`): a backdated mtime is in the past,
-        // where a `chmod`'s ctime never can be.
+        // demonstration possible at all: a backdated mtime is in the past, where a
+        // `chmod`'s ctime never can be.
         let server = try sshd(ahead)
         let root = try makeTree(["aged.txt"])
         try backdate(root.appendingPathComponent("aged.txt"), bySeconds: 240)
@@ -739,11 +742,10 @@ final class SweepScenarios: XCTestCase {
             "the elapsed-time window finds it, on a server whose clock says something else")
     }
 
-    // MARK: - H5: a truncated sweep stores nothing
+    // MARK: - A truncated sweep stores nothing
 
-    /// **H5** (`SQ-016`, `SQ-005`, `SQ-001`): a sweep whose **closing sentinel never
-    /// arrives** stores `serverTime: nil`, and the next cycle's window still covers what
-    /// the truncated one missed.
+    /// A sweep whose **closing sentinel never arrives** stores `serverTime: nil`, and
+    /// the next cycle's window still covers what the truncated one missed.
     ///
     /// The truncation is real: a tree whose output is larger than the channel will buffer
     /// is swept, nothing reads it, so `find` is still writing - and the session's whole
@@ -753,15 +755,15 @@ final class SweepScenarios: XCTestCase {
     /// prefix, the missing marker and the `serverTime: nil` are all the product's own.
     ///
     /// Why the marker and not EOF: an account whose rc file leaves a background child
-    /// holding stdout never sends EOF at all (`SQ-016`), so the closing sentinel is the
-    /// only end-of-sweep there is - and a stream that ends without it is a prefix, however
+    /// holding stdout never sends EOF at all, so the closing sentinel is the only
+    /// end-of-sweep there is - and a stream that ends without it is a prefix, however
     /// complete the first record looks.
     ///
     /// Confidence: the rule is docs/design/change-detection.md's ("stored once the
     /// sweep's results have been applied, never before") and `ChangeDetector` stores on
     /// `serverTime != nil && !truncated`; what is asserted here is the outcome that rule
     /// reads, produced by a real killed sweep.
-    func testH5_aTruncatedSweepStoresNothingAndTheNextWindowStillCoversIt() async throws {
+    func testATruncatedSweepStoresNothingAndTheNextWindowStillCoversIt() async throws {
         let profile = busyboxServer
         let server = try sshd(profile)
 
@@ -786,7 +788,7 @@ final class SweepScenarios: XCTestCase {
         XCTAssertTrue(cut.truncated, "the closing sentinel never arrived")
         XCTAssertNil(
             cut.serverTime,
-            "SQ-016: a stream that ended without its marker stores nothing, stamp included")
+            "a stream that ended without its marker stores nothing, stamp included")
         XCTAssertGreaterThan(cut.bytes, 0, "the kill landed mid-sweep, not before it")
         XCTAssertGreaterThan(
             cut.hits.count, 0,
@@ -822,15 +824,15 @@ final class SweepScenarios: XCTestCase {
             server, root: missedTree, plan: plan(profile, windowMinutes: hadItStored.minutes))
         XCTAssertFalse(
             paths(lost).contains { $0.hasSuffix("aged.txt") },
-            "SQ-005: storing a truncated sweep's stamp would step the window over it")
+            "storing a truncated sweep's stamp would step the window over it")
     }
 
-    /// **H5**: a sweep whose channel ends before its closing marker - here a root the
-    /// script cannot `cd` into, which prints nothing at all, not even the server time -
-    /// is not an outcome. `run` throws `.endedEarly`, so the cycle polls instead of
-    /// applying a prefix (docs/design/change-detection.md), and the `sweep:` line says
-    /// how the read ended and what the server wrote on stderr.
-    func testH5_aSweepWhoseChannelEndsEarlyThrowsAndItsLineSaysWhy() async throws {
+    /// A sweep whose channel ends before its closing marker - here a root the script
+    /// cannot `cd` into, which prints nothing at all, not even the server time - is not
+    /// an outcome. `run` throws `.endedEarly`, so the cycle polls instead of applying a
+    /// prefix (docs/design/change-detection.md), and the `sweep:` line says how the
+    /// read ended and what the server wrote on stderr.
+    func testASweepWhoseChannelEndsEarlyThrowsAndItsLineSaysWhy() async throws {
         let host = FakeRemoteHost(profile: .debian, root: "/srv/data", clock: SystemTimeSource())
         defer { host.tearDown() }
         guard case .connected(let master) = host.connect() else {
@@ -847,19 +849,19 @@ final class SweepScenarios: XCTestCase {
         do {
             _ = try await RemoteSweep.run(
                 master: master, canonicalRoot: "/srv/gone", plan: sweepPlan, timeout: 30,
-                clock: host.clock, locationID: "H5-LOCATION", full: true)
+                clock: host.clock, locationID: "EARLY-END-LOCATION", full: true)
             XCTFail("a sweep that never reached its closing marker returns no outcome")
         } catch RemoteSweep.Failure.endedEarly(let why) {
             XCTAssertTrue(why.contains("EOF without the closing marker"), why)
         }
         #if canImport(os)
-            print("H5: the log assertion is Linux-only - `Log.agent` is os.Logger here")
+            print("the log assertion is Linux-only - `Log.agent` is os.Logger here")
         #else
             let line = capture.messages(
                 subsystem: Log.subsystem, category: Log.Category.agent, level: .notice
-            ).first { $0.hasPrefix("sweep: H5-LOCATION: ") }
+            ).first { $0.hasPrefix("sweep: EARLY-END-LOCATION: ") }
             let text = try XCTUnwrap(line, "the sweep logs its line whatever it met")
-            print("H5 line: \(text)")
+            print("early-end line: \(text)")
             for needle in [
                 "0 bytes (TRUNCATED: ended on EOF without the closing marker; no byte arrived",
                 "stderr: sh: cd: /srv/gone: No such file or directory)",
@@ -870,25 +872,25 @@ final class SweepScenarios: XCTestCase {
         #endif
     }
 
-    // MARK: - H14: the whole sweep in the channel's opening read
+    // MARK: - The whole sweep in the channel's opening read
 
-    /// **H14**: the sweep's closing marker is the channel's opening marker printed a
-    /// second time, so the read that opens the channel must consume the opening marker
-    /// and nothing after it. A short sweep finishes before a busy agent gets to the
-    /// channel, and its whole output - rc noise, opening marker, server time, records,
-    /// closing marker - is then one read. An opening read that also looked for a closing
-    /// marker would take it, with the NUL in front of it, and the sweep's reader would
-    /// wait out its deadline with the channel still open: 900 s for a full sweep, logged
-    /// as `0 hit(s) in 900.18s over 1 batch(es), 10 bytes (TRUNCATED)`, the 10 bytes
-    /// being the server's `date +%s` without its NUL.
+    /// The sweep's closing marker is the channel's opening marker printed a second time,
+    /// so the read that opens the channel must consume the opening marker and nothing
+    /// after it. A short sweep finishes before a busy agent gets to the channel, and its
+    /// whole output - rc noise, opening marker, server time, records, closing marker -
+    /// is then one read. An opening read that also looked for a closing marker would
+    /// take it, with the NUL in front of it, and the sweep's reader would wait out its
+    /// deadline with the channel still open: 900 s for a full sweep, logged as `0 hit(s)
+    /// in 900.18s over 1 batch(es), 10 bytes (TRUNCATED)`, the 10 bytes being the
+    /// server's `date +%s` without its NUL.
     ///
     /// Staged with a real shell running the shipping script: `openingReadDelay` holds
     /// the channel's first read until the shell has finished, and the scenario checks
     /// that the closing marker is in what that read handed back before it asserts
     /// anything else, so a box too slow to stage it fails by name rather than passing.
-    func testH14_aSweepWholeInTheOpeningReadIsStillComplete() async throws {
-        // The flavour this box's own `find` really is (`SQ-081`): the scenario is about
-        // the opening read, and a GNU plan's `-printf` has no `find` to run on a Mac.
+    func testASweepWholeInTheOpeningReadIsStillComplete() async throws {
+        // The flavour this box's own `find` really is: the scenario is about the
+        // opening read, and a GNU plan's `-printf` has no `find` to run on a Mac.
         let host = try XCTUnwrap(HostTools.findFlavour, "this box has a `find`")
         let profile = ServerProfile.debian.with(findFlavour: host)
         let server = try sshd(profile)
@@ -919,12 +921,12 @@ final class SweepScenarios: XCTestCase {
             "the marker ended the read, not the deadline")
     }
 
-    // MARK: - H7: a non-UTF-8 root goes to tier 0
+    // MARK: - A non-UTF-8 root goes to tier 0
 
-    /// **H7** (`SQ-055`, `SQ-007`): a root named `latin1-caf\xff` is **dropped from the
-    /// `find` argv** and **listed at tier 0 in the same cycle**. Both halves are asserted,
-    /// because either one alone is a bug: dropped and not listed is a directory nothing
-    /// watches, listed and not dropped is a sweep argument that cannot be spelled.
+    /// A root named `latin1-caf\xff` is **dropped from the `find` argv** and **listed at
+    /// tier 0 in the same cycle**. Both halves are asserted, because either one alone is a
+    /// bug: dropped and not listed is a directory nothing watches, listed and not dropped
+    /// is a sweep argument that cannot be spelled.
     ///
     /// `set --` is a String pipeline end to end (docs/design/security.md), so there is
     /// no spelling of these bytes that reaches `find`. The bite-proof is the tempting
@@ -937,15 +939,15 @@ final class SweepScenarios: XCTestCase {
     ///
     /// The tier-0 half runs over the SFTP **wire**, where the path is bytes and no String
     /// is involved: `readdir` on the same root returns the file inside it. That half, and
-    /// the pure `partitionRoots` half above it, run on every box; the real-`find` half needs
-    /// the name to exist on the local filesystem, which **APFS refuses** (`SQ-080`), so on a
+    /// the pure `partitionRoots` half above it, run on every box; the real-`find` half
+    /// needs the name to exist on the local filesystem, which **APFS refuses**, so on a
     /// Mac the row skips from that point with the reason named.
     ///
     /// Confidence: the rule is docs/design/change-detection.md tier 1 verbatim ("such a
     /// root is left out of the `find` argv and listed at tier 0 in the same cycle
     /// instead"); that names on a server need not be valid UTF-8 is
     /// docs/design/names-and-attributes.md's, measured on the testbed's `weird/` tree.
-    func testH7_aNonUTF8RootIsDroppedFromTheArgvAndListedAtTierZeroInTheSameCycle() async throws {
+    func testANonUTF8RootIsDroppedFromTheArgvAndListedAtTierZeroInTheSameCycle() async throws {
         var rawName = Data("latin1-caf".utf8)
         rawName.append(0xFF)
         XCTAssertNil(String(data: rawName, encoding: .utf8), "the premise: these bytes are not UTF-8")
@@ -955,11 +957,11 @@ final class SweepScenarios: XCTestCase {
             shallow: [rawName, Data("plain".utf8)], recursive: [])
         XCTAssertEqual(
             partition.shallow, ["./plain"],
-            "SQ-055: the non-UTF-8 root is absent from the roots `find` is given")
+            "the non-UTF-8 root is absent from the roots `find` is given")
         XCTAssertEqual(partition.recursive, [])
         XCTAssertEqual(
             partition.tierZero, [rawName],
-            "SQ-055: and it is in the tier 0 list - the same cycle, the same cadence")
+            "and it is in the tier 0 list - the same cycle, the same cadence")
 
         // Absent from the argv itself, not merely from the list it was built from.
         let good = plan(.debian, shallow: partition.shallow, windowMinutes: nil)
@@ -967,10 +969,10 @@ final class SweepScenarios: XCTestCase {
         for argument in script.arguments {
             XCTAssertFalse(
                 argument.contains("latin1"),
-                "SQ-055: no spelling of the non-UTF-8 root reaches `set --`")
+                "no spelling of the non-UTF-8 root reaches `set --`")
             XCTAssertFalse(
                 argument.unicodeScalars.contains("\u{FFFD}"),
-                "SQ-055: and least of all a lossy one")
+                "and least of all a lossy one")
         }
 
         // The tier-0 half, over the SFTP **wire**, where a path is bytes and no String is in
@@ -982,17 +984,18 @@ final class SweepScenarios: XCTestCase {
         let entries = try await transport.readdir(RelativePath(components: [rawName]))
         XCTAssertTrue(
             entries.contains { $0.name == Data("inside.txt".utf8) },
-            "SQ-055: tier 0 lists the root tier 1 had to drop, and loses only the walk")
+            "tier 0 lists the root tier 1 had to drop, and loses only the walk")
 
         // Everything from here needs the name to exist on **this box's** filesystem, and
-        // that is where a Mac stops (`SQ-080`): APFS answers `mkdir` with `EILSEQ` for these
-        // bytes, so the directory the rest of this row is about cannot be created at all.
-        // The rule keeps every one of those assertions on Linux; nothing below is weakened,
-        // and nothing below is faked here.
+        // that is where a Mac stops: APFS answers `mkdir` with `EILSEQ` for these bytes, so
+        // the directory the rest of this row is about cannot be created at all. The rule
+        // keeps every one of those assertions on Linux; nothing below is weakened, and
+        // nothing below is faked here.
         try XCTSkipUnless(HostTools.filesystemTakesNonUTF8Names, HostTools.nonUTF8NameSkipReason)
 
-        // The same `find` question as `H4`: the roots that *can* travel are swept by this
-        // box's own `find`, so the plan has to be the flavour it really is (`SQ-081`).
+        // The same `find` question as the sweep-window scenario: the roots that *can*
+        // travel are swept by this box's own `find`, so the plan has to be the flavour it
+        // really is.
         let hostFlavour = try HostTools.flavourTakingCmin()
 
         // Now the same thing against a real `find`, on a real tree holding a real
@@ -1008,10 +1011,10 @@ final class SweepScenarios: XCTestCase {
         XCTAssertFalse(swept.truncated)
         XCTAssertTrue(
             paths(swept).contains { $0.hasSuffix("plain/visible.txt") },
-            "SQ-007: the roots that can travel are swept as usual")
+            "the roots that can travel are swept as usual")
         XCTAssertFalse(
             paths(swept).contains { $0.contains("inside.txt") },
-            "SQ-055: and the one that cannot is simply not there - tier 0 has it")
+            "and the one that cannot is simply not there - tier 0 has it")
 
         // The bite-proof: the lossy conversion, run for real.
         let lossyRoot = "./" + String(decoding: rawName, as: UTF8.self)
@@ -1025,7 +1028,7 @@ final class SweepScenarios: XCTestCase {
             "the sweep survives - `|| true` keeps one bad root from taking the rest")
         XCTAssertFalse(
             paths(lossyOutcome).contains { $0.contains("inside.txt") },
-            "SQ-055: and the real directory was never walked, silently, which is the bug")
+            "and the real directory was never walked, silently, which is the bug")
 
     }
 

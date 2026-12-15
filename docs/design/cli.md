@@ -23,7 +23,7 @@ command that changes something prints nothing when it works.
   location added as `nas` even when a nicknamed location also has host `nas`. A stage matching
   several locations is an error that names them. Display names are unique: `add` and `set`
   refuse one that is taken.
-- **A command naming a location is a touch** for the change-detection cadence (gotcha 77).
+- **A command naming a location is a touch** for the change-detection cadence.
 - **A new host key** is accepted with `auth`. After a host-key stop `status` prints
   `sshdrive auth <name>`, preceded for a changed key by the `ssh-keygen -R` line that removes the
   old entry ([host keys](secrets.md#host-keys)).
@@ -128,10 +128,11 @@ have changed. `--json` carries the two lists as `secrets` and `secretsInQuestion
   outlives a saved `remove` belongs to no location, and the agent's next start removes it.
 - `--keep-files` uses the system's preserve-downloaded-data removal mode. The system moves every
   downloaded file, with its extended attributes, and every change not uploaded yet, new files and
-  folders included, into a plain folder beside the mounts in `~/Library/CloudStorage`. The folder
-  is named after the mount directory and the date and time of the removal, such as
-  `SSHDrive-photos (9-12-2026 12:00 pm)`, and its path is printed with or without `-v`. A file
-  that was never downloaded is not in it, and neither is a folder that was never listed (MQ-096).
+  folders included, into a plain folder beside the mounts in `~/Library/CloudStorage`. The folder is
+  named after the mount directory and the date and time of the removal, such as
+  `SSHDrive-photos (9-12-2026 12:00 pm)`, and its path is printed with or without `-v`. A file that
+  was never downloaded is not in it, and neither is a folder that was never listed
+  ([measured](../quirks/macos.md#preserve-mode-keeps-downloaded-data-on-removal)).
 - `-v` prints the locations removed, the keychain items deleted, each item kept with the reason, the
   helper files removed, and each location whose helper stays with the reason: another location that
   runs the helper and logs in to the same account, an `ssh -G` that failed, or no connection.
@@ -174,8 +175,7 @@ leaves the list as it was changes nothing, and the CLI says so.
 
 `nickname` renames the domain in place: one `add(domain)` on the identifier the system already
 holds renames the mount directory under `~/Library/CloudStorage` and the sidebar entry, keeps
-every cached file and leaves a pending upload pending (gotcha 28). It is never refused and drops
-nothing.
+every cached file and leaves a pending upload pending. It is never refused and drops nothing.
 
 `remote-path` re-creates the domain, since a new root invalidates every path in the index, and
 the new index records the root at the first connection. It is refused while uploads are pending
@@ -272,10 +272,10 @@ with `ssh`'s words.
 
 It is the fix `status` names when a prompt found nothing stored ("the passphrase for ~/.ssh/id_den
 is not stored; run `sshdrive auth workshop`"), the one for a refused password, which nothing
-retries on its own ([offline](offline.md) rule 6), and the one for a host-key stop: an unknown
-key's fingerprint question is relayed, and a yes reconnects the location at once. A changed key
-raises no question, so `auth` fails naming the `ssh-keygen -R` line to run first
-([host keys](secrets.md#host-keys)).
+retries on its own ([offline](offline.md#failing-fast-the-gating-rules)), and the one for a
+host-key stop: an unknown key's fingerprint question is relayed, and a yes reconnects the location
+at once. A changed key raises no question, so `auth` fails naming the `ssh-keygen -R` line to run
+first ([host keys](secrets.md#host-keys)).
 
 ### `mount`, `unmount`
 
@@ -418,16 +418,17 @@ such entry.
 
 **It never measures free space or connection state.** Both would be wire calls through the
 connection gate ([offline](offline.md)): on a location mid-connect they wait up to the 60 s
-authentication deadline, and on an idle one they *start* a connection the user has not asked
-for. See [free space](#server-free-space) for where the figure comes from. The `online` /
+authentication deadline, and on an idle one they *start* a connection the user has not asked for.
+See [free space](#server-free-space) for where the figure comes from. The `online` /
 `offline (<reason>)` word comes from the connection gate and the breaker, never from
-`ssh -O check`, which spawns a process and waits up to ten seconds inside the master's actor.
-The reason is the breaker's own sentence: `no network path`, `backing off for 8 s after 3
-failure(s)`, or for a stopped location the classification and, where a slow retry is due, when -
-`stopped: authenticationFailed; next attempt in 5 min` ([offline](offline.md) rule 6). A deadline
-stop, a refused password and a moved root have no next attempt and say only
-`stopped: authenticationDeadline`, `stopped: passwordRefused` or `stopped: rootChanged`.
-`debug breaker` prints the same as `nextAttemptSeconds`.
+`ssh -O check`, which spawns a process and waits up to ten seconds inside the master's actor. The
+reason is the breaker's own sentence: `no network path`,
+`backing off for 8 s after 3 failure(s)`, or for a stopped location the classification and, where
+a slow retry is due, when - `stopped: authenticationFailed; next attempt in 5 min`
+([offline](offline.md#failing-fast-the-gating-rules)). A deadline stop, a refused password and a
+moved root have no next attempt and say only `stopped: authenticationDeadline`,
+`stopped: passwordRefused` or `stopped: rootChanged`. `debug breaker` prints the same as
+`nextAttemptSeconds`.
 
 ### Layout
 
@@ -597,7 +598,8 @@ The probe runs on every connection and on `status --probe`. Its result is cached
   the directory ([change detection](change-detection.md#deployment)).
 
 The `find` flavour comes from the `busybox` banner and the `-cmin` answer, never from an exit
-status: busybox `find --version` exits 0 (SQ-002).
+status: busybox `find --version` exits 0
+([measured](../quirks/servers.md#busybox-find-version-exits-zero)).
 
 Only an answer is recorded. "No shell access" is the server's answer - a `ForceCommand` sentence or
 SFTP framing on the exec channel ([security](security.md)) - and is cached like any other. A probe
@@ -617,16 +619,19 @@ Several lines are claims about the server, so the report names its software when
 pieces of evidence exist:
 
 - **The identification string.** `ssh` prints `remote software version <x>` only at `DEBUG1` and
-  above (SQ-036). Masters run at `LogLevel=ERROR` and mux clients never speak to the server
-  ([ssh](ssh.md)), so only the collect connection ([secrets](secrets.md)) - a fresh `ssh` made
-  once per `add`, `auth` or `set` that checks the connection - can read it. That connection alone
-  runs at `DEBUG1`; the version is taken from its stderr and the `debug1:`/`debug2:`/`debug3:`
-  lines are stripped before the exit classifier or `add`'s message sees them, so the higher level
-  changes no decision. The string is kept in `capabilities.json` beside the probe.
+  above ([measured](../quirks/servers.md#remote-version-only-at-debug-1)). Masters run at
+  `LogLevel=ERROR` and mux clients never speak to the server ([ssh](ssh.md)), so only the collect
+  connection ([secrets](secrets.md)) - a fresh `ssh` made once per `add`, `auth` or `set` that
+  checks the connection - can read it. That connection alone runs at `DEBUG1`; the version is
+  taken from its stderr and the `debug1:`/`debug2:`/`debug3:` lines are stripped before the exit
+  classifier or `add`'s message sees them, so the higher level changes no decision. The string is
+  kept in `capabilities.json` beside the probe.
 - **The SFTP extension fingerprint**, free on every connection. OpenSSH's `sftp-server`
-  advertises a long list including `fsync@openssh.com` and `lsetstat@openssh.com` (SQ-025).
-  Go's `pkg/sftp`, which is what a Tailscale SSH node answers with, advertises exactly
-  `hardlink@openssh.com`, `posix-rename@openssh.com` and `statvfs@openssh.com` (SQ-024).
+  advertises a long list including `fsync@openssh.com` and `lsetstat@openssh.com`
+  ([measured](../quirks/servers.md#openssh-advertises-the-full-set)). Go's `pkg/sftp`, which is
+  what a Tailscale SSH node answers with, advertises exactly `hardlink@openssh.com`,
+  `posix-rename@openssh.com` and `statvfs@openssh.com`
+  ([measured](../quirks/servers.md#go-pkg-sftp-advertises-three)).
 
 `status` prints what the two can say on a `server software` line (`Tailscale   SFTP: Go
 pkg/sftp`), and no line at all when they can say nothing, rather than "unknown". "Not OpenSSH"
@@ -699,12 +704,13 @@ Rules that keep the format stable:
     - `cache directory is noexec`
     - `helper upload failed: <reason>`
     - `the server will not give the helper a channel of its own (MaxSessions 2)`
-- **`fsync@openssh.com` and `limits@openssh.com` on a server known not to be OpenSSH** are stated
-  as server facts, not upgrades. They are OpenSSH's own extensions and no version of Go's
-  `pkg/sftp` advertises either (SQ-024), so `upgrade: fsync@openssh.com (OpenSSH >= 6.3)` would
-  ask the user to replace their SSH server. The line keeps its `◐` and level and carries `note:
-  fsync@openssh.com is an OpenSSH extension and <server> does not implement it`, with no
-  `upgrade:` line. Where the software is unknown nothing changes.
+- **`fsync@openssh.com` and `limits@openssh.com` on a server known not to be OpenSSH** are stated as
+  server facts, not upgrades. They are OpenSSH's own extensions and no version of Go's `pkg/sftp`
+  advertises either ([measured](../quirks/servers.md#go-pkg-sftp-advertises-three)), so
+  `upgrade: fsync@openssh.com (OpenSSH >= 6.3)` would ask the user to replace their SSH server. The
+  line keeps its `◐` and level and carries `note: fsync@openssh.com is an OpenSSH extension and
+  <server> does not implement it`, with no `upgrade:` line. Where the software is unknown
+  nothing changes.
 - **Runtime not up**: the report shows the probe cached in `capabilities.json`, marked `probed
   <age> (cached)`, and guesses nothing about what changed since.
 

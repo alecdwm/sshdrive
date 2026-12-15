@@ -8,19 +8,20 @@ import SSHProcess
 import Testing
 import XPCProtocols
 
-/// Suite F on the agent's side: the breaker, the reconnect sequence, the ladder's
-/// climb-back and the will-sleep drop (`docs/design/testing.md`).
+/// The offline and reconnection scenarios on the agent's side: the breaker, the
+/// reconnect sequence, the ladder's climb-back and the will-sleep drop
+/// (`docs/design/testing.md`).
 extension AgentScenarios {
 
     @Suite struct ReconnectScenarios {
 
-        /// **F7** - the reconnect re-opens what the connection took with it, in
+        /// The reconnect re-opens what the connection took with it, in
         /// `ReconnectSequence` order: after `applyConnection`, before the signals.
         ///
         /// Signalling before the helper's stream is reopened would leave the stream to the
         /// next poll cycle, up to ten minutes away, and, on a location a runtime failure had
         /// dropped, never.
-        @Test func f7ReconnectRunsTheSequenceInOrder() async throws {
+        @Test func reconnectRunsTheSequenceInOrder() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             let runtime = try await harness.manager.runtime(for: location)
@@ -53,21 +54,21 @@ extension AgentScenarios {
                     }
                     return false
                 })
-            #expect(resolvedAt < workingSetAt, "F7: the flush cue comes before the working set")
+            #expect(resolvedAt < workingSetAt, "the flush cue comes before the working set")
             // The connection really was re-made rather than the old one being reused.
             #expect(harness.launcher.attempts == 2)
             #expect(harness.launcher.connections[0].shutdownCount == 1)
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F8** - an outage is not a tier verdict.
+        /// An outage is not a tier verdict.
         ///
         /// A tier-2 failure that says nothing about the server holds the tier for a bounded,
         /// doubling backoff and no longer. The permanent list (docs/design/change-detection.md) -
         /// no shell, no exec
         /// channel, an unsupported arch, `noexec`, a hash mismatch after a redeploy - is about
         /// the server, and only those cost the location the tier for the session.
-        @Test func f8ATransientHelperFailureIsHeldNotVerdicted() async throws {
+        @Test func aTransientHelperFailureIsHeldNotVerdicted() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", watchMode: .auto)
             let runtime = try await harness.manager.runtime(for: location)
@@ -81,13 +82,13 @@ extension AgentScenarios {
             // The connection this location has is one with no exec channel, so the deployment
             // meets a transport failure - the shape of a channel that died under it.
             _ = await detector.runCycle()
-            #expect(await detector.currentTier() == .sweep, "F8: dropped one tier")
+            #expect(await detector.currentTier() == .sweep, "dropped one tier")
 
             var status = await detector.status()
             let remaining = try #require(status["retryingHigherTierInSeconds"] as? Double)
             #expect(
                 remaining <= ChangeDetectionLadder.firstRetrySeconds,
-                "F8: held for 2 s, not for the session")
+                "held for 2 s, not for the session")
             let downgrades = try #require(status["downgrades"] as? [[String: Any]])
             #expect(downgrades.last?["permanence"] as? String == "transient")
 
@@ -98,18 +99,18 @@ extension AgentScenarios {
             #expect(status["downgrades"] as? [[String: Any]] != nil)
             #expect(
                 downgrades.allSatisfy { $0["permanence"] as? String == "transient" },
-                "F8: it never becomes the session-long downgrade reserved (docs/design/change-detection.md) for the server's own refusals")
+                "it never becomes the session-long downgrade reserved (docs/design/change-detection.md) for the server's own refusals")
             await detector.stop()
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F9** - repeated down/up cycles converge: every round ends at tier 2, and the
-        /// ladder's backoff does not compound across rounds.
+        /// Repeated down/up cycles converge: every round ends at tier 2, and the ladder's
+        /// backoff does not compound across rounds.
         ///
         /// Four outages in a row with link between them. `noteConnected` is what clears the
         /// hold outright - the stream died with the link, the link is back, so the backoff
         /// starts again from the bottom rather than at four doublings.
-        @Test func f9RepeatedOutagesConverge() async throws {
+        @Test func repeatedOutagesConverge() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", watchMode: .auto)
             let runtime = try await harness.manager.runtime(for: location)
@@ -136,7 +137,7 @@ extension AgentScenarios {
                 let remaining = try #require(status["retryingHigherTierInSeconds"] as? Double)
                 #expect(
                     remaining <= ChangeDetectionLadder.firstRetrySeconds,
-                    "F9: round \(round)'s hold is the 2 s one, not a compounded one")
+                    "round \(round)'s hold is the 2 s one, not a compounded one")
                 #expect(remaining <= ChangeDetectionLadder.retryCapSeconds)
                 harness.clock.advance(30)
             }
@@ -144,14 +145,14 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F6** - sleep drops every master, wake brings them back.
+        /// Sleep drops every master, wake brings them back.
         ///
         /// At the will-sleep message the agent does not wait to find out whether the
         /// connection survived: it runs `-O exit` on every master, because a connection that
         /// slept through a network change is dead more often than not. No reconnect is
         /// scheduled from the drop - that would defeat the point - and the masters come back at
         /// `kIOMessageSystemHasPoweredOn`.
-        @Test func f6SleepDropsAndWakeRestoresEveryMaster() async throws {
+        @Test func sleepDropsAndWakeRestoresEveryMaster() async throws {
             let harness = try AgentHarness()
             let first = try await harness.addLocation(nickname: "nas")
             let second = try await harness.addLocation(nickname: "backups", host: "other")
@@ -177,13 +178,13 @@ extension AgentScenarios {
             }
             #expect(
                 beforeSleep.allSatisfy { $0.shutdownCount == 1 },
-                "F6: both masters dropped by -O exit")
+                "both masters dropped by -O exit")
             #expect(
-                harness.launcher.attempts == attemptsBeforeSleep, "F6: the drop does not connect")
+                harness.launcher.attempts == attemptsBeforeSleep, "the drop does not connect")
             let firstGate = try #require(await harness.manager.gate(locationID: first.id))
             #expect(
                 (await firstGate.report())["retryScheduled"] as? Bool == false,
-                "F6: no reconnect is scheduled by the will-sleep drop - that would defeat it")
+                "no reconnect is scheduled by the will-sleep drop - that would defeat it")
             let connectedAfterSleep = await firstGate.isConnected
             #expect(!connectedAfterSleep)
 
@@ -201,21 +202,22 @@ extension AgentScenarios {
             }
             #expect(
                 harness.launcher.attempts == attemptsBeforeSleep + 2,
-                "F6: one new master per location after wake")
+                "one new master per location after wake")
             let connectedAfterWake = await firstGate.isConnected
             #expect(connectedAfterWake)
             await harness.manager.dropRuntime(locationID: first.id)
             await harness.manager.dropRuntime(locationID: second.id)
         }
 
-        /// **F10** - the authentication deadline re-arms once per trigger.
+        /// The authentication deadline re-arms once per trigger.
         ///
-        /// docs/design/secrets.md: a location stopped by the 60 s deadline is re-armed **for one attempt**
-        /// when a human is demonstrably present, and each of the two triggers - the screen
-        /// unlock and a File Provider request with the presence test passing - fires exactly
-        /// once per stop. A request on its own is not evidence of a human: Spotlight, Quick
-        /// Look and the working-set enumerator issue them on an unattended Mac all day.
-        @Test func f10TheDeadlineRearmsOncePerTrigger() async throws {
+        /// docs/design/secrets.md: a location stopped by the 60 s deadline is re-armed
+        /// **for one attempt** when a human is demonstrably present, and each of the two
+        /// triggers - the screen unlock and a File Provider request with the presence test
+        /// passing - fires exactly once per stop. A request on its own is not evidence of a
+        /// human: Spotlight, Quick Look and the working-set enumerator issue them on an
+        /// unattended Mac all day.
+        @Test func theDeadlineRearmsOncePerTrigger() async throws {
             let harness = try AgentHarness()
             harness.launcher.fail(classification: .authenticationDeadline, stderr: "deadline")
             let location = try await harness.addLocation(nickname: "nas")
@@ -236,8 +238,9 @@ extension AgentScenarios {
             #expect(harness.launcher.attempts == attemptsWhenStopped)
             #expect((await gate.report())["presenceEvaluations"] as? Int == 1)
 
-            // And a second request inside the minute does not even read it: docs/design/secrets.md's
-            // "evaluated at most once a minute so the test itself costs nothing".
+            // And a second request inside the minute does not even read it:
+            // docs/design/secrets.md's "evaluated at most once a minute so the test itself
+            // costs nothing".
             await gate.fileProviderRequestArrived()
             await harness.settle()
             #expect((await gate.report())["presenceEvaluations"] as? Int == 1)
@@ -250,7 +253,7 @@ extension AgentScenarios {
             await harness.settle { harness.launcher.attempts == attemptsWhenStopped + 1 }
             #expect(
                 harness.launcher.attempts == attemptsWhenStopped + 1,
-                "F10: one attempt, re-armed by a request with the user present")
+                "one attempt, re-armed by a request with the user present")
 
             // That attempt hit the deadline too, so the stop is fresh and both triggers are
             // armed again - which is why the unlock still works.
@@ -264,28 +267,30 @@ extension AgentScenarios {
             await harness.settle { harness.launcher.attempts == attemptsWhenStopped + 2 }
             #expect(
                 harness.launcher.attempts == attemptsWhenStopped + 2,
-                "F10: the screen unlock is the other trigger, and needs no presence test")
+                "the screen unlock is the other trigger, and needs no presence test")
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F5** - a call waits for the attempt in flight.
+        /// A call waits for the attempt in flight.
         ///
-        /// docs/design/offline.md rule 2, and the number it turns on: two reads three seconds apart
-        /// during a 20 s connect both wait for the **one** attempt, and the wait is bounded
-        /// by *that attempt's own remaining deadline* - the 60 s authentication deadline of
-        /// docs/design/secrets.md measured from the spawn of `ssh`, which already contains the 15 s
-        /// `ConnectTimeout` - never by 60 s from now and never by the two added together.
+        /// The circuit breaker's gating rule (docs/design/offline.md, "Failing fast: the
+        /// gating rules"), and the number it turns on: two reads three seconds apart
+        /// during a 20 s connect both wait for the **one** attempt, and the wait is
+        /// bounded by *that attempt's own remaining deadline* - the 60 s authentication
+        /// deadline of docs/design/secrets.md measured from the spawn of `ssh`, which
+        /// already contains the 15 s `ConnectTimeout` - never by 60 s from now and never
+        /// by the two added together.
         ///
         /// Failing the second call fast instead was considered and rejected: the first
         /// enumeration after login or wake arrives during the connect, the system never
-        /// retries an enumeration on its own (`MQ-001`, and `MQ-007` measured that it will
-        /// hold one for the full 60 s and take the answer), so Finder would show the folder
-        /// as unavailable until the user clicked again. A spinner for the length of one
-        /// connect is the better of the two.
+        /// retries an enumeration on its own (a folder is enumerated once, ever), and it
+        /// holds one for the full 60 s and takes the answer (measured on macOS 26.4,
+        /// 2026-09-04), so Finder would show the folder as unavailable until the user
+        /// clicked again. A spinner for the length of one connect is the better of the two.
         ///
         /// Everything here is on `VirtualAgentClock`: the 20 s connect and the three
         /// seconds between the reads are model time and cost the suite nothing.
-        @Test func f5TwoCallsWaitForTheOneAttemptInFlight() async throws {
+        @Test func twoCallsWaitForTheOneAttemptInFlight() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             _ = try await harness.manager.runtime(for: location)
@@ -295,7 +300,8 @@ extension AgentScenarios {
             let gate = try #require(await harness.manager.gate(locationID: location.id))
 
             // A server that accepts the TCP connection and then takes its time: 20 s of
-            // connect, which is docs/design/offline.md rule 3's world with nothing else in it.
+            // connect, the world of `ConnectTimeout=15` in docs/design/offline.md's
+            // gating rules with nothing else in it.
             await gate.setFault(
                 unreachable: nil, hangMilliseconds: nil, connectHangMilliseconds: 20_000)
             await gate.drop(reason: "the master was killed", reconnect: false)
@@ -317,10 +323,10 @@ extension AgentScenarios {
                 await gate.attempts == gateAttemptsBefore + 1
                     && harness.clock.sleeperCount(until: connectStarts + 20) == 1
             }
-            #expect(await gate.attempts == gateAttemptsBefore + 1, "F5: the first call connects")
+            #expect(await gate.attempts == gateAttemptsBefore + 1, "the first call connects")
             #expect(
                 harness.launcher.attempts == attemptsBefore,
-                "F5: and it is still in the connect while the second call arrives")
+                "and it is still in the connect while the second call arrives")
 
             // Three seconds in, a second call arrives. It waits on the same attempt.
             harness.clock.advance(3)
@@ -332,41 +338,42 @@ extension AgentScenarios {
             let entries = try await firstRead
             let attributes = try await secondRead
             #expect(entries.isEmpty, "an empty root is still an answer, and both calls got one")
-            #expect(attributes.type == .directory, "F5: the second call ran on the same connection")
+            #expect(attributes.type == .directory, "the second call ran on the same connection")
 
             #expect(
                 harness.launcher.attempts == attemptsBefore + 1,
-                "F5: one attempt, not one per call")
+                "one attempt, not one per call")
             #expect(await gate.attempts == gateAttemptsBefore + 1)
-            #expect(await gate.waitedCalls == 1, "F5: and the second call waited for it")
+            #expect(await gate.waitedCalls == 1, "and the second call waited for it")
             let bound = try #require(await gate.lastWaitBoundSeconds)
             #expect(
                 abs(bound - (CircuitBreaker.authenticationDeadlineSeconds - 3)) < 0.001,
-                "F5: bounded by what is left of the attempt's own deadline - 57 s, not 60")
+                "bounded by what is left of the attempt's own deadline - 57 s, not 60")
             #expect(
                 bound < CircuitBreaker.authenticationDeadlineSeconds,
-                "F5: a fresh 60 s from now would be the deadline plus the time already spent")
+                "a fresh 60 s from now would be the deadline plus the time already spent")
             let connected = await gate.isConnected
             #expect(connected)
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F11** - the network path gate fails fast, and a returning path connects at once.
+        /// The network path gate fails fast, and a returning path connects at once.
         ///
-        /// docs/design/offline.md rule 1: `NWPathMonitor` says there is no path at all, so the call is
-        /// `.serverUnreachable` immediately and **no `ssh` is spawned**. Waiting out a
-        /// connect timeout instead is what freezes Finder, and it is the one case where the
-        /// answer is free.
+        /// The no-path gating rule of docs/design/offline.md: `NWPathMonitor` says there is
+        /// no path at all, so the call is `.serverUnreachable` immediately and **no `ssh`
+        /// is spawned**. Waiting out a connect timeout instead is what freezes Finder, and
+        /// it is the one case where the answer is free.
         ///
-        /// Rule 2's other half is here too: "a path change ... resets the breaker". A
-        /// location that was backing off when the Wi-Fi went does not owe that backoff to
-        /// the network that just came back - waiting it out would mean a mount that
-        /// reconnects up to a minute after the user can see they are online again. The
-        /// backoff is a reconnect schedule (rule 5), not a punishment.
+        /// The circuit breaker rule's other half is here too: "a path change ... resets
+        /// the breaker". A location that was backing off when the Wi-Fi went does not owe
+        /// that backoff to the network that just came back - waiting it out would mean a
+        /// mount that reconnects up to a minute after the user can see they are online
+        /// again. The backoff is a reconnect schedule, not a punishment.
         ///
-        /// The kill and the socket half of a dropped master are `K5`/`K6`; what this
-        /// asserts is that the launcher was never asked while the path was down.
-        @Test func f11NoNetworkPathFailsFastAndSpawnsNothing() async throws {
+        /// How a dropped master is killed and its socket swept is tested in
+        /// `MasterScenarios`; what this asserts is that the launcher was never asked
+        /// while the path was down.
+        @Test func noNetworkPathFailsFastAndSpawnsNothing() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             await harness.installSystemObservers()
@@ -403,13 +410,13 @@ extension AgentScenarios {
             await #expect(throws: SFTPError.noConnection) { try await transport.readdir(.root) }
             #expect(
                 await gate.failFastCalls == failFastBefore + 1,
-                "F11: rule 1 answered it, without touching the network")
+                "the no-path gate answered it, without touching the network")
             #expect(
                 harness.launcher.attempts == attemptsWhileDown,
-                "F11: no `ssh` is spawned at all while there is no path")
+                "no `ssh` is spawned at all while there is no path")
             #expect(
                 harness.clock.sleeperCount == sleepersWhileDown,
-                "F11: and nothing new is waiting out a connect timeout")
+                "and nothing new is waiting out a connect timeout")
 
             // Not even the reconnect schedule: an attempt on an interface that is down is
             // a spawn that can only fail.
@@ -417,7 +424,7 @@ extension AgentScenarios {
             await harness.settle()
             #expect(
                 harness.launcher.attempts == attemptsWhileDown,
-                "F11: five minutes of backoff expiries produce nothing while the path is gone")
+                "five minutes of backoff expiries produce nothing while the path is gone")
 
             // The path comes back. The breaker connects at once - it does not sit out the
             // backoff it owed the failure before the outage.
@@ -426,33 +433,35 @@ extension AgentScenarios {
             await harness.settle { await gate.isConnected }
             #expect(
                 harness.launcher.attempts == attemptsWhileDown + 1,
-                "F11: one attempt, the moment the path returned")
+                "one attempt, the moment the path returned")
             let connected = await gate.isConnected
             #expect(connected)
 
-            // Bite-proof: the gate is the whole of rule 1. The same breaker, in the same
-            // state, with the path flag left alone hands out a connect - which is a spawned
-            // `ssh` on an interface that is down, and a call held for its timeout.
+            // Bite-proof: the gate is the whole of the no-path rule. The same breaker,
+            // in the same state, with the path flag left alone hands out a connect -
+            // which is a spawned `ssh` on an interface that is down, and a call held for
+            // its timeout.
             var breaker = CircuitBreaker(jitter: { $0 })
             breaker.setNetworkPath(false)
             #expect(breaker.admit(now: 0) == .failFast(.noNetworkPath))
             var unguarded = CircuitBreaker(jitter: { $0 })
-            #expect(unguarded.admit(now: 0) == .connect, "without rule 1 it would dial")
+            #expect(unguarded.admit(now: 0) == .connect, "without the no-path rule it would dial")
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F12** - while the breaker is backing off there is exactly one retry asleep
-        /// until the backoff ends, whatever drops arrive meanwhile. A second call failing on
-        /// the stale connection after a failed reconnect and a will-sleep drop both find no
+        /// While the breaker is backing off there is exactly one retry asleep until the
+        /// backoff ends, whatever drops arrive meanwhile. A second call failing on the
+        /// stale connection after a failed reconnect and a will-sleep drop both find no
         /// connection up; neither may take the retry away, or the location sits at "backing
         /// off for 0 s" with nothing left to try again (docs/design/offline.md).
-        @Test func f12ADropWithNoConnectionKeepsTheScheduledRetry() async throws {
+        @Test func aDropWithNoConnectionKeepsTheScheduledRetry() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             let runtime = try await harness.manager.runtime(for: location)
             await harness.manager.detector(locationID: location.id)?.stop()
             await harness.manager.evictor(locationID: location.id)?.stop()
-            // As in F11: the upkeep loop's sleep would land among the sleepers counted.
+            // As in `noNetworkPathFailsFastAndSpawnsNothing`: the upkeep loop's sleep
+            // would land among the sleepers counted.
             await runtime.stopIndexUpkeep()
             await harness.quiesceConnects()
             let gate = try #require(await harness.manager.gate(locationID: location.id))
@@ -461,7 +470,8 @@ extension AgentScenarios {
             await gate.drop(reason: "the link went")
             await harness.settle { await (gate.report()["state"] as? String)?.hasPrefix("backing off") == true }
             #expect(await gate.report()["retryScheduled"] as? Bool == true)
-            // As in F11: the dropped connection's recheck goes once the drop's task has run.
+            // As in `noNetworkPathFailsFastAndSpawnsNothing`: the dropped connection's
+            // recheck goes once the drop's task has run.
             await harness.settle {
                 await harness.manager.recheckIsScheduled(locationID: location.id) == false
             }
@@ -487,31 +497,31 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F13** - a gate released while its attempt is still connecting: the runtime was
-        /// dropped by `set` or `remove`, or the agent is shutting down. The master that
-        /// attempt brings up belongs to nobody, and is shut down rather than left running.
-        @Test func f13AnAttemptThatOutlivesItsGateShutsItsMasterDown() async throws {
+        /// A gate released while its attempt is still connecting: the runtime was dropped
+        /// by `set` or `remove`, or the agent is shutting down. The master that attempt
+        /// brings up belongs to nobody, and is shut down rather than left running.
+        @Test func anAttemptThatOutlivesItsGateShutsItsMasterDown() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             let held = HeldLauncher()
             var environment = harness.environment
             environment.launcher = held
             var gate: ConnectionGate? = ConnectionGate(
-                location: location, askpassPath: nil, askpass: nil, uploadTag: "f13",
+                location: location, askpassPath: nil, askpass: nil, uploadTag: "abcd1234",
                 environment: environment)
             await gate?.setPresenceSource {
                 PresenceReading(secondsSinceLastInputEvent: 1, screenLocked: false)
             }
-            await gate?.connectInBackground(trigger: "F13")
+            await gate?.connectInBackground(trigger: "a test")
             await harness.settle { held.isWaiting }
             await gate?.shutdown()
             gate = nil
             let connection = FakeLiveConnection(
                 transport: FakeTransport(root: "/srv/fake"), budget: .unrestricted,
-                probe: ServerProbe.Result(), uploadTag: "f13")
+                probe: ServerProbe.Result(), uploadTag: "abcd1234")
             held.release(connection)
             await harness.settle { connection.shutdownCount > 0 }
-            #expect(connection.shutdownCount == 1, "F13: the orphaned master was left running")
+            #expect(connection.shutdownCount == 1, "the orphaned master was left running")
         }
 
         /// A launcher whose one connect waits until the test hands it a connection.
@@ -539,10 +549,10 @@ extension AgentScenarios {
             }
         }
 
-        /// **F14** - a call's failure counts against the connection it ran on and no other.
-        /// A call that started on a connection since dropped and replaced, and fails late,
-        /// neither drops the new connection nor counts as one of its missed deadlines.
-        @Test func f14ALateFailureFromAReplacedConnectionLeavesItsSuccessorAlone() async throws {
+        /// A call's failure counts against the connection it ran on and no other. A call
+        /// that started on a connection since dropped and replaced, and fails late, neither
+        /// drops the new connection nor counts as one of its missed deadlines.
+        @Test func aLateFailureFromAReplacedConnectionLeavesItsSuccessorAlone() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")
             _ = try await harness.manager.runtime(for: location)
@@ -579,8 +589,8 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// **F15** - a path that goes away and comes back while the first change is still
-        /// dropping masters leaves every location with a path.
+        /// A path that goes away and comes back while the first change is still dropping
+        /// masters leaves every location with a path.
         ///
         /// The two changes overlap whenever an `-O exit` is slow: the "down" pass is
         /// suspended in one location's drop, and the "up" pass runs through every location
@@ -588,7 +598,7 @@ extension AgentScenarios {
         /// one it stopped at would be marked as having no path - with the Mac's path
         /// satisfied, no further change coming, and no timer, because a location with no
         /// path fails every call fast and schedules nothing.
-        @Test func f15AnOverlappingPathChangeLeavesNoLocationWithoutAPath() async throws {
+        @Test func anOverlappingPathChangeLeavesNoLocationWithoutAPath() async throws {
             let harness = try AgentHarness()
             var gates: [(location: Location, gate: ConnectionGate)] = []
             for name in ["attic", "films", "workshop", "dencfg"] {
@@ -618,21 +628,22 @@ extension AgentScenarios {
                 let report = await gate.report()
                 #expect(
                     report["hasNetworkPath"] as? Bool == true,
-                    "F15: \(location.nickname) was left with no network path")
+                    "\(location.nickname) was left with no network path")
                 #expect(
                     report["connected"] as? Bool == true,
-                    "F15: \(location.nickname) did not reconnect")
+                    "\(location.nickname) did not reconnect")
             }
             for (location, _) in gates { await harness.manager.dropRuntime(locationID: location.id) }
         }
 
-        /// **F16** - the attended window lasts its five minutes whatever the wall clock does.
-        /// A key-agent location whose agent was not ready waits behind the locked screen for
-        /// the user, and a command typed for it opens the window in which a call may connect
-        /// it anyway (a user logged in over `ssh`). The wall clock stepping an hour back once
-        /// the window has closed does not open it again, and stepping two hours forward while
-        /// it is open does not close it (docs/design/secrets.md).
-        @Test func f16TheAttendedWindowIsNotMovedByTheWallClock() async throws {
+        /// The attended window lasts its five minutes whatever the wall clock does. A
+        /// key-agent location whose agent was not ready waits behind the locked
+        /// screen for the user, and a command typed for it opens the window in which
+        /// a call may connect it anyway (a user logged in over `ssh`). The wall clock
+        /// stepping an hour back once the window has closed does not open it again,
+        /// and stepping two hours forward while it is open does not close it
+        /// (docs/design/secrets.md).
+        @Test func theAttendedWindowIsNotMovedByTheWallClock() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", agentDependent: true)
             _ = try await harness.manager.runtime(for: location)
@@ -658,7 +669,7 @@ extension AgentScenarios {
             await harness.settle()
             let waiting = harness.launcher.attempts
             _ = try? await gate.acquire()
-            #expect(harness.launcher.attempts == waiting, "F16: a call waits for the user")
+            #expect(harness.launcher.attempts == waiting, "a call waits for the user")
 
             // The window closes after its five minutes, and an hour back on the wall clock
             // does not open it again.
@@ -669,14 +680,14 @@ extension AgentScenarios {
             await harness.settle()
             #expect(
                 harness.launcher.attempts == waiting,
-                "F16: a step of the wall clock back reopened the attended window")
+                "a step of the wall clock back reopened the attended window")
 
             // Two hours forward while it is open does not close it: the call connects.
             await gate.noteUserAtTerminal()
             harness.clock.jumpWallClock(by: 7200)
             harness.launcher.succeed()
             _ = try await gate.acquire()
-            #expect(harness.launcher.attempts == waiting + 1, "F16: one attempt, in the window")
+            #expect(harness.launcher.attempts == waiting + 1, "one attempt, in the window")
             #expect(await gate.isConnected)
             await harness.manager.dropRuntime(locationID: location.id)
         }

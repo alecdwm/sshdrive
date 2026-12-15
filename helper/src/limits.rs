@@ -1,4 +1,4 @@
-//! The descriptor limit (`SQ-092`).
+//! The descriptor limit.
 //!
 //! The kqueue build holds a descriptor open on every directory it watches, and a session
 //! starts with a soft `RLIMIT_NOFILE` far below what the system allows: 256 in an ssh
@@ -64,8 +64,8 @@ fn write(soft: u64, hard: u64) -> bool {
 
 /// The most descriptors one process may hold whatever its limit says. On macOS
 /// `setrlimit` accepts any soft limit up to the hard one, `RLIM_INFINITY` included, and
-/// `open` still stops at `kern.maxfilesperproc` (`SQ-092`); FreeBSD clamps the limit to
-/// it. Elsewhere the hard limit is the whole answer.
+/// `open` still stops at `kern.maxfilesperproc`; FreeBSD clamps the limit to it.
+/// Elsewhere the hard limit is the whole answer.
 #[cfg(any(target_os = "macos", target_os = "freebsd"))]
 fn ceiling() -> u64 {
     let mut value: libc::c_int = 0;

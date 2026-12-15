@@ -239,13 +239,12 @@ public final class SFTPChannel: @unchecked Sendable {
 /// docs/design/change-detection.md).
 ///
 /// `ssh` answers **255** both for a failure of its own and for a remote command killed by
-/// a signal, and in the second case it prints **nothing at all** on stderr (`SQ-011`,
-/// measured on `ts-ssh`, 2026-09-08). The two mean opposite things to the agent. Its own
-/// failure is a channel that never opened, which for a mux client is always master lost
+/// a signal, and in the second case it prints **nothing at all** on stderr (measured on
+/// `ts-ssh`, 2026-09-08). The two mean opposite things to the agent. Its own failure is a
+/// channel that never opened, which for a mux client is always master lost
 /// (docs/design/ssh.md) and takes the connection down with it. A signal-killed remote
-/// command is
-/// **the wrapper on the server** dying with the connection still perfectly good, and the
-/// answer is to start the tier again, not to rebuild the master.
+/// command is **the wrapper on the server** dying with the connection still perfectly
+/// good, and the answer is to start the tier again, not to rebuild the master.
 ///
 /// Nothing in the exit status tells them apart. The channel's own history does: this one
 /// had opened, which is what `channelOpened: true` carries into the classifier, and it is
@@ -263,15 +262,16 @@ public struct ExecChannelDeath: Sendable, Equatable {
     /// Everything `ssh` wrote, kept for `sshdrive status` (docs/design/ssh.md).
     public var stderr: String
     public var classification: SSHExitClassification
-    /// `SQ-011`'s exact signature: exit **255**, `ssh` itself not signalled, and
-    /// **nothing** on stderr, on a channel that had opened - the remote command was
-    /// killed by a signal and `ssh` is only relaying that.
+    /// The exact signature of a remote command killed by a signal: exit **255**,
+    /// `ssh` itself not signalled, and **nothing** on stderr, on a channel that had
+    /// opened - the remote command was killed by a signal and `ssh` is only
+    /// relaying that.
     ///
     /// **Inferred** from the measurement rather than measured on its own: `ssh` writes a
-    /// line of its own for every failure of its own (`SQ-035` is a statement about those
-    /// lines), so an empty stderr on a channel that opened leaves the remote end as the
-    /// only candidate. Confidence: high for OpenSSH, and the row itself was measured on
-    /// the Tailscale node.
+    /// line of its own to stderr for every failure of its own, so an empty stderr on a
+    /// channel that opened leaves the remote end as the only candidate. Confidence: high
+    /// for OpenSSH, and the measurement itself, of a remote command killed by a signal,
+    /// was made on the Tailscale node (2026-09-08).
     public var isSignalKilledRemoteCommand: Bool
     /// The sentence the log carries: the reason, the exit status or the signal, and the
     /// tail of stderr.
@@ -309,7 +309,7 @@ public struct ExecChannelDeath: Sendable, Equatable {
         }
         // The channel had opened: `channelOpened: true` is the difference between "the
         // remote command died" and "the mux client could not get a channel", which is the
-        // one thing the exit status cannot say (`SQ-011`).
+        // one thing the exit status cannot say.
         classification = SSHExitClassifier.classify(
             role: .muxClient, exitStatus: exit.status, terminationSignal: exit.signal,
             stderr: stderr, channelOpened: true)
@@ -321,7 +321,7 @@ public struct ExecChannelDeath: Sendable, Equatable {
 extension ExecChannel {
 
     /// Reaps the mux client and reports what killed the channel, at `error`, **with the
-    /// exit status and the stderr in the line** (`SQ-011`).
+    /// exit status and the stderr in the line**.
     ///
     /// The one grace sleep is not politeness: the mux client is usually a hair behind the
     /// EOF that brought the caller here, and a report written before it has exited says

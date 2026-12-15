@@ -79,7 +79,7 @@ public struct PollSchedule: Sendable, Equatable {
     /// Inferred, not measured: the 56.8 s figure above was measured at tier 1 (macOS
     /// 26.6.2, 2026-09-05), and no measurement of a tier-2 cycle's own duration exists.
     /// The rule lives here so it can be asserted rather than read out of a condition in
-    /// the middle of a cycle (`H10`).
+    /// the middle of a cycle.
     public static func paces(handledByHelper: Bool, ranFullSweep: Bool) -> Bool {
         !handledByHelper || ranFullSweep
     }

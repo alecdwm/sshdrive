@@ -1,9 +1,10 @@
 import Foundation
 import ProviderCore
 
-/// What an `evictItem` answered. `MQ-018` is the whole reason this is a value and not a
-/// boolean: `-2008` comes back for a pending upload and for a kept item alike, so the
-/// caller cannot read a reason out of it, and `MQ-019` is a different error again.
+/// What an `evictItem` answered. This is a value and not a boolean because `-2008`
+/// comes back for a pending upload and for a kept item alike, so the caller cannot read
+/// a reason out of it, and the parent of a pending item fails with a different error
+/// again (measured on macOS 26.4, 2026-09-04).
 public enum EvictionOutcome: Equatable, Sendable {
     case evicted(count: Int)
     case refused(domain: String, code: Int, message: String)
@@ -25,12 +26,14 @@ extension ModelDomain {
 
     /// One `fetchContents`.
     ///
-    /// `MQ-032`: a foreground open is admitted whatever else is in flight - eight files
-    /// opened at once from a shell arrived as eight simultaneous calls. `MQ-031`'s
-    /// ceiling of six is the *eager* pass's and is applied in `runEagerPass` below.
+    /// A foreground open is admitted whatever else is in flight - eight files opened at
+    /// once from a shell arrived as eight simultaneous calls (measured on macOS 26.4,
+    /// 2026-09-04). The ceiling of six concurrent fetches is the *eager* pass's and is
+    /// applied in `runEagerPass` below.
     ///
-    /// `MQ-036`: a failure is **never re-issued**. There is no interval to model and no
-    /// timer to advance; a second read produces a second call and nothing else does.
+    /// The system **never re-issues** a failed fetch (measured on macOS 26.4,
+    /// 2026-09-04). There is no interval to model and no timer to advance; a second
+    /// read produces a second call and nothing else does.
     public func fetchContents(
         _ identifier: ProviderItemIdentifier, foreground: Bool = true,
         completion: (() -> Void)? = nil
@@ -62,9 +65,10 @@ extension ModelDomain {
     /// The bytes landed. This is the one place tags are rebuilt, and the one place they
     /// are lost.
     ///
-    /// `MQ-043`: the system rebuilds the tags xattr from the item's own `tagData` on every
+    /// The system rebuilds the tags xattr from the item's own `tagData` on every
     /// re-download, so an item that returns none comes back **without the user's tags**;
-    /// `MQ-045`: ordinary extended attributes are metadata, not content, and survive.
+    /// ordinary extended attributes are metadata, not content, and survive (both measured
+    /// on macOS 26.4, 2026-09-04).
     private func materialize(_ view: ItemView) {
         replica.ingest(view)
         replica.mutate(view.identifier) { item in
@@ -77,38 +81,41 @@ extension ModelDomain {
                 item.extendedAttributes.removeValue(forKey: Self.tagsXattrName)
             }
         }
-        // `MQ-022`: something in the system advances a materialized file's atime minutes
-        // after the fetch, with no read of ours near it. The one measurement is a file
-        // fetched 280 s earlier whose atime was 23 s old, so the model schedules exactly
-        // one deferred advance at that gap. confidence: one file, one reading.
+        // Something in the system advances a materialized file's atime minutes after the
+        // fetch, with no read of ours near it (measured on macOS 26.4, 2026-09-05). The
+        // one measurement is a file fetched 280 s earlier whose atime was 23 s old, so
+        // the model schedules exactly one deferred advance at that gap. confidence: one
+        // file, one reading.
         let deferral = quirks.duration(.atimeIsAdvancedDeferred)
         let identifier = view.identifier
         clock.schedule(after: deferral) { [weak self] in
             guard let self else { return }
-            // `MQ-023`: relatime - the advance only happens while the file is still there
-            // and still materialized.
+            // atime follows the `relatime` rule on APFS and its write is deferred, so the
+            // advance only happens while the file is still there and still materialized.
             guard self.replica.item(identifier)?.isDownloaded == true else { return }
             self.replica.mutate(identifier) { $0.atime = self.clock.now() }
         }
     }
 
     /// The xattr name Finder tags live under in the replica. They never reach the
-    /// extension as one (`MQ-042`, `MQ-044`).
+    /// extension as one.
     public static let tagsXattrName = "com.apple.metadata:_kMDItemUserTags"
 
-    // MARK: The eager pass (`MQ-028`, `MQ-030`, `MQ-031`, `MQ-027`)
+    // MARK: The eager pass
 
     /// The background-download scheduler doing what an eager `contentPolicy` asks for.
     ///
-    /// `MQ-028`: it pulls a whole subtree **including subfolders nothing has ever listed** -
-    /// a folder with no index row at all was asked for and its eight files came down in the
+    /// It pulls a whole subtree **including subfolders nothing has ever listed** - a
+    /// folder with no index row at all was asked for and its eight files came down in the
     /// same pass - so the model enumerates an unvisited eager directory rather than
-    /// skipping it. `MQ-030`: the root container is not a special case. `MQ-027`: an
-    /// explicit `.downloadLazily` beats an eager ancestor, which `Replica.effectivePolicy`
-    /// resolves by nearness.
+    /// skipping it. The root container is not a special case: an eager policy on it
+    /// downloads the whole location. An explicit `.downloadLazily` beats an eager
+    /// ancestor, which `Replica.effectivePolicy` resolves by nearness. All three measured
+    /// on macOS 26.4, 2026-09-04.
     ///
-    /// Latency is deliberately not modelled: `MQ-071` says the scheduler takes 8-90 s to
-    /// start on an idle headless Mac, and a latency claim needs a Mac somebody is using.
+    /// Latency is deliberately not modelled: the scheduler took 8-90 s to start an eager
+    /// fetch on an idle headless Mac (measured on macOS 26.4, 2026-09-04), and a latency
+    /// claim needs a Mac somebody is using.
     public func runEagerPass() {
         var progressed = true
         var rounds = 0
@@ -134,8 +141,9 @@ extension ModelDomain {
         return targets
     }
 
-    /// Everything eager and not yet downloaded, fetched in **strict batches of six**
-    /// (`MQ-031`): six go out, and the seventh only after one of them comes back.
+    /// Everything eager and not yet downloaded, fetched in **strict batches of six**:
+    /// six go out, and the seventh only after one of them comes back (measured on
+    /// macOS 26.4, 2026-09-04, over 38 transfers).
     private func drainEagerQueue() -> Bool {
         let ceiling = quirks.int(.concurrentFetchCeiling)
         let wanted = eagerCandidates()
@@ -162,12 +170,13 @@ extension ModelDomain {
         return true
     }
 
-    // MARK: The replica lookup (`MQ-029`)
+    // MARK: The replica lookup
 
     /// `getUserVisibleURL` plus one `lstat` of the replica - the *only* thing that starts
-    /// an unseen ancestor chain (`MQ-029`). Reporting the same ancestors through the
-    /// working set ingests nothing, because the system has nowhere to put an item whose
-    /// parent it does not hold; `Replica.droppedForUnknownParent` counts those.
+    /// an unseen ancestor chain (measured on macOS 26.4, 2026-09-04). Reporting the same
+    /// ancestors through the working set ingests nothing, because the system has nowhere
+    /// to put an item whose parent it does not hold; `Replica.droppedForUnknownParent`
+    /// counts those.
     public func userVisibleURL(of identifier: ProviderItemIdentifier) -> String? {
         guard let path = replica.path(of: identifier) else { return nil }
         return "/Users/model/Library/CloudStorage/\(mountDirectoryName)/\(path)"
@@ -198,9 +207,9 @@ extension ModelDomain {
 
     /// `NSFileProviderManager.evictItem`.
     ///
-    /// The order of the refusals is the order they were measured in, and each one names
-    /// its quirk. Nothing here interprets a code, because `MQ-018` is that a code cannot
-    /// be interpreted.
+    /// The order of the refusals is the order they were measured in, and each one says
+    /// the behaviour it models. Nothing here interprets a code, because the same `-2008`
+    /// answers a pending upload and a kept item, so a code cannot be interpreted.
     @discardableResult
     public func evictItem(_ identifier: ProviderItemIdentifier) -> EvictionOutcome {
         calls.append(.evictItem(identifier: identifier.rawValue))
@@ -213,11 +222,11 @@ extension ModelDomain {
     private func evictionOutcome(for identifier: ProviderItemIdentifier) -> EvictionOutcome {
         let subtree = [identifier] + replica.descendants(of: identifier).map(\.identifier)
 
-        // `MQ-017`: issued straight after a `modifyItem` reply it is refused -2008 - the
-        // system is still finishing the modification. The same call seconds later
-        // succeeds, and the first retry has always been enough, so the model refuses
-        // exactly the first attempt after a reply. confidence: the window was never
-        // measured, only its effect.
+        // An eviction issued straight after a `modifyItem` reply is refused -2008 - the
+        // system is still finishing the modification (measured on macOS 26.4,
+        // 2026-09-04). The same call seconds later succeeds, and the first retry has
+        // always been enough, so the model refuses exactly the first attempt after a
+        // reply. confidence: the window was never measured, only its effect.
         if settlingAfterModify.contains(identifier) {
             settlingAfterModify.remove(identifier)
             return .refused(
@@ -225,9 +234,10 @@ extension ModelDomain {
                 message: "The item is still being modified.")
         }
 
-        // `MQ-034`: for 5-10 s after an unpin the system has not re-read the rows whose
-        // policy changed, and the eviction fails naming no reason. The root container did
-        // not become evictable within the minute that was measured (`MQ-034.root`).
+        // For 5-10 s after an unpin the system has not re-read the rows whose policy
+        // changed, and the eviction fails naming no reason. The root container did not
+        // become evictable within the minute that was measured (measured on macOS
+        // 26.4, 2026-09-05).
         if let unpinned = lastUnpinAt {
             let window =
                 identifier == .rootContainer
@@ -240,9 +250,10 @@ extension ModelDomain {
             }
         }
 
-        // `MQ-018`: a pending upload refuses -2008. On the *parent directory* of one it is
-        // a different error entirely (`MQ-019`): NSCocoaErrorDomain 4101 with an
-        // underlying contentVersionMismatch, not the -2006 the header promises.
+        // A pending upload refuses -2008. On the *parent directory* of one it is a
+        // different error entirely: NSCocoaErrorDomain 4101 with an underlying
+        // contentVersionMismatch, not the -2006 the header promises (measured on macOS
+        // 26.4, 2026-09-04).
         let pending = Set(queued.map(\.identifier))
         if pending.contains(identifier) {
             return .refused(
@@ -257,17 +268,18 @@ extension ModelDomain {
                     + "(libfssync.VFSFileTree.ItemNotFoundReason 5 contentVersionMismatch)")
         }
 
-        // `MQ-024`: the item's **effective** content policy, inherited from an eager
-        // ancestor, is what refuses it - not `allowsEvicting`, which the system puts back
-        // anyway (`MQ-025`). `MQ-018`: the code is the same -2008 as a pending upload, so
-        // the loop cannot tell a pin from a queued write.
+        // The item's **effective** content policy, inherited from an eager ancestor, is
+        // what refuses it - not `allowsEvicting`, which the system puts back anyway. The
+        // code is the same -2008 as a pending upload, so the loop cannot tell a pin from
+        // a queued write (measured on macOS 26.4, 2026-09-04).
         if replica.effectivePolicy(of: identifier) == .downloadEagerlyAndKeepDownloaded {
             return .refused(
                 domain: "NSFileProviderErrorDomain", code: -2008,
                 message: "The item is kept downloaded.")
         }
-        // `MQ-033`: on the root container the call fails **as a whole** the moment it
-        // meets a kept child; it does not evict the rest.
+        // On the root container the call fails **as a whole** the moment it
+        // meets a kept child; it does not evict the rest (measured on macOS
+        // 26.4, 2026-09-05).
         if identifier == .rootContainer || replica.item(identifier)?.isDirectory == true {
             if subtree.dropFirst().contains(where: {
                 replica.effectivePolicy(of: $0) == .downloadEagerlyAndKeepDownloaded
@@ -278,9 +290,9 @@ extension ModelDomain {
             }
         }
 
-        // `MQ-020`: otherwise it evicts, and it evicts a **directory recursively** -
-        // 11 materialized items to 0 from one call - and works on the root container
-        // (`MQ-030`).
+        // Otherwise it evicts, and it evicts a **directory recursively** - 11
+        // materialized items to 0 from one call - and works on the root container
+        // (measured on macOS 26.4, 2026-09-04).
         let evicted = subtree.filter { replica.item($0)?.isDownloaded == true }
         return .evicted(count: evicted.count)
     }
@@ -290,11 +302,11 @@ extension ModelDomain {
             replica.mutate(target) { item in
                 guard item.isDownloaded else { return }
                 item.isDownloaded = false
-                // `MQ-021`: an eviction moves atime, which is why the TTL loop has to read
-                // it *before* it evicts.
+                // An eviction moves atime, which is why the TTL loop has to read it
+                // *before* it evicts.
                 item.atime = self.clock.now()
-                // `MQ-045`: extended attributes are metadata, not content, and are
-                // preserved on the dataless file.
+                // Extended attributes are metadata, not content, and are preserved on
+                // the dataless file.
             }
         }
     }

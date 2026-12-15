@@ -17,11 +17,13 @@ per location, and the wire carries status classes, never an errno.
 ## Pipelining
 
 Reads and writes keep **sixteen requests** in flight, each of the largest size the server will
-take. That is what gives `sftp(1)`-class throughput (SQ-051).
+take. That is what gives `sftp(1)`-class throughput
+([measured](../quirks/servers.md#ten-thousand-entry-readdir-timing)).
 
-`limits@openssh.com` sizes the request, not the window (SQ-027, gotcha 38). It advertises
-`max-packet-length`, `max-read-length`, `max-write-length` and `max-open-handles`, and says nothing
-about how many requests may be outstanding. The chunk size is the server's; the depth is ours.
+`limits@openssh.com` sizes the request, not the window
+([measured](../quirks/servers.md#limits-sizes-the-request)). It advertises `max-packet-length`,
+`max-read-length`, `max-write-length` and `max-open-handles`, and says nothing about how many
+requests may be outstanding. The chunk size is the server's; the depth is ours.
 
 | Server | Chunk | Window (x16) |
 |---|---|---|
@@ -31,7 +33,8 @@ about how many requests may be outstanding. The chunk size is the server's; the 
 ## `readdir`
 
 `readdir` uses the same window. A page carries about a hundred names, so a 10,000-entry directory
-is a hundred pages, and the first Finder listing is bounded by round trips, not bytes (SQ-051).
+is a hundred pages, and the first Finder listing is bounded by round trips, not bytes
+([measured](../quirks/servers.md#ten-thousand-entry-readdir-timing)).
 
 The client fills a window of sixteen `SSH_FXP_READDIR`s on the one handle, drains it, and asks
 again until the server answers EOF: seven round trips for that directory, and **one** for any
@@ -80,9 +83,10 @@ each transfer takes half the pipelined window so the channel keeps request slots
 
 ### The six-fetch ceiling
 
-The system keeps at most six `fetchContents` calls open at once for an eager subtree (MQ-031).
-That bounds the background class and nothing else: eight files opened at once from a shell arrive
-as eight simultaneous foreground calls (MQ-032, gotcha 42).
+The system keeps at most six `fetchContents` calls open at once for an eager subtree
+([measured](../quirks/macos.md#concurrent-fetch-ceiling)). That bounds the background class and
+nothing else: eight files opened at once from a shell arrive as eight simultaneous foreground
+calls ([measured](../quirks/macos.md#foreground-opens-are-all-admitted)).
 
 So "four running plus at most two waiting" is what the agent holds for an eager subtree, not a
 limit on what it may be asked for. The queue is sized to six but not capped: a seventh arrival is
@@ -102,7 +106,8 @@ no step of the wall clock fails a request early or holds one past its deadline.
 
 ## Status codes carry no errno
 
-OpenSSH's `errno_to_portable` folds errno into SFTP status classes (SQ-028, gotcha 24):
+OpenSSH's `errno_to_portable` folds errno into SFTP status classes
+([measured](../quirks/servers.md#nine-status-codes-and-no-errno)):
 
 | errno | SFTP status |
 |---|---|
@@ -118,8 +123,8 @@ question - an `lstat`, a `statvfs`, a `readdir` - rather than reading an errno t
 
 !!! warning "`SSH2_FXP_SYMLINK` argument order"
     OpenSSH takes the two paths in the opposite order from the draft that defines it: `targetpath`
-    first, then `linkpath` (SQ-029). A client talking to `sftp-server` has to match OpenSSH, not
-    the draft.
+    first, then `linkpath` ([measured](../quirks/servers.md#symlink-arguments-are-reversed)). A
+    client talking to `sftp-server` has to match OpenSSH, not the draft.
 
 ## Why not a library
 

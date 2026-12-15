@@ -168,5 +168,5 @@ profile, and these two need none: both are pure XPC clients of the agent ([secre
 !!! warning "A profile only authorises its own certificate"
     Signed with a different Developer ID Application certificate than the profile names, every
     restricted entitlement is unsatisfied: `amfid` answers `-413 "No matching profile found"` and
-    the agent is SIGKILLed at exec, after notarizing and stapling perfectly
-    ([packaging and install](packaging.md); gotcha 91).
+    the agent is SIGKILLed at exec, after notarizing and stapling perfectly ([packaging and
+    install](packaging.md)).

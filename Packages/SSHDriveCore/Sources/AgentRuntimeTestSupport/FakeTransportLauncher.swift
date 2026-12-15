@@ -53,7 +53,7 @@ public final class AsyncHold: @unchecked Sendable {
 /// `execMaster` is nil, and that is not a gap: "no exec channel" is a real state of a real
 /// location (a `MaxSessions` of 1, a `ForceCommand internal-sftp` account), and every tier
 /// above 0 already refuses itself when there is none. A scenario that needs a shell needs
-/// `ServerModel.FakeExecChannel`, which is step 6.
+/// `ServerModel.FakeExecChannel`, an exec channel whose far end is a real POSIX shell.
 public final class FakeLiveConnection: LiveConnection, @unchecked Sendable {
     private let inner: any SFTPTransport
     public let budget: ChannelBudget
@@ -101,8 +101,9 @@ public final class FakeLiveConnection: LiveConnection, @unchecked Sendable {
         self.uploadTag = uploadTag
     }
 
-    /// How many times `-O exit` was run on this connection. `F6` counts it: the will-sleep
-    /// drop takes every master, and the wake brings up new ones.
+    /// How many times `-O exit` was run on this connection.
+    /// `sleepDropsAndWakeRestoresEveryMaster` counts it: the will-sleep drop takes every
+    /// master, and the wake brings up new ones.
     public var shutdownCount: Int { lock.lock(); defer { lock.unlock() }; return _shutdowns }
 
     /// How many `statvfs` calls reached this connection. The free-space figure `status`
@@ -130,9 +131,9 @@ public final class FakeLiveConnection: LiveConnection, @unchecked Sendable {
     }
 
     /// How many `readlink`s reached this connection, and the most that were in flight at
-    /// once. SFTP v3's `readdir` carries no link target (`SQ-031`), so a listing's links
-    /// are one request each; the second number is the one that says whether they went
-    /// through the SFTP window or one at a time.
+    /// once. SFTP v3's `readdir` carries no link target, so a listing's links are one
+    /// request each; the second number is the one that says whether they went through
+    /// the SFTP window or one at a time.
     public var readlinkCount: Int { lock.lock(); defer { lock.unlock() }; return _readlinks }
     public var peakReadlinksInFlight: Int {
         lock.lock(); defer { lock.unlock() }; return _peakReadlinksInFlight
@@ -297,8 +298,9 @@ public final class FakeTransportLauncher: TransportLauncher, @unchecked Sendable
     public init() {}
 
     public var attempts: Int { lock.lock(); defer { lock.unlock() }; return _attempts }
-    /// Every connection handed out, oldest first. `F6` asserts each of the old ones was
-    /// shut down and that a new one exists after the wake.
+    /// Every connection handed out, oldest first.
+    /// `sleepDropsAndWakeRestoresEveryMaster` asserts each of the old ones was shut
+    /// down and that a new one exists after the wake.
     public var connections: [FakeLiveConnection] {
         lock.lock(); defer { lock.unlock() }
         return _connections

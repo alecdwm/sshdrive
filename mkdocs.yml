@@ -40,6 +40,12 @@ markdown_extensions:
 plugins:
   - search
 
+# A link to a heading or a table row that is not there fails the build: `mkdocs build --strict`,
+# which the Pages workflow runs, stops on the warning.
+validation:
+  links:
+    anchors: warn
+
 nav:
   - Home: index.md
   - Install and use: install.md

@@ -12,21 +12,22 @@ import SSHProcess
 /// `ScriptShell.skipReason`).
 ///
 /// Four of them bound what the Darwin half of the suite can cover:
-/// - `SQ-080`: APFS refuses a filename that is not valid UTF-8, so `H7`'s premise cannot
+/// - APFS refuses a filename that is not valid UTF-8, so a non-UTF-8 sweep root cannot
 ///   exist on a Mac at all.
-/// - `SQ-081`: macOS's `/usr/bin/find` is BSD, not GNU findutils, so a row calibrated to
-///   `-printf` has no `find` to run against there.
+/// - macOS's `/usr/bin/find` is BSD, not GNU findutils, so a row calibrated to `-printf`
+///   has no `find` to run against there.
 /// - macOS kills a copy of a system executable at launch, so the scenario that writes over
 ///   a running helper has no stand-in to run there for a helper nobody has built.
-/// - `SQ-085`: `PATH_MAX` is 1024 on macOS against 4096 on Linux, so a harness tree deep
-///   enough to outrun a channel's buffer must be sized from the box, not written out.
+/// - `PATH_MAX` is 1024 on macOS against 4096 on Linux, so a harness tree deep enough to
+///   outrun a channel's buffer must be sized from the box, not written out.
 public enum HostTools {
 
     // MARK: - `find`
 
     /// The flavour of **this box's own** `find`, decided by what it accepts rather than by
-    /// what it prints (`SQ-002` is the whole reason a banner is not the test): `-printf` is
-    /// GNU findutils' alone, `-cmin` is GNU's and BSD's, and neither is busybox's.
+    /// what it prints (busybox `find --version` prints an error and exits 0, which is the
+    /// whole reason a banner is not the test): `-printf` is GNU findutils' alone, `-cmin`
+    /// is GNU's and BSD's, and neither is busybox's.
     ///
     /// `nil` where the box has no usable `find` at all.
     public static let findFlavour: ServerFindFlavour? = probeFindFlavour()
@@ -35,13 +36,15 @@ public enum HostTools {
     /// test, and does not care which: `-cmin` is what every such row turns on, and GNU and
     /// BSD both have it.
     ///
-    /// This is what keeps `H4` - a scenario about the sweep **window**, not about a `find`
-    /// flavour - running on a box with either one, rather than skipping on the Mac for a
-    /// reason that has nothing to do with what it asserts.
+    /// This is what keeps the sweep-window scenario
+    /// (`testTheSweepWindowIsElapsedTimeAndNeitherClocksAbsoluteValueEnters`), which is
+    /// about the sweep **window** and not about a `find` flavour, running on a box with
+    /// either one, rather than skipping on the Mac for a reason that has nothing to do
+    /// with what it asserts.
     public static func flavourTakingCmin() throws -> ServerFindFlavour {
         guard let host = findFlavour, host.takesCmin else {
             throw ServerModelUnavailable(
-                reason: "SQ-081: this box's `find` takes no `-cmin` "
+                reason: "This box's `find` takes no `-cmin` "
                     + "(\(findFlavour?.rawValue ?? "no find at all")), so a windowed sweep cannot "
                     + "be run here")
         }
@@ -78,22 +81,23 @@ public enum HostTools {
     // MARK: - The filesystem
 
     /// The longest path this box's filesystem calls will take. 1024 on macOS, 4096 on
-    /// Linux (`SQ-085`): a harness that writes a tree deep enough to outrun a channel's
-    /// buffer has to size its names from this, or it silently creates nothing and the
-    /// scenario passes over an empty directory.
+    /// Linux: a harness that writes a tree deep enough to outrun a channel's buffer has
+    /// to size its names from this, or it silently creates nothing and the scenario
+    /// passes over an empty directory.
     public static var pathMax: Int { Int(PATH_MAX) }
 
     /// Whether this box's filesystem will hold a filename whose bytes are not valid UTF-8.
     ///
-    /// `SQ-080`: APFS will not - `mkdir` answers `EILSEQ` - so a non-UTF-8 sweep root
-    /// cannot be made to exist on a Mac at all, and `H7`'s real-filesystem half
-    /// can only ever run on Linux. Measured rather than assumed, because the answer belongs
-    /// to the filesystem `$TMPDIR` is on and not to the OS.
+    /// APFS will not - `mkdir` answers `EILSEQ` - so a non-UTF-8 sweep root cannot be made
+    /// to exist on a Mac at all, and the real-filesystem half of
+    /// `testANonUTF8RootIsDroppedFromTheArgvAndListedAtTierZeroInTheSameCycle` can only
+    /// ever run on Linux. Measured rather than assumed, because the answer belongs to the
+    /// filesystem `$TMPDIR` is on and not to the OS.
     public static let filesystemTakesNonUTF8Names: Bool = probeNonUTF8Names()
 
     /// The sentence a scenario that needs such a name skips with.
     public static let nonUTF8NameSkipReason =
-        "SQ-080: this box's filesystem refuses a filename that is not valid UTF-8 (APFS answers "
+        "This box's filesystem refuses a filename that is not valid UTF-8 (APFS answers "
         + "EILSEQ), so a non-UTF-8 sweep root cannot be made to exist here. The rule "
         + "itself - that such a root is dropped from the `find` argv and listed at tier 0 in the "
         + "same cycle - keeps its full coverage on Linux, where the name can be created."

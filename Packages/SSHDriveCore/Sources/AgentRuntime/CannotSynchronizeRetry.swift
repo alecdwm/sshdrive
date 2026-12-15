@@ -7,8 +7,9 @@ import ProviderCore
 /// The system never retries an operation that failed `.cannotSynchronize` on its own: an
 /// upload the server refused, or a pinned directory's eager listing of a subdirectory the
 /// account could not read, stays failed until macOS is updated, the app is installed again,
-/// the same build included, or the provider calls `signalErrorResolved(.cannotSynchronize)`,
-/// which retries every such operation in the domain once, at once (`MQ-087`). The agent
+/// the same build included, or the provider calls
+/// `signalErrorResolved(.cannotSynchronize)`, which retries every such operation in the
+/// domain once, at once (measured on macOS 27.2, 2026-12-08 and 2026-12-09). The agent
 /// cannot see why an operation failed or whether the cause has gone: it sees what the
 /// pending set lists and what changed on the server. So while the set lists an item that
 /// may be waiting on such a failure, the signal goes out
@@ -28,8 +29,8 @@ import ProviderCore
 ///   clock that counts sleep.
 ///
 /// A signal retries every waiting operation once, and one whose cause is still there
-/// fails again (`MQ-088`). One change-driven signal a cycle at most keeps that to one
-/// retry a minute while the user works and one every ten minutes otherwise.
+/// fails again. One change-driven signal a cycle at most keeps that to one retry a
+/// minute while the user works and one every ten minutes otherwise.
 public struct CannotSynchronizeRetry: Sendable {
     /// The timer, on the clock that counts sleep.
     public static let interval: Double = 30 * 60
@@ -143,11 +144,11 @@ public struct CannotSynchronizeRetry: Sendable {
 }
 
 extension PendingItem {
-    /// Whether the item may be waiting on a `.cannotSynchronize` failure: its upload or its
-    /// download failed with one, or it is a download that reports no error at all, which
-    /// is how a failed eager listing shows (`MQ-088`). A download that is only still
-    /// running counts as well; the signal retries nothing but failed operations
-    /// (`MQ-087`).
+    /// Whether the item may be waiting on a `.cannotSynchronize` failure: its upload or
+    /// its download failed with one, or it is a download that reports no error at all,
+    /// which is how a failed eager listing shows (measured on macOS 27.2, 2026-12-08). A
+    /// download that is only still running counts as well; the signal retries nothing but
+    /// failed operations.
     public var mayAwaitCannotSynchronizeRetry: Bool {
         if uploadingError?.isCannotSynchronize == true
             || downloadingError?.isCannotSynchronize == true

@@ -56,9 +56,10 @@ copy. The returned item carries the version the final `lstat` read.
 | Reader unusable while `meta.reconciling` is set | the agent refuses every File Provider call with `.serverUnreachable` until the walk finishes |
 
 !!! warning "Never `.noSuchItem` for a row that may be rebuilding"
-    `.noSuchItem` from `item(for:)` makes the system delete the user's file (`MQ-011`). A missing
-    row is only answered `.noSuchItem` after the reader has checked that no rebuild is in progress
-    ([the meta check](#the-meta-check)).
+    `.noSuchItem` from `item(for:)` makes the system delete the user's file
+    ([measured](../quirks/macos.md#no-such-item-from-item-for-deletes-the-item)). A missing row is
+    only answered `.noSuchItem` after the reader has checked that no rebuild is in progress ([the
+    meta check](#the-meta-check)).
 
 ## Talking to the agent
 
@@ -75,27 +76,31 @@ own disconnect is, with:
 
 > SSH Drive's background agent is not running. Enable it in Login Items or run `sshdrive doctor`.
 
-A disconnect without `.temporary` is the kind Apple's header keeps for a log-out: `fileproviderctl
-dump` calls it `permanently disconnected`, and Finder draws a "Delete “SSH Drive”…" button beside
-its reason (MQ-091).
+A disconnect without `.temporary` is the kind Apple's header keeps for a log-out:
+`fileproviderctl dump` calls it `permanently disconnected`, and Finder draws a "Delete “SSH
+Drive”…" button beside its reason
+([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)).
 
 While the domain is disconnected the system answers every request for it itself and starts no
-extension (MQ-091), so no extension finds the agent again. The agent lifts the disconnect: when
-it starts a runtime, and at its look at the domains every minute while it runs
+extension ([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)), so no
+extension finds the agent again. The agent lifts the disconnect: when it starts a runtime, and
+at its look at the domains every minute while it runs
 ([offline](offline.md#when-disconnectreason-is-used)). `sshdrive doctor` checks the login item
 and prints the same instruction.
 
 The agent disconnects a domain too, while its location is stopped on something only the user can
 end ([offline](offline.md#when-disconnectreason-is-used)). The system starts no extension for a
-disconnected domain (MQ-091), so a new instance never meets the agent's disconnect, and an
-instance that was already running leaves it alone when it hears from the agent: an instance
-reconnects only a disconnect it made itself, when a later call of its own reaches the agent.
-Lifting the agent's would hand the domain back for the agent to disconnect again at the next
-request that reaches it, and Finder's sentence would flicker.
+disconnected domain ([measured](../quirks/macos.md#temporary-disconnect-holds-until-reconnect)),
+so a new instance never meets the agent's disconnect, and an instance that was already running
+leaves it alone when it hears from the agent: an instance reconnects only a disconnect it made
+itself, when a later call of its own reaches the agent. Lifting the agent's would hand the
+domain back for the agent to disconnect again at the next request that reaches it, and Finder's
+sentence would flicker.
 
 A connection that *invalidates* is not the same thing: the system kills idle extension instances
 and the connection invalidates as part of that teardown, so disconnecting from the invalidation
-handler leaves the domain disconnected for good (`MQ-073`).
+handler leaves the domain disconnected for good
+([measured](../quirks/macos.md#system-kills-idle-extension-instances)).
 
 ### File handles, not paths
 
@@ -127,7 +132,8 @@ agent abandons the SFTP requests in flight and removes any temp file it had star
 ([writes](writes.md)). A transfer whose extension process disappears mid-way, because the system
 killed it as idle, is cancelled the same way when the XPC connection invalidates.
 
-Finder offers no cancel control for a third-party download (`MQ-059`), so in practice a cancel
+Finder offers no cancel control for a third-party download
+([measured](../quirks/macos.md#finder-has-no-cancel-for-a-download)), so in practice a cancel
 comes from the system abandoning a fetch; the cancellation path is exercised from code.
 
 ### Peer code requirement

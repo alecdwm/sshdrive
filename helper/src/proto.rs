@@ -99,9 +99,9 @@ pub enum Event {
     SweepStart {
         server_time: i64,
     },
-    /// `sweep` looked at nothing under this directory: `readdir` refused it, its entries
-    /// refused `lstat`, or, for a root, a directory above it refused a search. What is
-    /// below it is unknown, not unchanged (`SQ-093`). Written once per directory, ahead
+    /// `sweep` looked at nothing under this directory: `readdir` refused it, its
+    /// entries refused `lstat`, or, for a root, a directory above it refused a search.
+    /// What is below it is unknown, not unchanged. Written once per directory, ahead
     /// of `sweep_end`.
     Unreadable {
         path: Vec<u8>,
@@ -381,7 +381,7 @@ mod tests {
         assert_eq!(line, "{\"op\":\"delete\",\"path\":\"gone\"}\n");
     }
 
-    /// J17: the root itself, in the same spelling as every other path, and nothing else.
+    /// The root itself, in the same spelling as every other path, and nothing else.
     #[test]
     fn a_root_gone_line_carries_the_root_and_nothing_else() {
         let line = Event::RootGone { path: b"work/projects/app".to_vec() }.line();
@@ -406,7 +406,7 @@ mod tests {
         );
     }
 
-    /// J20: the directory, in the same spelling as every other path, and nothing else.
+    /// The directory, in the same spelling as every other path, and nothing else.
     #[test]
     fn a_rescan_line_carries_the_directory_and_nothing_else() {
         let line = Event::Rescan { path: b"docs/sub".to_vec() }.line();
@@ -415,7 +415,7 @@ mod tests {
         assert_eq!(raw, "{\"op\":\"rescan\",\"path_b64\":\"Yf8=\"}\n");
     }
 
-    /// J23: the directory, in the same spelling as every other path, and nothing else.
+    /// The directory, in the same spelling as every other path, and nothing else.
     #[test]
     fn an_unreadable_line_carries_the_directory_and_nothing_else() {
         let line = Event::Unreadable { path: b"docs/locked".to_vec() }.line();

@@ -43,14 +43,14 @@ final class LogQueryTests: XCTestCase {
             predicate.components(separatedBy: "process == 'fileproviderd'").count - 1, 1)
     }
 
-    /// **N16** - a short display name does not match every line.
+    /// A short display name does not match every line.
     ///
     /// `CONTAINS[c]` finds a display name inside other words, so the name of a location
     /// nicknamed `a`, as a needle of its own, is in nearly every line of every location. A
     /// named query shows the lines that carry the location's identifier and the
     /// extension's start line from before 0.1.19, and nothing else that merely contains
     /// the name.
-    func testN16_AShortDisplayNameDoesNotMatchEveryLine() {
+    func testAShortDisplayNameDoesNotMatchEveryLine() {
         let id = "1B5C5E86-FCA9-4663-9E74-4148BF86FA41"
         let other = "6F1C2D3E-0000-4000-8000-00000000000A"
         let lines = [
@@ -61,13 +61,13 @@ final class LogQueryTests: XCTestCase {
         ]
         for line in lines {
             XCTAssertFalse(
-                LogQuery.shows(line, domainIdentifier: id, displayName: "a"), "N16: \(line)")
+                LogQuery.shows(line, domainIdentifier: id, displayName: "a"), "\(line)")
         }
         XCTAssertTrue(LogQuery.shows("\(id): connected", domainIdentifier: id, displayName: "a"))
         XCTAssertTrue(
             LogQuery.shows(
                 "extension instance for a started", domainIdentifier: id, displayName: "a"),
-            "N16: the start line from before 0.1.19")
+            "the start line from before 0.1.19")
         XCTAssertTrue(
             LogQuery.shows(
                 "\(id): extension instance for a started", domainIdentifier: id,
@@ -75,7 +75,7 @@ final class LogQueryTests: XCTestCase {
         XCTAssertFalse(
             LogQuery.shows(
                 "extension instance for nas started", domainIdentifier: id, displayName: "a"),
-            "N16: another location's start line")
+            "another location's start line")
     }
 
     /// fileproviderd obfuscates domain identifiers in its own messages (`uuid:63...0B`),
@@ -102,8 +102,7 @@ final class LogQueryTests: XCTestCase {
     }
 
     /// `shows` is the named predicate's narrowing of our half as a scenario applies it to
-    /// the lines it captured: one of the needles anywhere in the message, case folded
-    /// (`N14`).
+    /// the lines it captured: one of the needles anywhere in the message, case folded.
     func testShowsAnswersWhatTheNamedPredicateMatches() {
         let id = "1B5C5E86-FCA9-4663-9E74-4148BF86FA41"
         XCTAssertTrue(
@@ -161,8 +160,8 @@ final class LogQueryTests: XCTestCase {
         XCTAssertTrue(argv.contains("--debug"))
     }
 
-    /// zsh has a `log` builtin that shadows /usr/bin/log (gotcha 96), so the executable
-    /// is always the absolute path.
+    /// zsh has a `log` builtin that shadows /usr/bin/log, so the executable is always
+    /// the absolute path.
     func testTheExecutableIsAlwaysAbsolute() {
         XCTAssertEqual(LogQuery.executable, "/usr/bin/log")
         XCTAssertEqual(LogQuery.showArguments().first, "/usr/bin/log")

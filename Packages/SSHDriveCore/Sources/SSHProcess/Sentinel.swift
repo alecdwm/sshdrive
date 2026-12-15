@@ -70,16 +70,17 @@ public struct SentinelParser: Sendable {
 
     /// - Parameter expectsALeadingNUL: true for the login-shell snapshot, whose command is
     ///   `NUL sentinel NUL … sentinel NUL` (docs/design/ssh.md). That first NUL is
-    ///   **ours**, not the account's, and it is normally still next to the marker when
-    ///   the marker is found, where it is stripped below. A read that ends exactly on
-    ///   the sentinel's last hex digit settles it into the prefix instead, and
+    ///   **ours**, not the account's, and it is normally still next to the marker when the
+    ///   marker is found, where it is stripped below. A read that ends exactly on the
+    ///   sentinel's last hex digit settles it into the prefix instead, and
     ///   `sshdrive doctor` then tells the user their login shell printed one byte, naming
-    ///   an rc file that printed nothing at all (scenario `J14`).
+    ///   an rc file that printed nothing at all (the login-shell snapshot scenarios in
+    ///   Tests/ServerModelTests/ShellScenarios.swift).
     ///
     ///   It is a flag rather than a rule for every parser because a NUL really can be the
     ///   first byte of an exec channel's answer: a `ForceCommand internal-sftp` account
     ///   replies with an `SSH_FXP_VERSION` packet, whose first byte is `0`, and
-    ///   `looksLikeSFTPVersion` reads exactly those bytes (`SQ-013`).
+    ///   `looksLikeSFTPVersion` reads exactly those bytes.
     /// - Parameter expectsAClosingSentinel: true for a reader whose output ends at a
     ///   second copy of the marker: the login-shell snapshot. The payload then stops in
     ///   front of that marker and anything after it is dropped. False, the payload is

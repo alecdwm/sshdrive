@@ -9,8 +9,8 @@ import Foundation
 /// throttle and the constraint.
 ///
 /// `AgentRuntimeTestSupport`'s `FakeLoginItem` and `FakeLaunchd` are the same two quirks
-/// seen from the agent's side, and the two must agree: `register()` is not self-repairing
-/// (`MQ-062`), and `unregister()` returns before launchd has dropped the job (`MQ-063`).
+/// seen from the agent's side, and the two must agree: `register()` is not
+/// self-repairing, and `unregister()` returns before launchd has dropped the job.
 public final class Launchd {
     private let clock: VirtualClock
     private let quirks: QuirkTable
@@ -26,9 +26,9 @@ public final class Launchd {
     /// it, which is what makes a launchd record that names the old one stale.
     public private(set) var bundleGeneration = 0
     public private(set) var bundleIsQuarantined = false
-    /// `MQ-061`: LaunchServices registers no plugin of a quarantined bundle that no person
-    /// has launched, so `pluginkit -m` prints nothing and the appex does not exist as far
-    /// as fileproviderd is concerned.
+    /// LaunchServices registers no plugin of a quarantined bundle that no person has
+    /// launched, so `pluginkit -m` prints nothing and the appex does not exist as far as
+    /// fileproviderd is concerned.
     public private(set) var providerPluginIsRegistered = false
     /// What `pluginkit -m` prints.
     public var pluginKitListing: [String] {
@@ -48,14 +48,14 @@ public final class Launchd {
         bundleIsQuarantined = false
     }
 
-    /// `open -g`. `MQ-061`: with the quarantine xattr still on the bundle this registers
-    /// nothing on the version that was measured, and `pluginkit -a` followed by a launch
-    /// wipes it again - only stripping the xattr first is durable.
+    /// `open -g`. With the quarantine xattr still on the bundle this registers nothing
+    /// on the version that was measured (macOS 26.6, 2026-09-05), and `pluginkit -a`
+    /// followed by a launch wipes it again - only stripping the xattr first is durable.
     ///
-    /// The 26.4 column of `MQ-061` deliberately holds the *other* value: a quarantined
-    /// fresh-user install there had passed, and which half of that difference matters is
-    /// not claimed. A scenario that runs on both versions therefore sees both answers,
-    /// which is the point of the table.
+    /// The 26.4 column of `quarantineBlocksPluginRegistration` deliberately holds the
+    /// *other* value: a quarantined fresh-user install there had passed, and which half of
+    /// that difference matters is not claimed. A scenario that runs on both versions
+    /// therefore sees both answers, which is the point of the table.
     public func launchApp() {
         if bundleIsQuarantined, quirks.bool(.quarantineBlocksPluginRegistration) {
             providerPluginIsRegistered = false
@@ -63,7 +63,7 @@ public final class Launchd {
             providerPluginIsRegistered = true
         }
         // A launch is also what clears a stale login-item record that `unregister()` has
-        // already dropped (`MQ-062`).
+        // already dropped.
         if job == nil, registered {
             job = Job(bundleGeneration: bundleGeneration, constraintGeneration: bundleGeneration)
         }
@@ -76,7 +76,7 @@ public final class Launchd {
         /// The bundle the record names.
         var bundleGeneration: Int
         /// The launch constraint the job carries, which is the previous bundle's when a
-        /// `register()` landed inside the unregister window (`MQ-063`).
+        /// `register()` landed inside the unregister window.
         var constraintGeneration: Int
         var spawnFailures = 0
         var isRunning = false
@@ -85,16 +85,16 @@ public final class Launchd {
     private var job: Job?
     private var registered = false
     /// How long launchd goes on holding a job `unregister()` has already returned from.
-    /// Five seconds between the commands worked first time (`MQ-063`); the window itself
-    /// was never measured, only bracketed, so the model takes the throttle interval as
-    /// its length. confidence: bracketed, not measured.
+    /// Five seconds between the commands worked first time; the window itself was never
+    /// measured, only bracketed, so the model takes the throttle interval as its length.
+    /// confidence: bracketed, not measured.
     private var jobDroppedAt: Double?
 
     /// What `SMAppService.status` answers.
     public var loginItemStatus: String { registered ? "enabled" : "not registered" }
 
-    /// `launchctl print`. `MQ-063`: it is still true for a while after `unregister()` has
-    /// returned, and that gap is the whole scenario.
+    /// `launchctl print`. It is still true for a while after `unregister()` has returned
+    /// (measured on macOS 26.4, 2026-09-05), and that gap is the whole scenario.
     public var serviceIsLoaded: Bool {
         if let dropped = jobDroppedAt {
             return clock.now() < dropped
@@ -103,7 +103,8 @@ public final class Launchd {
     }
 
     /// Whether the job spawns and dies on a 10 s throttle for ever - which is what both
-    /// `MQ-062` and `MQ-063` leave behind, by two different routes.
+    /// a `register()` over a replaced bundle and a `register()` inside the unregister
+    /// window leave behind, by two different routes.
     public var isSpawningAndDying: Bool {
         guard let job else { return false }
         return job.bundleGeneration != bundleGeneration
@@ -115,10 +116,11 @@ public final class Launchd {
 
     /// `SMAppService.register()`.
     ///
-    /// `MQ-062`: it **does not repair** a registration whose bundle was deleted and
-    /// replaced. It returns success, `status` keeps saying `enabled`, and every spawn
-    /// fails. `MQ-063`: called inside the window `unregister()` left open, it re-creates
-    /// the job carrying the **previous bundle's launch constraint**, and every spawn dies
+    /// It **does not repair** a registration whose bundle was deleted and replaced. It
+    /// returns success, `status` keeps saying `enabled`, and every spawn fails (measured
+    /// on macOS 26.4, 2026-09-04). Called inside the window `unregister()` left open
+    /// (measured on macOS 26.4, 2026-09-05), it re-creates the job carrying the
+    /// **previous bundle's launch constraint**, and every spawn dies
     /// `EXC_CRASH (SIGKILL (Code Signature Invalid))` on a 10 s retry, for ever.
     public func register() {
         registered = true
@@ -142,7 +144,7 @@ public final class Launchd {
     private var previousConstraint = 0
 
     /// `SMAppService.unregister()`. It returns - and `status` says `notRegistered` -
-    /// **before** launchd has dropped the job (`MQ-063`).
+    /// **before** launchd has dropped the job.
     public func unregister() {
         registered = false
         previousConstraint = job?.constraintGeneration ?? bundleGeneration
@@ -178,8 +180,8 @@ public final class Launchd {
     }
 
     /// The role the CLI's `unregister` step plays: poll `launchctl print` until the
-    /// service is gone rather than trusting `SMAppService.status` (`MQ-063`). It answers
-    /// how long it waited, and gives up at 30 s the way the shipping one does.
+    /// service is gone rather than trusting `SMAppService.status`. It answers how long
+    /// it waited, and gives up at 30 s the way the shipping one does.
     @discardableResult
     public func waitForServiceToBeDropped(limit: Double = 30) -> Double {
         let start = clock.now()

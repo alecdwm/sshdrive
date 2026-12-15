@@ -27,11 +27,11 @@ enum AppleMapping {
         case .excludedFromSync: return NSFileProviderError(.excludedFromSync) as NSError
         case .nonEvictable:
             // `NSFileProviderErrorNonEvictable` has no Swift symbol; the number is the one
-            // the VM measured (`MQ-018`).
+            // the VM measured.
             return NSError(
                 domain: NSFileProviderErrorDomain, code: failure.appleErrorCode, userInfo: nil)
         case .featureUnsupported:
-            // The trash refusal, with the sentence Finder shows (`MQ-010`).
+            // The trash refusal, with the sentence Finder shows.
             return SSHDriveTrash.unsupportedError
         }
     }

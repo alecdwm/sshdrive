@@ -138,12 +138,14 @@ export SSH_ASKPASS=/tmp/testbed-askpass.sh SSH_ASKPASS_REQUIRE=force
 ### busybox `find` has no `-cmin`
 
 BusyBox v1.36.1, as shipped by Alpine 3.20, answers `find: unrecognized: -cmin` on `alp`,
-`alp-ext` and `alp-nocmin` alike; its `find` offers `-mmin` and `-newer FILE` and nothing
-else of use here. The `-mmin` fallback is therefore what every busybox server takes, and
-the ctime-versus-mtime consequence comes with it: a rename or a chmod moves ctime but not
-mtime, so `-mmin` misses changes `-cmin` would catch. `-newer <stamp>` is the one
-mtime-precise alternative busybox does offer, and it needs a writable stamp file on the
-server. Recorded as `SQ-001` and `SQ-005` in `docs/quirks/servers.md`.
+`alp-ext` and `alp-nocmin` alike; its `find` offers `-mmin` and `-newer FILE` and nothing else
+of use here. The `-mmin` fallback is therefore what every busybox server takes, and the
+ctime-versus-mtime consequence comes with it: a rename or a chmod moves ctime but not mtime, so
+`-mmin` misses changes `-cmin` would catch. `-newer <stamp>` is the one mtime-precise
+alternative busybox does offer, and it needs a writable stamp file on the server. Both are rows
+of `docs/quirks/servers.md`: [no busybox has
+`-cmin`](../docs/quirks/servers.md#no-busybox-cmin), and [`-mmin` misses a change to the ctime
+alone](../docs/quirks/servers.md#mmin-misses-ctime-only).
 
 ## Services and ports
 
@@ -268,13 +270,14 @@ advertises `hardlink@openssh.com`, `posix-rename@openssh.com` and
 server, which is why this service exists.
 
 **`tailscaled` puts every session of every client in one shared process group, its
-own** - `cat /proc/$$/stat` on this node gives the pgid, and it is `tailscaled`'s pid
-- so `kill -TERM 0` from any one session signals all of them and the connections
-under them. The heartbeat wrapper names `-$$`, the group it leads, which is the same group
-under sshd and a harmless `ESRCH` here (`SQ-010` in `docs/quirks/servers.md`). A
-session killed by an ambient group kill leaves a zombie behind, because
-`containerboot` is PID 1 and does not reap; `ps` shows them as bracketed names, they
-are inert, and `docker compose restart ts-ssh` clears them.
+own** - `cat /proc/$$/stat` on this node gives the pgid, and it is `tailscaled`'s pid -
+so `kill -TERM 0` from any one session signals all of them and the connections under
+them. The heartbeat wrapper names `-$$`, the group it leads, which is the same group
+under sshd and a harmless `ESRCH` here
+([measured](../docs/quirks/servers.md#tailscale-shares-the-process-group) in
+`docs/quirks/servers.md`). A session killed by an ambient group kill leaves a zombie
+behind, because `containerboot` is PID 1 and does not reap; `ps` shows them as bracketed
+names, they are inert, and `docker compose restart ts-ssh` clears them.
 
 It is reached **over the tailnet, not over `192.168.64.1`**. There is no
 published port and in userspace mode there cannot be one; the build VM

@@ -9,9 +9,9 @@ import SystemModel
 /// `ServerProfileScenarios` does for `docs/quirks/servers.md`.
 final class QuirkCatalogueTests: XCTestCase {
 
-    /// Every id the model resolves exists in `docs/quirks/macos.md`. A sub-id like
-    /// `MQ-005.ceiling` is a second value off one measurement and is checked against its
-    /// base row.
+    /// Every id the model resolves is the anchor of a row of `docs/quirks/macos.md`. A
+    /// sub-id like `failing-change-enumeration-is-throttled.ceiling` is a second value
+    /// off one measurement and is checked against its base row.
     func testEveryModelledQuirkIsInTheMarkdownCatalogue() throws {
         let documented = try Self.documentedIDs()
         let table = QuirkTable(for: .v26_4)
@@ -55,14 +55,16 @@ final class QuirkCatalogueTests: XCTestCase {
             }
         }
         XCTAssertTrue(
-            carried.isSuperset(of: ["MQ-087", "MQ-088", "MQ-089"]),
+            carried.isSuperset(of: Self.measuredOn27Alone.map(\.rawValue)),
             "found \(carried.sorted()); the parser missed a row measured on 27.2 alone")
     }
 
-    /// `MQ-087`, `MQ-088` and `MQ-089` are modelled with their rows' readings: a hold until
-    /// the signal, held listings in the pending set, each signal's retry at the slowest of
-    /// the measured 15-66 ms, and the fetch a `shouldFetchContent` reply asks for within
-    /// 20 ms.
+    /// The three rows the model reads that were measured on macOS 27.2 alone - a
+    /// `.cannotSynchronize` failure held until it is signalled, a held listing in the
+    /// pending set, and a reimport offering each item as a create - are modelled with their
+    /// rows' readings: a hold until the signal, held listings in the pending set, each
+    /// signal's retry at the slowest of the measured 15-66 ms, and the fetch a
+    /// `shouldFetchContent` reply asks for within 20 ms.
     func testTheCannotSynchronizeAndReimportRowsAreModelled() throws {
         let rows = try Self.documentedRows()
         for version in MacOSVersion.allCases {
@@ -74,12 +76,19 @@ final class QuirkCatalogueTests: XCTestCase {
             XCTAssertEqual(table.duration(.shouldFetchContentFetchDelay), 0.02)
         }
         XCTAssertTrue(
-            rows["MQ-088"]?.statement.contains("15-66 ms later") ?? false,
-            "MQ-088.retry is the upper end of the delay MQ-088 measured")
+            rows[QuirkID.heldListingIsAPendingDownload.rawValue]?.statement.contains("15-66 ms later") ?? false,
+            "the retry delay is the upper end of the delay the held-listing row measured")
         XCTAssertTrue(
-            rows["MQ-089"]?.statement.contains("within 20 ms of the reply") ?? false,
-            "MQ-089.fetch is the delay MQ-089 measured")
+            rows[QuirkID.reimportOffersEachItemAsACreate.rawValue]?.statement.contains("within 20 ms of the reply") ?? false,
+            "the fetch delay is the delay the reimport row measured")
     }
+
+    /// The rows the model reads that were measured on macOS 27.2 alone, which it carries
+    /// onto its columns.
+    static let measuredOn27Alone: [QuirkID] = [
+        .cannotSynchronizeIsHeldUntilSignalled, .heldListingIsAPendingDownload,
+        .reimportOffersEachItemAsACreate,
+    ]
 
     static func base(of id: QuirkID) -> String {
         id.rawValue.split(separator: ".").first.map(String.init) ?? id.rawValue
@@ -89,20 +98,25 @@ final class QuirkCatalogueTests: XCTestCase {
         Set(try documentedRows().keys)
     }
 
-    /// The catalogue's rows by id. A statement may hold a `|` inside a code span, so the
-    /// cells after it are counted from the end of the line: measured on, source, scenarios.
+    /// The catalogue's rows by anchor. A statement may hold a `|` inside a code span,
+    /// so the cells after it are counted from the end of the line: measured on,
+    /// source, scenarios.
     static func documentedRows() throws -> [String: (statement: String, measuredOn: String)] {
         let markdown = EvictionAndPinningScenarios.repositoryRoot()
             .appendingPathComponent("docs/quirks/macos.md")
         let text = try String(contentsOf: markdown, encoding: .utf8)
         var rows: [String: (statement: String, measuredOn: String)] = [:]
-        for line in text.split(separator: "\n") where line.hasPrefix("| MQ-") {
+        for line in text.split(separator: "\n") where line.hasPrefix("| <a id=\"") {
             let fields = line.split(separator: "|", omittingEmptySubsequences: false)
-            guard fields.count >= 7 else { continue }
-            let id = fields[1].trimmingCharacters(in: .whitespaces)
-            let statement = fields[2..<(fields.count - 4)].joined(separator: "|")
+            guard fields.count >= 6 else { continue }
+            let first = fields[1..<(fields.count - 4)].joined(separator: "|")
+            guard let opening = first.range(of: "<a id=\""),
+                let closing = first.range(of: "\"></a>")
+            else { continue }
+            let name = String(first[opening.upperBound..<closing.lowerBound])
+            let statement = String(first[closing.upperBound...])
             let measuredOn = fields[fields.count - 4].trimmingCharacters(in: .whitespaces)
-            rows[id] = (statement, measuredOn)
+            rows[name] = (statement, measuredOn)
         }
         return rows
     }

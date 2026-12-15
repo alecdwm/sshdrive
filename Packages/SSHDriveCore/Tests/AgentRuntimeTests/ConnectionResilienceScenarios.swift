@@ -38,14 +38,15 @@ extension AgentScenarios {
             await harness.gateReport()["connected"] as? Bool == true
         }
 
-        /// The convergence checks the connection side answers for: C1, C5, C6, the
-        /// live-connection count of C7, and C8.
+        /// The convergence checks the connection side answers for: the connection,
+        /// resolved signal, capabilities and effort checks, and the live-connection
+        /// count of the sessions check.
         static func connectionViolations(
             _ harness: ResilienceHarness, effort: ResilienceHarness.Effort = .init()
         ) async -> [String] {
             await harness.converged(effort: effort).filter {
-                $0.hasPrefix("C1:") || $0.hasPrefix("C5:") || $0.hasPrefix("C6:")
-                    || $0.hasPrefix("C8:") || $0.hasPrefix("C7: the server holds")
+                $0.hasPrefix("connection:") || $0.hasPrefix("resolved signal:") || $0.hasPrefix("capabilities:")
+                    || $0.hasPrefix("effort:") || $0.hasPrefix("sessions: the server holds")
             }
         }
 
@@ -63,12 +64,13 @@ extension AgentScenarios {
             #expect(applied?.hasShellAccess == true, "\(what): the runtime decides on \(applied?.failure ?? "nothing")")
         }
 
-        // MARK: R4 - a master that dies with nothing asking
+        // MARK: A master that dies with nothing asking
 
-        /// **R4** on an idle location. Nothing calls the transport - no detector, no
-        /// eviction pass, no Finder - so no request can be what finds the dead master. The
-        /// gate's own watch does, within `masterWatchSeconds`, and the drop reconnects.
-        @Test func r4AnIdleLocationReplacesAMasterThatDied() async throws {
+        /// A master dies on an idle location. Nothing calls the transport - no
+        /// detector, no eviction pass, no Finder - so no request can be what finds the
+        /// dead master. The gate's own watch does, within `masterWatchSeconds`, and the
+        /// drop reconnects.
+        @Test func anIdleLocationReplacesAMasterThatDied() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -86,25 +88,25 @@ extension AgentScenarios {
                             && harness.host.attempts.count > before
                     },
                     within: 60)
-                #expect(back, "R4: the dead master was noticed and replaced without a request")
+                #expect(back, "the dead master was noticed and replaced without a request")
                 let replacedAt = try #require(harness.host.attempts.last).at
                 #expect(
                     replacedAt - killedAt <= ConnectionGate.masterWatchSeconds + 1,
-                    "R4: the watch found it within one period")
-                #expect(Self.attempts(harness, since: before).count == 1, "R4: one attempt, not a loop")
+                    "the watch found it within one period")
+                #expect(Self.attempts(harness, since: before).count == 1, "one attempt, not a loop")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R5, R6 - sleep and wake
+        // MARK: Sleep and wake
 
-        /// **R5** - a sleep with the will-sleep message, and a wake onto a network that is
-        /// not there yet: the path is reported down for ten seconds and the first two
-        /// lookups after it fail. The path coming up connects at once, and the failures
-        /// after it are the ordinary short backoff.
-        @Test func r5AWakeOntoAPathThatComesUpLaterConnects() async throws {
+        /// A sleep with the will-sleep message, and a wake onto a network that is not
+        /// there yet: the path is reported down for ten seconds and the first two lookups
+        /// after it fail. The path coming up connects at once, and the failures after it
+        /// are the ordinary short backoff.
+        @Test func aWakeOntoAPathThatComesUpLaterConnects() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -120,7 +122,7 @@ extension AgentScenarios {
                 try await harness.run(for: 10)
                 #expect(
                     Self.attempts(harness, since: before).isEmpty,
-                    "R5: nothing is attempted while there is no path")
+                    "nothing is attempted while there is no path")
                 try await harness.setNetworkPath(true)
                 let upAt = harness.clock.now()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
@@ -129,7 +131,7 @@ extension AgentScenarios {
                 #expect(made.map(\.succeeded) == [false, false, true])
                 #expect(
                     (made.last?.at ?? .infinity) - upAt < 15,
-                    "R5: two failed lookups cost the short backoff")
+                    "two failed lookups cost the short backoff")
                 try await harness.run(for: 180)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -139,10 +141,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R5**, with the path never reported down: the wake's attempt and the next ones
-        /// fail on a link that is not there for ten seconds, and the backoff brings the
-        /// location back once it is.
-        @Test func r5AWakeOntoADeadLinkConnectsOnTheBackoff() async throws {
+        /// A sleep with the will-sleep message and a wake onto a dead link, with the
+        /// path never reported down: the wake's attempt and the next ones fail on a link
+        /// that is not there for ten seconds, and the backoff brings the location back
+        /// once it is.
+        @Test func aWakeOntoADeadLinkConnectsOnTheBackoff() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -157,7 +160,7 @@ extension AgentScenarios {
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 #expect(back)
                 let connectedAt = harness.host.attempts.last(where: \.succeeded)?.at ?? .infinity
-                #expect(connectedAt - wokeAt < 30, "R5: the backoff, not a poll, brought it back")
+                #expect(connectedAt - wokeAt < 30, "the backoff, not a poll, brought it back")
                 try await harness.run(for: 180)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -167,11 +170,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R5** - between the will-sleep message and the wake nothing connects. The
-        /// helper's stream ends with the dropped master, and a stream ending on a gate that
-        /// holds no connection is not a reason to call the transport: the gate dropped it
-        /// on purpose and decides for itself when to reconnect.
-        @Test func r5NothingConnectsBetweenWillSleepAndWake() async throws {
+        /// Between the will-sleep message and the wake nothing connects. The helper's
+        /// stream ends with the dropped master, and a stream ending on a gate that holds no
+        /// connection is not a reason to call the transport: the gate dropped it on purpose
+        /// and decides for itself when to reconnect.
+        @Test func nothingConnectsBetweenWillSleepAndWake() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -181,7 +184,7 @@ extension AgentScenarios {
                 try await harness.run(for: 5)
                 #expect(
                     Self.attempts(harness, since: before).isEmpty,
-                    "R5: connected after the will-sleep drop: \(Self.attempts(harness, since: before).map(\.outcome))")
+                    "connected after the will-sleep drop: \(Self.attempts(harness, since: before).map(\.outcome))")
                 #expect(harness.host.liveMasters.isEmpty)
                 try await harness.wakeMac()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 30)
@@ -193,21 +196,21 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R6** - a sleep with no will-sleep message. The connection is still held on
-        /// wake, half-open: the master process is alive and nothing on the far end
-        /// answers. The wake message checks it with one round trip, shuts it down when
-        /// nothing comes back within `wakeCheckSeconds`, and connects once, well inside the
-        /// 45 s `ServerAliveInterval` would take. Afterwards the old master is gone, shut
-        /// down by the agent rather than by `ServerAliveInterval`; exactly one new master
-        /// runs, from one successful attempt; the location is connected; and three minutes
-        /// later it is still that master and the connection side has converged.
-        @Test func r6AHalfOpenConnectionIsCheckedOnWake() async throws {
+        /// A sleep with no will-sleep message. The connection is still held on wake,
+        /// half-open: the master process is alive and nothing on the far end answers. The
+        /// wake message checks it with one round trip, shuts it down when nothing comes
+        /// back within `wakeCheckSeconds`, and connects once, well inside the 45 s
+        /// `ServerAliveInterval` would take. Afterwards the old master is gone, shut down
+        /// by the agent rather than by `ServerAliveInterval`; exactly one new master runs,
+        /// from one successful attempt; the location is connected; and three minutes later
+        /// it is still that master and the connection side has converged.
+        @Test func aHalfOpenConnectionIsCheckedOnWake() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
                 try await harness.run(for: 10)
                 let first = try #require(harness.host.liveMasters.first)
-                #expect(harness.host.liveMasters.count == 1, "R6: one master before the sleep")
+                #expect(harness.host.liveMasters.count == 1, "one master before the sleep")
                 let before = harness.host.attempts.count
                 try await harness.sleepMac(willSleep: false)
                 harness.passTimeAsleep(20)
@@ -219,27 +222,27 @@ extension AgentScenarios {
                             && harness.host.liveMasters.count == 1
                     },
                     within: 60)
-                #expect(back, "R6: connected on one new master, the half-open one gone")
-                #expect(!first.alive, "R6: the half-open master is gone")
-                #expect(first.shutDownByClient, "R6: the agent shut it down, not ServerAliveInterval")
+                #expect(back, "connected on one new master, the half-open one gone")
+                #expect(!first.alive, "the half-open master is gone")
+                #expect(first.shutDownByClient, "the agent shut it down, not ServerAliveInterval")
                 let newMasters = harness.host.masters.filter { $0.ordinal > first.ordinal }
-                #expect(newMasters.count == 1, "R6: exactly one new master, not \(newMasters.count)")
+                #expect(newMasters.count == 1, "exactly one new master, not \(newMasters.count)")
                 let second = try #require(newMasters.first)
                 #expect(harness.host.liveMasters.map(\.ordinal) == [second.ordinal])
                 let made = Self.attempts(harness, since: before)
                 #expect(
                     made.map(\.succeeded) == [true],
-                    "R6: one attempt, and it connected: \(made.map(\.outcome))")
+                    "one attempt, and it connected: \(made.map(\.outcome))")
                 let replacedAt = try #require(made.last).at
                 #expect(
                     replacedAt - wokeAt <= ConnectionGate.wakeCheckSeconds + 1,
-                    "R6: the wake check, not ServerAliveInterval, found it")
+                    "the wake check, not ServerAliveInterval, found it")
                 try await harness.run(for: 180)
-                #expect(await Self.isConnected(harness), "R6: still connected")
+                #expect(await Self.isConnected(harness), "still connected")
                 #expect(
                     harness.host.liveMasters.map(\.ordinal) == [second.ordinal],
-                    "R6: the new master stays the only one")
-                #expect(Self.attempts(harness, since: before).count == 1, "R6: no attempt after it")
+                    "the new master stays the only one")
+                #expect(Self.attempts(harness, since: before).count == 1, "no attempt after it")
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
             } catch {
@@ -248,8 +251,9 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// The other half of R6: a connection that did survive a sleep is kept.
-        @Test func r6AConnectionThatAnswersOnWakeIsKept() async throws {
+        /// A sleep with no will-sleep message, where the connection did survive the
+        /// sleep: it is kept.
+        @Test func aConnectionThatAnswersOnWakeIsKept() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -268,21 +272,21 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R29 - a sleep with no power message
+        // MARK: A sleep with no power message
 
         /// How often the wake path has run, as `debug power` reports it.
         static func wakePathRuns(_ harness: ResilienceHarness) async -> Int {
             await harness.manager.wakeReport()["runs"] as? Int ?? 0
         }
 
-        /// **R29** - the Mac sleeps ten minutes with no power message, in and out of a dark
-        /// wake (MQ-084), and the server forgets the connection meanwhile without the Mac
-        /// hearing of it: on wake the master is alive and nothing answers. No did-wake
-        /// message comes to check it. The agent's look at its clocks goes off at the wake,
-        /// finds the sleep and runs the wake path, so the connection is checked with one
-        /// round trip, dropped and replaced inside the check's 10 s rather than the 45 s
-        /// `ServerAliveInterval` would take, and a full sweep finds what changed meanwhile.
-        @Test func r29ASleepWithNoPowerMessageRunsTheWakePath() async throws {
+        /// The Mac sleeps ten minutes with no power message, in and out of a dark wake, and
+        /// the server forgets the connection meanwhile without the Mac hearing of it: on
+        /// wake the master is alive and nothing answers. No did-wake message comes to check
+        /// it. The agent's look at its clocks goes off at the wake, finds the sleep and
+        /// runs the wake path, so the connection is checked with one round trip, dropped
+        /// and replaced inside the check's 10 s rather than the 45 s `ServerAliveInterval`
+        /// would take, and a full sweep finds what changed meanwhile.
+        @Test func aSleepWithNoPowerMessageRunsTheWakePath() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -297,7 +301,7 @@ extension AgentScenarios {
                 let wokeAt = harness.clock.now()
                 let looked = try await harness.run(
                     until: { await Self.wakePathRuns(harness) > runs }, within: 1)
-                #expect(looked, "R29: the look goes off at the wake, not up to 15 s after it")
+                #expect(looked, "the look goes off at the wake, not up to 15 s after it")
                 // A new master, not merely the old one gone: `ServerAliveInterval` ends the
                 // old one 45 s into the wake whatever the agent does.
                 let back = try await harness.run(
@@ -306,15 +310,15 @@ extension AgentScenarios {
                             && harness.host.liveMasters.contains { $0.ordinal > first.ordinal }
                     },
                     within: 60)
-                #expect(back, "R29: the connection was replaced")
+                #expect(back, "the connection was replaced")
                 let made = Self.attempts(harness, since: before).filter(\.succeeded)
                 let replacedAt = try #require(made.last).at
                 #expect(
                     replacedAt - wokeAt <= ConnectionGate.wakeCheckSeconds + 1,
-                    "R29: the look at the clocks, not ServerAliveInterval, found it")
-                #expect(first.shutDownByClient, "R29: the half-open master was shut down by us")
-                #expect(harness.power.didWakeCount == 0, "R29: with no message to say so")
-                #expect(await Self.wakePathRuns(harness) == runs + 1, "R29: one wake path")
+                    "the look at the clocks, not ServerAliveInterval, found it")
+                #expect(first.shutDownByClient, "the half-open master was shut down by us")
+                #expect(harness.power.didWakeCount == 0, "with no message to say so")
+                #expect(await Self.wakePathRuns(harness) == runs + 1, "one wake path")
                 // On Darwin `Log.*` is `os.Logger`, whose lines never reach a capture
                 // (`Logging/LogCapture.swift`), so this half is the Linux build's.
                 #if !canImport(os)
@@ -322,11 +326,11 @@ extension AgentScenarios {
                         harness.log.messages().contains {
                             $0.contains("wake from a 600 s sleep, seen on the clocks")
                         },
-                        "R29: the log says why")
+                        "the log says why")
                 #endif
 
                 try await harness.run(for: 180)
-                #expect(harness.host.sweepCount > sweeps, "R29: a sweep covered the sleep")
+                #expect(harness.host.sweepCount > sweeps, "a sweep covered the sleep")
                 #expect(await harness.indexRow("during-outage.txt") != nil)
                 #expect(await harness.indexRow("old.txt") == nil)
                 let violations = await Self.connectionViolations(harness)
@@ -337,12 +341,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R29**, noticed twice - a sleep the system announced and woke from, which the
+        /// A sleep noticed twice - a sleep the system announced and woke from, which the
         /// clocks see as well. The did-wake message and the look that goes off at the wake
-        /// are two notices of one sleep and arrive in either order; the wake path runs once,
-        /// with one connect for the masters the will-sleep message dropped.
+        /// are two notices of one sleep and arrive in either order; the wake path runs
+        /// once, with one connect for the masters the will-sleep message dropped.
         @Test(arguments: [true, false])
-        func r29ASleepNoticedTwiceRunsTheWakePathOnce(messageFirst: Bool) async throws {
+        func aSleepNoticedTwiceRunsTheWakePathOnce(messageFirst: Bool) async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -363,26 +367,26 @@ extension AgentScenarios {
                 #expect(await Self.isConnected(harness))
                 #expect(
                     await Self.wakePathRuns(harness) == runs + 1,
-                    "R29: one wake path for one sleep, message first: \(messageFirst)")
+                    "one wake path for one sleep, message first: \(messageFirst)")
                 #expect(
                     Self.attempts(harness, since: before).map(\.succeeded) == [true],
-                    "R29: one connect")
+                    "one connect")
                 let report = await harness.manager.wakeReport()
                 #expect(
                     report["messagesAlreadyAnswered"] as? Int == (messageFirst ? 0 : 1),
-                    "R29: \(report)")
+                    "\(report)")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        // MARK: R9, R14 - the channel budget
+        // MARK: The channel budget
 
-        /// **R9** - the server probe's exec channel is refused while other sessions hold
-        /// the limit. That is not "no shell": `capabilities.json` keeps the answer it had,
-        /// the ladder decides on it, and the probe is asked again on the live connection.
-        @Test func r9ARefusedProbeChannelIsNotNoShell() async throws {
+        /// The server probe's exec channel is refused while other sessions hold the limit.
+        /// That is not "no shell": `capabilities.json` keeps the answer it had, the ladder
+        /// decides on it, and the probe is asked again on the live connection.
+        @Test func aRefusedProbeChannelIsNotNoShell() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -394,10 +398,10 @@ extension AgentScenarios {
                     until: { await Self.isConnected(harness) && harness.host.attempts.count > before },
                     within: 60)
                 #expect(back)
-                await Self.expectShellProbe(harness, "R9 right after the connect")
+                await Self.expectShellProbe(harness, "a refused probe channel, right after the connect")
                 try await harness.run(for: 180)
-                await Self.expectShellProbe(harness, "R9 once settled")
-                #expect(Self.attempts(harness, since: before).count == 1, "R9: re-asked on the same connection")
+                await Self.expectShellProbe(harness, "a refused probe channel, once settled")
+                #expect(Self.attempts(harness, since: before).count == 1, "re-asked on the same connection")
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
             } catch {
@@ -406,11 +410,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R9** at the channel probe: a server that is full when the location connects
-        /// refuses the third channel, and that connection runs on two. A budget below the
-        /// full three is asked again on every connect, so the next one - a reconnect, or an
-        /// agent restart over a `capabilities.json` that says one - finds the room again.
-        @Test func r9ALowBudgetIsAskedAgainOnEveryConnect() async throws {
+        /// Other sessions hold the server's limit during the channel probe: a server that
+        /// is full when the location connects refuses the third channel, and that
+        /// connection runs on two. A budget below the full three is asked again on every
+        /// connect, so the next one - a reconnect, or an agent restart over a
+        /// `capabilities.json` that says one - finds the room again.
+        @Test func aLowBudgetIsAskedAgainOnEveryConnect() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -430,7 +435,7 @@ extension AgentScenarios {
                 let restored = try await harness.run(
                     until: { harness.capabilityCache.channelBudget(locationID: id) == .unrestricted },
                     within: 60)
-                #expect(restored, "R9: the next connect asked again")
+                #expect(restored, "the next connect asked again")
 
                 // A wrong "MaxSessions 1" does not survive an agent restart either.
                 harness.capabilityCache.store(.forConcurrentChannels(1), locationID: id)
@@ -441,7 +446,7 @@ extension AgentScenarios {
                             && harness.capabilityCache.channelBudget(locationID: id) == .unrestricted
                     },
                     within: 60)
-                #expect(afterRestart, "R9: the restart's connect re-probed the low budget")
+                #expect(afterRestart, "the restart's connect re-probed the low budget")
                 let runtime = try await harness.currentRuntime()
                 #expect(await runtime.channelBudgetValue() == .unrestricted)
                 try await harness.run(for: 180)
@@ -453,13 +458,13 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R14** - the channel probe's second channel opens and never answers its
-        /// handshake. That is neither a refusal nor a death, so the connection runs on one
-        /// channel, nothing is cached as a verdict, and the budget is asked again on the
-        /// live connection; the clear answer, once the stall is gone, is room for three,
-        /// and the location reconnects to use it.
+        /// The channel probe's second channel opens and never answers its handshake. That
+        /// is neither a refusal nor a death, so the connection runs on one channel,
+        /// nothing is cached as a verdict, and the budget is asked again on the live
+        /// connection; the clear answer, once the stall is gone, is room for three, and
+        /// the location reconnects to use it.
         @Test(arguments: [2, 3])
-        func r14AStalledProbeChannelIsInconclusive(ordinal: Int) async throws {
+        func aStalledProbeChannelIsInconclusive(ordinal: Int) async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -477,11 +482,11 @@ extension AgentScenarios {
                         return await !runtime.channelBudgetValue().conclusive
                     },
                     within: 60)
-                #expect(reduced, "R14: the connection came up on the channels it got")
+                #expect(reduced, "the connection came up on the channels it got")
                 let runtime = try await harness.currentRuntime()
                 #expect(await runtime.channelBudgetValue().concurrentChannels == ordinal - 1)
                 let cached = harness.capabilityCache.channelBudget(locationID: id)
-                #expect(cached == nil || cached == .unrestricted, "R14: no verdict was cached: \(String(describing: cached))")
+                #expect(cached == nil || cached == .unrestricted, "no verdict was cached: \(String(describing: cached))")
                 harness.host.stalledSFTPChannelOrdinals = []
 
                 let full = try await harness.run(
@@ -493,7 +498,7 @@ extension AgentScenarios {
                         return await runtime.channelBudgetValue() == .unrestricted
                     },
                     within: 120)
-                #expect(full, "R14: the re-check found room for three and the location took it")
+                #expect(full, "the re-check found room for three and the location took it")
                 try await harness.run(for: 180)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -503,12 +508,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R13 - the server probe
+        // MARK: The server probe
 
-        /// **R13** - the server probe stalls past its deadline on a reconnect. The ladder
-        /// keeps deciding on the last answer, `capabilities.json` is not overwritten with
-        /// "no shell", and the probe answers on the re-check.
-        @Test func r13AStalledProbeKeepsTheLastAnswer() async throws {
+        /// The server probe stalls past its deadline on a reconnect. The ladder keeps
+        /// deciding on the last answer, `capabilities.json` is not overwritten with "no
+        /// shell", and the probe answers on the re-check.
+        @Test func aStalledProbeKeepsTheLastAnswer() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -520,9 +525,9 @@ extension AgentScenarios {
                     until: { await Self.isConnected(harness) && harness.host.attempts.count > before },
                     within: 60)
                 #expect(back)
-                await Self.expectShellProbe(harness, "R13 with the probe unanswered")
+                await Self.expectShellProbe(harness, "a stalled server probe, unanswered")
                 try await harness.run(for: 180)
-                await Self.expectShellProbe(harness, "R13 once settled")
+                await Self.expectShellProbe(harness, "a stalled server probe, once settled")
                 #expect(Self.attempts(harness, since: before).count == 1)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -532,17 +537,17 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R13** on a location whose very first probe stalls: there is no earlier answer
-        /// to keep, so it starts without a shell, and the re-check on the same connection
-        /// is what brings the shell - and the tiers above poll - back.
-        @Test func r13AFirstProbeThatStallsIsAskedAgain() async throws {
+        /// The server probe stalls on a location whose very first probe it is: there is no
+        /// earlier answer to keep, so it starts without a shell, and the re-check on the
+        /// same connection is what brings the shell - and the tiers above poll - back.
+        @Test func aFirstProbeThatStallsIsAskedAgain() async throws {
             let harness = try Self.makeHarness()
             do {
                 harness.host.stallScript(.probe, count: 1)
                 let reached = try await harness.start(within: 180)
                 #expect(reached, "the location reached its best tier after the re-check")
-                #expect(harness.host.attempts.count == 1, "R13: on the connection it came up on")
-                await Self.expectShellProbe(harness, "R13 first probe")
+                #expect(harness.host.attempts.count == 1, "on the connection it came up on")
+                await Self.expectShellProbe(harness, "a first server probe that stalled")
                 try await harness.run(for: 60)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -552,15 +557,15 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R16, R17, R18 - authentication and host keys
+        // MARK: Authentication and host keys
 
-        /// **R16** - the home directory is not mounted yet, so the server refuses every key
-        /// in it: twice, once at wake and once on the network change a minute later, which
-        /// is the stop's one early attempt - the user is at the Mac, so neither is left to
-        /// an unlock. The refusal stops the fast backoff, the early attempt leaves the slow
+        /// The home directory is not mounted yet, so the server refuses every key in it:
+        /// twice, once at wake and once on the network change a minute later, which is the
+        /// stop's one early attempt - the user is at the Mac, so neither is left to an
+        /// unlock. The refusal stops the fast backoff, the early attempt leaves the slow
         /// retry where it was, and that retry brings the location back within one interval
         /// of the home mounting, with no user action and no attempt in between.
-        @Test func r16ARefusalIsRetriedSlowlyAndRecovers() async throws {
+        @Test func aRefusalIsRetriedSlowlyAndRecovers() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -593,7 +598,7 @@ extension AgentScenarios {
                 let interval = next + (harness.clock.now() - (refused.first?.at ?? harness.clock.now()))
                 #expect(
                     interval >= 239.8 && interval <= 360.2,
-                    "R16: the slow retry is 5 minutes (+/-20 %) after the refusal: \(interval)")
+                    "the slow retry is 5 minutes (+/-20 %) after the refusal: \(interval)")
                 let sentence = await harness.manager.gate(locationID: harness.location.id)?.stateSentence() ?? ""
                 #expect(sentence.contains("authenticationFailed") && sentence.contains("next attempt in"))
 
@@ -602,10 +607,10 @@ extension AgentScenarios {
                 harness.maxStep = 1
                 #expect(back)
                 let retriedAt = harness.host.attempts.last(where: \.succeeded)?.at ?? .infinity
-                #expect(retriedAt - mountedAt <= 361, "R16: back within ~6 minutes of the mount")
+                #expect(retriedAt - mountedAt <= 361, "back within ~6 minutes of the mount")
                 #expect(
                     Self.attempts(harness, since: before).map(\.succeeded) == [false, false, true],
-                    "R16: nothing between the refusals and the retry that worked")
+                    "nothing between the refusals and the retry that worked")
                 try await harness.run(for: 180)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -615,11 +620,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R16**, a refusal that lasts: an hour of it costs at most five attempts, each
-        /// at least four minutes after the last, and a screen unlock afterwards is one
-        /// attempt at once. The slow timer's attempts were made behind the locked screen,
-        /// so the unlock is not merged into the last of them, however recent.
-        @Test func r16ALastingRefusalCostsTheSlowCadenceAndNoMore() async throws {
+        /// A refusal that lasts: an hour of it costs at most five attempts, each at least
+        /// four minutes after the last, and a screen unlock afterwards is one attempt at
+        /// once. The slow timer's attempts were made behind the locked screen, so the
+        /// unlock is not merged into the last of them, however recent.
+        @Test func aLastingRefusalCostsTheSlowCadenceAndNoMore() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -632,19 +637,19 @@ extension AgentScenarios {
                 harness.maxStep = 1
                 let refused = Self.attempts(harness, since: before)
                 #expect(refused.allSatisfy { !$0.succeeded })
-                #expect((3...5).contains(refused.count), "R16: \(refused.count) attempts in an hour")
+                #expect((3...5).contains(refused.count), "\(refused.count) attempts in an hour")
                 let gaps = zip(refused.dropFirst(), refused).map { $0.at - $1.at }
-                #expect(gaps.allSatisfy { $0 >= 240 }, "R16: never faster than the slow cadence: \(gaps)")
+                #expect(gaps.allSatisfy { $0 >= 240 }, "never faster than the slow cadence: \(gaps)")
 
                 harness.host.failAuthentication(times: 0)
                 let refusals = await harness.gateReport()["refusalsInLastTenMinutes"] as? Int
-                #expect((refusals ?? 0) < 4, "R16: the slow cadence never fills the budget: \(refusals ?? -1)")
+                #expect((refusals ?? 0) < 4, "the slow cadence never fills the budget: \(refusals ?? -1)")
                 let unlockedAt = harness.clock.now()
                 harness.base.presence.setPresent()
                 await harness.base.screenLock.unlock()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 let report = await harness.gateReport()
-                #expect(back, "R16: the unlock is one attempt at once: \(report) \(harness.host.attempts.suffix(3))")
+                #expect(back, "the unlock is one attempt at once: \(report) \(harness.host.attempts.suffix(3))")
                 let made = Self.attempts(harness, since: before)
                 #expect(made.count == refused.count + 1)
                 #expect((made.last?.at ?? .infinity) - unlockedAt < 2)
@@ -654,12 +659,13 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R16**, a password - the password in the keychain went stale. Each attempt
+        /// A refused password - the password in the keychain went stale. Each attempt
         /// sends it, and `pam_faillock` counts every one, so it is tried once and never
-        /// again on its own: not by the slow timer, and not by a lid opening's wake, path
-        /// change and unlock, nor by four hours of them. Once the password is fixed,
-        /// `sshdrive auth` or `debug breaker --connect` is the one attempt, and it connects.
-        @Test func r16AStalePasswordIsTriedOnceAndNeverAgain() async throws {
+        /// again on its own: not by the slow timer, and not by a lid opening's wake,
+        /// path change and unlock, nor by four hours of them. Once the password is
+        /// fixed, `sshdrive auth` or `debug breaker --connect` is the one attempt, and
+        /// it connects.
+        @Test func aStalePasswordIsTriedOnceAndNeverAgain() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -686,7 +692,7 @@ extension AgentScenarios {
                 try await harness.run(for: 4 * 3600)
                 harness.maxStep = 1
                 let made = Self.attempts(harness, since: before)
-                #expect(made.count == 1, "R16: the stale password was sent \(made.count) times: \(made.map(\.outcome))")
+                #expect(made.count == 1, "the stale password was sent \(made.count) times: \(made.map(\.outcome))")
                 #expect(made.first?.outcome.hasPrefix("password refused") == true)
                 let report = await harness.gateReport()
                 #expect(report["stopped"] as? Bool == true)
@@ -721,12 +727,12 @@ extension AgentScenarios {
             return before
         }
 
-        /// **R16**, a lid opened onto the locked screen. The Mac wakes and the network
-        /// path comes back with nobody signed in yet, and an attempt then would meet
-        /// whatever refused the last one - a key agent, a keychain or a person not there
-        /// yet - so neither makes one, and the interval's early attempt is left unspent.
-        /// The unlock ten seconds later makes it, at once, and it connects.
-        @Test func r16ALidOpenedOntoTheLockedScreenLeavesTheAttemptToTheUnlock() async throws {
+        /// A refused key, and a lid opened onto the locked screen. The Mac wakes and the
+        /// network path comes back with nobody signed in yet, and an attempt then would
+        /// meet whatever refused the last one - a key agent, a keychain or a person not
+        /// there yet - so neither makes one, and the interval's early attempt is left
+        /// unspent. The unlock ten seconds later makes it, at once, and it connects.
+        @Test func aLidOpenedOntoTheLockedScreenLeavesTheAttemptToTheUnlock() async throws {
             let harness = try Self.makeHarness()
             do {
                 let before = try await Self.refusedBehindTheLockedScreen(harness)
@@ -738,10 +744,10 @@ extension AgentScenarios {
                 try await harness.run(for: 10)
                 #expect(
                     Self.attempts(harness, since: before).map(\.succeeded) == [false],
-                    "R16: no attempt behind the locked screen")
+                    "no attempt behind the locked screen")
                 let report = await harness.gateReport()
                 #expect(report["stopped"] as? Bool == true)
-                #expect(report["earlyRetryUsed"] as? Bool == false, "R16: the allowance is kept")
+                #expect(report["earlyRetryUsed"] as? Bool == false, "the allowance is kept")
 
                 harness.host.failAuthentication(times: 0)
                 harness.base.presence.setPresent()
@@ -749,21 +755,21 @@ extension AgentScenarios {
                 await harness.base.screenLock.unlock()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 let afterUnlock = await harness.gateReport()
-                #expect(back, "R16: the unlock is the early attempt: \(afterUnlock)")
+                #expect(back, "the unlock is the early attempt: \(afterUnlock)")
                 let made = Self.attempts(harness, since: before)
                 #expect(made.map(\.succeeded) == [false, true])
-                #expect((made.last?.at ?? .infinity) - unlockedAt < 2, "R16: at once")
+                #expect((made.last?.at ?? .infinity) - unlockedAt < 2, "at once")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R16**, a lid opened with the user there. The wake is the interval's early
-        /// attempt, the key is still refused, and the unlock and the path change in the
-        /// seconds after it make none: one early attempt per interval, and the slow timer,
-        /// which the early attempt did not move, is the next.
-        @Test func r16AWakeWithTheUserThereSpendsTheAttemptAndTheUnlockMakesNone() async throws {
+        /// A refused key, and a lid opened with the user there. The wake is the interval's
+        /// early attempt, the key is still refused, and the unlock and the path change in
+        /// the seconds after it make none: one early attempt per interval, and the slow
+        /// timer, which the early attempt did not move, is the next.
+        @Test func aWakeWithTheUserThereSpendsTheAttemptAndTheUnlockMakesNone() async throws {
             let harness = try Self.makeHarness()
             do {
                 let before = try await Self.refusedBehindTheLockedScreen(harness)
@@ -783,20 +789,20 @@ extension AgentScenarios {
                 try await harness.run(for: 10)
                 #expect(
                     Self.attempts(harness, since: before).count == 2,
-                    "R16: one early attempt in the interval: \(Self.attempts(harness, since: before).map(\.outcome))")
+                    "one early attempt in the interval: \(Self.attempts(harness, since: before).map(\.outcome))")
                 let next = await harness.gateReport()["nextAttemptSeconds"] as? Double
-                #expect(next != nil, "R16: the slow retry is still scheduled")
+                #expect(next != nil, "the slow retry is still scheduled")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R16**, the slow timer's attempt made behind the locked screen and refused, and
-        /// the user unlocking seconds later. The attempt could not have had what the
-        /// unlock brings, so the unlock is not merged into it: it is the interval's early
-        /// attempt, at once.
-        @Test func r16AnUnlockSecondsAfterALockedAttemptIsNotMergedIntoIt() async throws {
+        /// A refused key: the slow timer's attempt made behind the locked screen and
+        /// refused, and the user unlocking seconds later. The attempt could not have had
+        /// what the unlock brings, so the unlock is not merged into it: it is the
+        /// interval's early attempt, at once.
+        @Test func anUnlockSecondsAfterALockedAttemptIsNotMergedIntoIt() async throws {
             let harness = try Self.makeHarness()
             do {
                 let before = try await Self.refusedBehindTheLockedScreen(harness)
@@ -815,23 +821,23 @@ extension AgentScenarios {
                 await harness.base.screenLock.unlock()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 let afterUnlock = await harness.gateReport()
-                #expect(back, "R16: the unlock is not merged into the locked attempt: \(afterUnlock)")
+                #expect(back, "the unlock is not merged into the locked attempt: \(afterUnlock)")
                 let made = Self.attempts(harness, since: before)
                 #expect(made.map(\.succeeded) == [false, false, true])
-                #expect((made.last?.at ?? .infinity) - unlockedAt < 2, "R16: at once")
+                #expect((made.last?.at ?? .infinity) - unlockedAt < 2, "at once")
             } catch {
                 Issue.record(error)
             }
             await harness.tearDown()
         }
 
-        /// **R17** - an `agentDependent` location wakes before its key agent is ready. The
-        /// pre-spawn socket probe fails: that is the key agent, on its own backoff, not an
+        /// An `agentDependent` location wakes before its key agent is ready. The pre-spawn
+        /// socket probe fails: that is the key agent, on its own backoff, not an
         /// authentication stop. The agent's socket then appears but the key is not in it
-        /// yet, and the server refuses with a bare `Permission denied (publickey)`; with the
-        /// socket answering that is a refusal (gotcha 40), on the slow retry. The user
-        /// unlocking the screen a minute later is its early attempt, and it connects.
-        @Test func r17AKeyAgentThatIsNotReadyIsRetried() async throws {
+        /// yet, and the server refuses with a bare `Permission denied (publickey)`; with
+        /// the socket answering that is a refusal, on the slow retry. The user unlocking
+        /// the screen a minute later is its early attempt, and it connects.
+        @Test func aKeyAgentThatIsNotReadyIsRetried() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start(agentDependent: true)
@@ -864,11 +870,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R17**, the deadline: a key agent that waits for a touch nobody gives stops the
-        /// location, and nothing is attempted unattended - two hours of an unlocked but idle
-        /// Mac cost no attempt at all, because an attempt can make a security key blink or
-        /// a phone prompt fire. The unlock is the one attempt, and it connects.
-        @Test func r17ADeadlineStopMakesNoUnattendedAttempt() async throws {
+        /// The authentication deadline: a key agent that waits for a touch nobody gives
+        /// stops the location, and nothing is attempted unattended - two hours of an
+        /// unlocked but idle Mac cost no attempt at all, because an attempt can make a
+        /// security key blink or a phone prompt fire. The unlock is the one attempt, and
+        /// it connects.
+        @Test func aDeadlineStopMakesNoUnattendedAttempt() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start(agentDependent: true)
@@ -885,7 +892,7 @@ extension AgentScenarios {
                 harness.maxStep = 5
                 try await harness.run(for: 7200)
                 harness.maxStep = 1
-                #expect(harness.host.attempts.count == stoppedAttempts, "R17: nothing unattended")
+                #expect(harness.host.attempts.count == stoppedAttempts, "nothing unattended")
                 harness.base.presence.setPresent()
                 await harness.base.screenLock.unlock()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
@@ -897,11 +904,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R18** - a foreign network whose server presents another host key. Every retry
-        /// is a fresh `ssh` that checks `known_hosts`, so the location never connects there,
+        /// A foreign network whose server presents another host key. Every retry is a
+        /// fresh `ssh` that checks `known_hosts`, so the location never connects there,
         /// and it tries no faster than the slow cadence. Home again with the user at the
         /// Mac, the path change is one attempt at once and it connects.
-        @Test func r18AChangedHostKeyNeverConnectsAndRecoversAtHome() async throws {
+        @Test func aChangedHostKeyNeverConnectsAndRecoversAtHome() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -914,8 +921,8 @@ extension AgentScenarios {
                 try await harness.run(for: 1200)
                 harness.maxStep = 1
                 let foreign = Self.attempts(harness, since: before)
-                #expect(!foreign.isEmpty && foreign.allSatisfy { !$0.succeeded }, "R18: never connected")
-                #expect(foreign.count <= 3, "R18: \(foreign.count) attempts in 20 minutes")
+                #expect(!foreign.isEmpty && foreign.allSatisfy { !$0.succeeded }, "never connected")
+                #expect(foreign.count <= 3, "\(foreign.count) attempts in 20 minutes")
                 #expect(await harness.gateReport()["lastClassification"] as? String == "hostKeyFailed")
 
                 harness.host.failHostKey(false)
@@ -926,7 +933,7 @@ extension AgentScenarios {
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 60)
                 #expect(back)
                 let connectedAt = harness.host.attempts.last(where: \.succeeded)?.at ?? .infinity
-                #expect(connectedAt - homeAt < 2, "R18: home again, at once")
+                #expect(connectedAt - homeAt < 2, "home again, at once")
                 try await harness.run(for: 180)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
@@ -936,11 +943,11 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R19, R20 - restarts and flapping
+        // MARK: Restarts and flapping
 
-        /// **R19** - the agent restarts while the server is unreachable. The new agent
-        /// starts offline, backs off, and connects on its own once the link is back.
-        @Test func r19AnAgentRestartedMidOutageReconnects() async throws {
+        /// The agent restarts while the server is unreachable. The new agent starts
+        /// offline, backs off, and connects on its own once the link is back.
+        @Test func anAgentRestartedMidOutageReconnects() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -956,11 +963,11 @@ extension AgentScenarios {
                 harness.host.setLink(.up)
                 let linkUpAt = harness.clock.now()
                 let back = try await harness.run(until: { await Self.isConnected(harness) }, within: 120)
-                #expect(back, "R19: the restarted agent's own backoff brought it back")
+                #expect(back, "the restarted agent's own backoff brought it back")
                 let connectedAt = harness.host.attempts.last(where: \.succeeded)?.at ?? .infinity
-                #expect(connectedAt - linkUpAt <= 60 * 1.2 + 1, "R19: within one capped backoff interval")
+                #expect(connectedAt - linkUpAt <= 60 * 1.2 + 1, "within one capped backoff interval")
                 try await harness.run(for: 180)
-                await Self.expectShellProbe(harness, "R19")
+                await Self.expectShellProbe(harness, "an agent restarted mid-outage")
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
             } catch {
@@ -969,10 +976,10 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R20** - the link flaps, three seconds up and three down, twenty times. The
-        /// breaker's backoff bounds the attempts, and once the link is steady the location
-        /// is connected on one connection with its budget and probe intact.
-        @Test func r20AFlappingLinkSettles() async throws {
+        /// The link flaps, three seconds up and three down, twenty times. The breaker's
+        /// backoff bounds the attempts, and once the link is steady the location is
+        /// connected on one connection with its budget and probe intact.
+        @Test func aFlappingLinkSettles() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -984,7 +991,7 @@ extension AgentScenarios {
                     try await harness.run(for: 3)
                 }
                 try await harness.run(for: 180)
-                await Self.expectShellProbe(harness, "R20")
+                await Self.expectShellProbe(harness, "a flapping link")
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
             } catch {
@@ -993,12 +1000,12 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        // MARK: R22 - a drop inside the reconnect
+        // MARK: A drop inside the reconnect
 
-        /// **R22** - the connection drops while the server probe is running on it. That
-        /// connection is not handed out with "no shell" on it: the attempt fails, and the
-        /// next connection's probe is the one in force.
-        @Test func r22ADropDuringTheProbeLeavesNoStaleAnswer() async throws {
+        /// The connection drops while the server probe is running on it. That connection
+        /// is not handed out with "no shell" on it: the attempt fails, and the next
+        /// connection's probe is the one in force.
+        @Test func aDropDuringTheProbeLeavesNoStaleAnswer() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -1006,7 +1013,7 @@ extension AgentScenarios {
                 harness.host.sever(when: .scriptOpened(.probe))
                 harness.host.severConnections()
                 try await harness.run(for: 180)
-                await Self.expectShellProbe(harness, "R22")
+                await Self.expectShellProbe(harness, "a drop during the server probe")
                 let runtime = try await harness.currentRuntime()
                 #expect(await runtime.allowsExecChannel())
                 let violations = await Self.connectionViolations(harness)
@@ -1017,10 +1024,10 @@ extension AgentScenarios {
             await harness.tearDown()
         }
 
-        /// **R22** - the connection drops while its reconnect sequence is deploying the
-        /// helper. The rest of that sequence is skipped and the next connection's runs in
-        /// full, so the probe and budget in force are the live connection's.
-        @Test func r22ADropDuringTheSequenceLeavesTheNextConnectionInForce() async throws {
+        /// The connection drops while its reconnect sequence is deploying the helper. The
+        /// rest of that sequence is skipped and the next connection's runs in full, so
+        /// the probe and budget in force are the live connection's.
+        @Test func aDropDuringTheSequenceLeavesTheNextConnectionInForce() async throws {
             let harness = try Self.makeHarness()
             do {
                 try await harness.start()
@@ -1028,7 +1035,7 @@ extension AgentScenarios {
                 harness.host.sever(when: .scriptOpened(.interrogate))
                 harness.host.severConnections()
                 try await harness.run(for: 180)
-                await Self.expectShellProbe(harness, "R22 deploy")
+                await Self.expectShellProbe(harness, "a drop during the helper deployment")
                 let runtime = try await harness.currentRuntime()
                 #expect(await runtime.channelBudgetValue() == .unrestricted)
                 let violations = await Self.connectionViolations(harness)
@@ -1072,9 +1079,9 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        /// Decision 2: `applyConnection` records the connection's budget and probe before
-        /// anything that can fail. Here the root call fails because the gate is backing
-        /// off, and the runtime still holds what the connection found.
+        /// `applyConnection` records the connection's budget and probe before anything
+        /// that can fail. Here the root call fails because the gate is backing off, and
+        /// the runtime still holds what the connection found.
         @Test func applyConnectionRecordsBeforeItCanFail() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas")

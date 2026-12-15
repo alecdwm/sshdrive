@@ -31,13 +31,14 @@ public final class ModelAgent: AgentChannel {
     /// case `.serverUnreachable` is the honest answer to.
     public var isReachable = true
 
-    /// Model seconds an enumeration takes to answer. `A8` sets it to 60 to hold the call
-    /// open for the measured `MQ-007` duration.
+    /// Model seconds an enumeration takes to answer. A scenario sets it to 60 to hold
+    /// the call open for the full 60 s the system was measured not to time out.
     public var enumerateItemsDelay: Double = 0
     /// Directory paging: how many rows one page carries.
     public var pageSize = 500
-    /// What a listing of this container answers, if anything but its rows. `A11` refuses
-    /// one `.cannotSynchronize`, as the agent refuses a directory the account cannot read.
+    /// What a listing of this container answers, if anything but its rows. A scenario
+    /// refuses one `.cannotSynchronize`, as the agent refuses a directory the account
+    /// cannot read.
     public var listingFailures: [String: ProviderFailure] = [:]
 
     /// What the agent was asked, in order.
@@ -184,8 +185,9 @@ public final class ModelAgent: AgentChannel {
 
     // MARK: Transfers
 
-    /// Model seconds a `fetchContents` is held open. `G8` sets it to the 5 s each of the
-    /// 38 measured transfers was held for, which is what makes the batching visible.
+    /// Model seconds a `fetchContents` is held open. A scenario sets it to the 5 s
+    /// each of the 38 measured transfers was held for, which is what makes the
+    /// batching visible.
     public var fetchDelay: Double = 0
     /// What a fetch of this identifier answers, if anything but the row.
     public var fetchFailures: [String: ProviderFailure] = [:]
@@ -233,7 +235,7 @@ public final class ModelAgent: AgentChannel {
     /// The symlink lexical check (docs/design/symlinks.md), as far as the model needs it:
     /// a target that is absolute-and-outside or climbs out of the share is refused, and
     /// the refusal is a `.cannotSynchronize` that reaches the user only as the item's
-    /// `uploadingError` (`MQ-078`).
+    /// `uploadingError`.
     public var remoteRoot = "/home/alec"
 
     public func createItem(
@@ -288,7 +290,7 @@ public final class ModelAgent: AgentChannel {
         if let target = template.symlinkTarget {
             // The shipping check, not a paraphrase of it: the symlink lexical rule as
             // `createItem` applies it. An escaping or absolute target never leaves the
-            // Mac, and the refusal is a `.cannotSynchronize` (`MQ-078`).
+            // Mac, and the refusal is a `.cannotSynchronize`.
             let directory =
                 (try? RelativePath(string: parentPath(of: template.parentIdentifier.rawValue)))
                 ?? .root
@@ -299,9 +301,9 @@ public final class ModelAgent: AgentChannel {
         do {
             let parent = template.parentIdentifier.rawValue
             let siblings = try writer.children(ofParent: parent)
-            // A taken name. The agent settles it with an item and a conflict copy (D20,
-            // D21); the model answers `.filenameCollision`, the error D4 drives the
-            // system's retry with.
+            // A taken name. The agent settles it with the server's item, or a conflict
+            // copy beside it; the model answers `.filenameCollision`, the error the
+            // pending-edit-on-a-deleted-item scenario drives the system's retry with.
             if siblings.contains(where: { $0.filename == template.filename }) {
                 return completion(.failure(.filenameCollision))
             }
@@ -341,11 +343,12 @@ public final class ModelAgent: AgentChannel {
         }
         do {
             guard var row = try writer.item(identifier: identifier.rawValue) else {
-                // The row is gone. `MQ-080`: the system re-offers the edit as a create.
+                // The row is gone. The system re-offers a pending edit on an item
+                // reported deleted as a create.
                 return completion(.failure(.noSuchItem))
             }
             // A content change with no contents is refused before anything is written, as
-            // `LocationRuntime.modifyItem` refuses it (D19).
+            // `LocationRuntime.modifyItem` refuses it.
             if changedFields.contains(.contents), contents == nil {
                 return completion(.failure(.serverUnreachable))
             }
@@ -363,8 +366,8 @@ public final class ModelAgent: AgentChannel {
                 row.mode = Int64(flags)
             }
             // The tags and the xattrs go into the one local blob, and its hash is what
-            // moves the metadata version - which is the only thing that
-            // moves it for an *agent-side* change (`MQ-079`).
+            // moves the metadata version - which is the only thing that moves it for
+            // an *agent-side* change.
             if changedFields.contains(.tagData) || changedFields.contains(.extendedAttributes) {
                 var local = LocalAttributes.decode(row.xattrs)
                 if changedFields.contains(.tagData) { local.tagData = changes.newTagData }
@@ -416,7 +419,8 @@ public final class ModelAgent: AgentChannel {
         calls.append("materializedItemsDidChange")
     }
 
-    /// One report, one full sweep of the root set. `A5` counts both.
+    /// One report, one full sweep of the root set. The anchor-expiry scenarios
+    /// count both.
     public func workingSetAnchorExpired(freshAnchor: String) {
         calls.append("workingSetAnchorExpired(\(freshAnchor))")
         anchorExpiryReports.append(freshAnchor)
@@ -468,18 +472,18 @@ public final class ModelAgent: AgentChannel {
 
     /// `sshdrive pin`: the marker on the row, `kept` on it and on every known descendant,
     /// a restamped metadata version each, and an anchor each - which is how the change
-    /// reaches the system at all, a folder being enumerated once, ever (`MQ-001`).
+    /// reaches the system at all, a folder being enumerated once, ever.
     public func pin(identifier: String) throws {
         try setPin(identifier: identifier, marker: 1, kept: true)
     }
 
     /// `sshdrive unpin` on a path inside a pin: an **exclusion**, which is the explicit
-    /// `.downloadLazily` that beats an eager ancestor (`MQ-027`, docs/design/pinning.md).
+    /// `.downloadLazily` that beats an eager ancestor (docs/design/pinning.md).
     public func exclude(identifier: String) throws {
         try setPin(identifier: identifier, marker: -1, kept: false)
     }
 
-    /// Removing the pin marker outright (situation B).
+    /// Removing the pin marker outright: `sshdrive unpin` on the pinned item itself.
     public func unpin(identifier: String) throws {
         try setPin(identifier: identifier, marker: 0, kept: false)
     }
@@ -496,9 +500,9 @@ public final class ModelAgent: AgentChannel {
 
     private func rewriteDescendants(of identifier: String, kept: Bool) throws {
         for var child in try writer.children(ofParent: identifier) {
-            // An explicit marker of its own is left alone: invariant 2 clears the
-            // markers *beneath* a change, and an exclusion under a pin is the one thing
-            // that survives the walk in the model's scenarios.
+            // An explicit marker of its own is left alone: a change to a path's
+            // explicit state clears the markers *beneath* it, and an exclusion under a
+            // pin is the one thing that survives the walk in the model's scenarios.
             if child.pinState == -1 { continue }
             child.kept = kept
             RowBuilder.restamp(&child)
@@ -515,11 +519,11 @@ public final class ModelAgent: AgentChannel {
     /// beside it, return the **remote** item as current, and leave the caller to evict and
     /// signal.
     ///
-    /// Both of those are the agent's, not the system's, and both are needed: `MQ-013` says
-    /// the returned version is believed and never re-fetched, so without the eviction the
-    /// replica keeps the *local* bytes under the *remote* version for ever; and `MQ-001`
-    /// says the new sibling is in a folder the system will never enumerate again, so
-    /// without the working-set signal Finder never shows it.
+    /// Both of those are the agent's, not the system's, and both are needed: the system
+    /// believes the returned version and never re-fetches it, so without the eviction the
+    /// replica keeps the *local* bytes under the *remote* version for ever; and the new
+    /// sibling is in a folder the system will never enumerate again, so without the
+    /// working-set signal Finder never shows it.
     public func makeConflictCopyOnNextModify(macName: String = "mac", remoteSize: Int64 = 999) {
         onModify = { [weak self] identifier, _, _ in
             guard let self else { return nil }

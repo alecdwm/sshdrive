@@ -9,24 +9,25 @@ import SFTP
 import Testing
 import XPCProtocols
 
-/// Suite H's agent-side half: the root set's rotation and caps, what counts as a touch,
-/// the cycle that eats its own interval, and the mass-deletion guard's thresholds
-/// (`docs/design/testing.md`).
+/// The agent-side half of the change-detection scenarios: the root set's rotation and
+/// caps, what counts as a touch, the cycle that eats its own interval, and the
+/// mass-deletion guard's thresholds (`docs/design/testing.md`).
 ///
-/// H1-H3, H6 and the sweep's own dialect live in `Tests/ServerModelTests/SweepScenarios.swift`,
-/// against a real shell and a real `find`. Nothing here needs a server: these are the
-/// decisions the agent makes about *when* and *how much* to ask, which are pure values and
-/// index state.
+/// The `find` flavour probe, the `-mmin` fallback and what it costs, the `./name` spelling
+/// of sweep roots and the sweep's own dialect live in
+/// `Tests/ServerModelTests/SweepScenarios.swift`, against a real shell and a real `find`.
+/// Nothing here needs a server: these are the decisions the agent makes about *when* and
+/// *how much* to ask, which are pure values and index state.
 extension AgentScenarios {
 
     @Suite struct DetectionScenarios {
 
-        // MARK: H8 - the rotation and the caps (docs/design/root-set.md)
+        // MARK: The rotation and the caps (docs/design/root-set.md)
 
-        /// **H8** - 5,000 `materialized` roots, one tier-0 cycle: 64 of them plus the root,
-        /// a rotation period of `ceil(5000/64)`, a `viewed` set capped at 256 with LRU
+        /// 5,000 `materialized` roots, one tier-0 cycle: 64 of them plus the root, a
+        /// rotation period of `ceil(5000/64)`, a `viewed` set capped at 256 with LRU
         /// eviction, pin roots exempt from both, and a `find` argv that has to be batched
-        /// to carry the set at all (`SQ-006`).
+        /// to carry the set at all.
         ///
         /// docs/design/root-set.md: "each tier 0 cycle lists every `viewed` and `pinned` root and at
         /// most 64 `materialized`-only roots, taken round-robin in order of least recent
@@ -34,14 +35,15 @@ extension AgentScenarios {
         /// `ceil(M / 64)` cycles rather than every cycle, and the cost per cycle is bounded
         /// whatever `M` is."
         ///
-        /// The batching half is `SQ-006`'s *shape* and not its milliseconds: what was
-        /// measured on the VM is that `-cmin` and `-printf` each cost a `stat` per entry
-        /// and that an ordinary incremental sweep of a million-file tree is 876 ms. What is
-        /// asserted here is the consequence the design draws from it - a cycle's cost has
-        /// to be bounded by something, and at tier 1 that something is the 64 KB of argv
-        /// one `find` invocation may carry (docs/design/change-detection.md), which five thousand roots
-        /// exceed. No timing is asserted; this box is not that server.
-        @Test func h8TheRotationAndTheCaps() throws {
+        /// The batching half is the *shape* of a measurement on the testbed's Debian server
+        /// (GNU findutils, 2026-09-04) and not its milliseconds: what it measured is that
+        /// `-cmin` and `-printf` each cost a `stat` per entry and that an ordinary
+        /// incremental sweep of a million-file tree is 876 ms. What is asserted here is the
+        /// consequence the design draws from it - a cycle's cost has to be bounded by
+        /// something, and at tier 1 that something is the 64 KB of argv one `find`
+        /// invocation may carry (docs/design/change-detection.md), which five thousand
+        /// roots exceed. No timing is asserted; this box is not that server.
+        @Test func theRotationAndTheCaps() throws {
             // The location root, enumerated once by the extension, plus five thousand
             // directories that hold one cached file each and nothing else.
             var entries: [RootSet.Entry] = [
@@ -59,9 +61,9 @@ extension AgentScenarios {
             #expect(RootSet.viewedCap == 256)
 
             let cycle = set.tier0Cycle()
-            #expect(cycle.count == 65, "H8: 64 materialized roots plus the root")
-            #expect(cycle.contains(Data()), "H8: the root is listed every cycle, not rotated")
-            #expect(set.rotationPeriod() == 79, "H8: ceil(5000 / 64)")
+            #expect(cycle.count == 65, "64 materialized roots plus the root")
+            #expect(cycle.contains(Data()), "the root is listed every cycle, not rotated")
+            #expect(set.rotationPeriod() == 79, "ceil(5000 / 64)")
             #expect(set.rotationPeriod() == (5000 + 63) / 64)
 
             // A full sweep suspends the rotation for that one cycle (docs/design/change-detection.md).
@@ -79,7 +81,7 @@ extension AgentScenarios {
                     if let offset = slot[path] { set.entries[offset].listedOrder = Int64(round) }
                 }
             }
-            #expect(covered.count == 5001, "H8: every root, inside one rotation period")
+            #expect(covered.count == 5001, "every root, inside one rotation period")
 
             // The `viewed` cap, and which entries it takes: "evicting the least recently
             // enumerated" (docs/design/root-set.md).
@@ -89,13 +91,13 @@ extension AgentScenarios {
                         path: Data("browsed/\($0)".utf8), reasons: [.viewed], seenOrder: Int64($0))
                 })
             let evicted = viewed.viewedEvictions()
-            #expect(evicted.count == 44, "H8: 300 - 256")
-            #expect(evicted.first == Data("browsed/0".utf8), "H8: least recently enumerated first")
+            #expect(evicted.count == 44, "300 - 256")
+            #expect(evicted.first == Data("browsed/0".utf8), "least recently enumerated first")
             #expect(evicted.contains(Data("browsed/43".utf8)))
             #expect(!evicted.contains(Data("browsed/44".utf8)))
-            #expect(!evicted.contains(Data("browsed/299".utf8)), "H8: the newest survives")
+            #expect(!evicted.contains(Data("browsed/299".utf8)), "the newest survives")
             #expect(RootSet(entries: Array(viewed.entries.prefix(256))).viewedEvictions().isEmpty,
-                    "H8: 256 is the boundary, and it does not fire at it")
+                    "256 is the boundary, and it does not fire at it")
 
             // Pin roots are exempt from both. A pin root is listed every cycle whatever
             // else it is, takes no rotation slot, and the cap - which only ever removes a
@@ -110,39 +112,40 @@ extension AgentScenarios {
             }
             let pinned = RootSet(entries: pinnedEntries)
             #expect(pinned.isUnderPinRoot(Data("Pinned/deep".utf8)),
-                    "H8: the recursive watch already covers it")
+                    "the recursive watch already covers it")
             #expect(!pinned.isUnderPinRoot(Data("Pinned".utf8)),
-                    "H8: the pin root is in the set on its own account")
+                    "the pin root is in the set on its own account")
             #expect(!pinned.isUnderPinRoot(Data("Pinned2/deep".utf8)),
-                    "H8: the separator test, so `Pinned2` is not read as a child of `Pinned`")
+                    "the separator test, so `Pinned2` is not read as a child of `Pinned`")
             #expect(pinned.tier0Cycle().contains(Data("Pinned".utf8)),
-                    "H8: a pin root is listed every cycle")
+                    "a pin root is listed every cycle")
             #expect(!pinned.viewedEvictions().contains(Data("Pinned".utf8)),
-                    "H8: the cap evicts a `viewed` reason and nothing else")
+                    "the cap evicts a `viewed` reason and nothing else")
 
-            // And the argv the same set has to reach `find` through (`SQ-006`, shape only).
+            // And the argv the same set has to reach `find` through (shape only).
             let roots = (0 ..< 5000).map { Self.argvRoot($0) }
             let plan = SweepPlan(
                 shallowRoots: roots, recursiveRoots: ["./Pinned"], flavour: .gnu,
                 takesCmin: true, takesPrintf: true, windowMinutes: 2)
-            #expect(plan.batches.count > 2, "H8: one argv cannot carry five thousand roots")
+            #expect(plan.batches.count > 2, "one argv cannot carry five thousand roots")
             for batch in plan.batches {
                 let bytes = batch.roots.reduce(0) { $0 + $1.utf8.count + 1 }
-                #expect(bytes <= SweepPlan.argumentByteBudget, "H8: 64 KB of root arguments")
+                #expect(bytes <= SweepPlan.argumentByteBudget, "64 KB of root arguments")
             }
             #expect(
                 plan.batches.filter { !$0.recursive }.flatMap(\.roots) == roots,
-                "H8: every root exactly once, in order - a dropped root is a directory that stops being watched")
+                "every root exactly once, in order - a dropped root is a directory that stops being watched")
             #expect(plan.batches.filter(\.recursive).flatMap(\.roots) == ["./Pinned"])
         }
 
-        /// **H8**, bite-proof - a rotation that re-picks the same 64 roots.
+        /// Bite-proof for `theRotationAndTheCaps`: a rotation that re-picks the same
+        /// 64 roots.
         ///
         /// The rotation's whole content is the `listedOrder` key: without it "at most 64
         /// materialized-only roots" is still true and the cost per cycle is still bounded,
         /// so nothing looks wrong, and 4,936 of the five thousand directories are never
         /// listed again. The old shape is run here for real against the same set.
-        @Test func h8BiteProofARotationThatRePicksTheSameSixtyFour() throws {
+        @Test func biteProofARotationThatRePicksTheSameSixtyFour() throws {
             var entries: [RootSet.Entry] = []
             for index in 0 ..< 5000 {
                 entries.append(
@@ -171,25 +174,25 @@ extension AgentScenarios {
                 }
             }
             #expect(naiveCovered.count == 64, "the bitten rotation lists 64 directories, for ever")
-            #expect(realCovered.count == 5000, "H8: the real one covers the set in one period")
+            #expect(realCovered.count == 5000, "the real one covers the set in one period")
         }
 
-        // MARK: H9 - a CLI command is a touch (docs/design/change-detection.md)
+        // MARK: A CLI command is a touch (docs/design/change-detection.md)
 
-        /// **H9** - a location watched only from a terminal: `sshdrive status <name>`
+        /// A location watched only from a terminal: `sshdrive status <name>`
         /// refreshes the touch and the cadence does not fall to ten minutes.
         ///
-        /// The change-detection schedule (docs/design/change-detection.md) is "every 60 s while the user has touched the domain in
-        /// the last 10 minutes (a File Provider request for it that was not a system
-        /// request, **or a CLI command naming it**), every 10 min otherwise". The CLI half
-        /// is not a convenience: `MQ-001` measured that a folder is enumerated **once,
-        /// ever**, so a user who opened the mount an hour ago produces no further
-        /// container-enumerator call at all, and `MQ-039` measured that a `readdir`/`lstat`
-        /// walk of the mount - `ls -R`, a `find`, a shell loop - is answered from the
-        /// system's replica and **reaches the extension not at all**. Someone working the
-        /// mount from a terminal therefore generates no provider traffic whatsoever, and a
-        /// CLI command naming the location is the only signal there is that anyone is
-        /// looking.
+        /// The change-detection schedule (docs/design/change-detection.md) is "every 60 s
+        /// while the user has touched the domain in the last 10 minutes (a File Provider
+        /// request for it that was not a system request, **or a CLI command naming it**),
+        /// every 10 min otherwise". The CLI half is not a convenience: a folder is
+        /// enumerated **once, ever** (measured on macOS 26.4), so a user who opened the
+        /// mount an hour ago produces no further container-enumerator call at all, and a
+        /// `readdir`/`lstat` walk of the mount - `ls -R`, a `find`, a shell loop - is
+        /// answered from the system's replica and **reaches the extension not at all**.
+        /// Someone working the mount from a terminal therefore generates no provider
+        /// traffic whatsoever, and a CLI command naming the location is the only signal
+        /// there is that anyone is looking.
         ///
         /// Driven through the real command handler, because the rule lives in
         /// `DomainManager.location(named:)` - the one place every user-facing command
@@ -198,27 +201,27 @@ extension AgentScenarios {
         ///
         /// The suite table calls this "the location's `viewed` reason is refreshed". The
         /// reason itself is armed by our own `enumerateItems` and then kept for the rest of
-        /// the session (`MQ-001`, docs/design/root-set.md), which is asserted here too; what a CLI
+        /// the session (docs/design/root-set.md), which is asserted here too; what a CLI
         /// command refreshes is the touch, which is the half that would otherwise decay.
-        @Test func h9ACLICommandIsATouch() async throws {
+        @Test func aCLICommandIsATouch() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let runtime = try await harness.manager.runtime(for: location)
             let detector = try #require(await harness.manager.detector(locationID: location.id))
 
-            // The one enumeration the extension will ever make of this folder (`MQ-001`).
+            // The one enumeration the extension will ever make of this folder.
             _ = try await runtime.enumerateItems(
                 container: IndexWriter.rootIdentifier, pageToken: nil)
             let armed = try await runtime.currentRootSet()
             #expect(
                 armed.entries.contains { $0.path.isEmpty && $0.reasons.contains(.viewed) },
-                "H9: the `viewed` reason is armed from our own enumerateItems")
+                "the `viewed` reason is armed from our own enumerateItems")
 
             // The agent's clock that counts sleep, which is what the touch below is recorded
             // on.
             let now = harness.clock.continuousTime()
             var status = await detector.status(continuousNow: now)
-            #expect(status["active"] as? Bool == false, "H9: nothing has touched it yet")
+            #expect(status["active"] as? Bool == false, "nothing has touched it yet")
             #expect(status["intervalSeconds"] as? Double == PollSchedule.idleInterval)
 
             // A system request is deliberately not a touch: a Spotlight pass or the eager
@@ -227,7 +230,7 @@ extension AgentScenarios {
             harness.manager.noteDomainTouched(location.id, isSystemRequest: true)
             await harness.settle()
             status = await detector.status(continuousNow: now)
-            #expect(status["active"] as? Bool == false, "H9: a system request is not a touch")
+            #expect(status["active"] as? Bool == false, "a system request is not a touch")
 
             // `sshdrive status nas`, through the command handler the CLI's XPC call lands in.
             let report = try await harness.control("status", ["name": "nas"])
@@ -236,10 +239,10 @@ extension AgentScenarios {
             #expect(rows.first?["name"] as? String == "nas")
 
             status = await detector.status(continuousNow: now)
-            #expect(status["active"] as? Bool == true, "H9: the CLI command is the touch")
+            #expect(status["active"] as? Bool == true, "the CLI command is the touch")
             #expect(
                 status["intervalSeconds"] as? Double == PollSchedule.activeInterval,
-                "H9: 60 s, not ten minutes")
+                "60 s, not ten minutes")
 
             // The touch is what holds it: eleven minutes later, with no second command,
             // the same detector is back on the idle cadence.
@@ -259,9 +262,9 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: location.id)
         }
 
-        // MARK: H10 - a cycle that eats its interval (docs/design/change-detection.md)
+        // MARK: A cycle that eats its interval (docs/design/change-detection.md)
 
-        /// **H10** - a 56.8 s cycle against a 60 s interval.
+        /// A 56.8 s cycle against a 60 s interval.
         ///
         /// docs/design/change-detection.md: "**A cycle may take at most a third of its own interval**: where the
         /// last one took longer, the interval becomes three times that cycle's duration,
@@ -270,17 +273,18 @@ extension AgentScenarios {
         /// directory whose sweep took 56.8 s against a 60 s interval, so the location swept
         /// without pause and the one spare exec channel was never free for anything else."
         ///
-        /// That a sweep can cost that much is `SQ-006`'s shape - the time tests and
-        /// `-printf` are a `stat` per entry and that is what a sweep spends - though the
-        /// numbers there are the VM's and the 56.8 s is one real install's. Nothing timed
-        /// is asserted here: the cycle takes 56.8 s of `VirtualAgentClock`, which is what
-        /// the agent's own stopwatch reads, and the run costs milliseconds.
+        /// That a sweep can cost that much was measured on the testbed's Debian server (GNU
+        /// findutils, 2026-09-04) - the time tests and `-printf` are a `stat` per entry and
+        /// that is what a sweep spends - though those numbers are the testbed's and the
+        /// 56.8 s is one real install's. Nothing timed is asserted here: the cycle takes
+        /// 56.8 s of `VirtualAgentClock`, which is what the agent's own stopwatch reads,
+        /// and the run costs milliseconds.
         ///
         /// The `status` sentence is asserted as a sentence. The number alone would pass
         /// against a watch line that never printed it, and a schedule that has silently
         /// tripled itself with nothing on the watch line is the report the measurement was
         /// made to produce.
-        @Test func h10ACycleThatEatsItsInterval() async throws {
+        @Test func aCycleThatEatsItsInterval() async throws {
             let clock = VirtualAgentClock()
             let harness = try AgentHarness(clock: clock)
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
@@ -313,15 +317,15 @@ extension AgentScenarios {
             let outcome = try #require(status["lastCycle"] as? [String: Any])
             #expect(
                 abs((outcome["seconds"] as? Double ?? 0) - 56.8) < 0.01,
-                "H10: the cycle's own duration, on the agent's own clock")
+                "the cycle's own duration, on the agent's own clock")
             let interval = try #require(status["intervalSeconds"] as? Double)
-            #expect(abs(interval - 170.4) < 0.05, "H10: three times the last cycle")
+            #expect(abs(interval - 170.4) < 0.05, "three times the last cycle")
             #expect(
-                interval < PollSchedule.maximumInterval, "H10: 170.4 s is under the cap")
+                interval < PollSchedule.maximumInterval, "170.4 s is under the cap")
             #expect(
                 status["intervalNote"] as? String
                     == "the last cycle took 56.8s, so the interval is 170s rather than 60s",
-                "H10: `status` says so, in words")
+                "`status` says so, in words")
 
             // And the cap. A cycle of a quarter of an hour would ask for 45 minutes; the
             // insurance interval is the ceiling, so nothing goes unwatched for longer than
@@ -333,7 +337,7 @@ extension AgentScenarios {
             status = await detector.status(continuousNow: base + 200)
             #expect(
                 status["intervalSeconds"] as? Double == PollSchedule.insuranceInterval,
-                "H10: capped at the 30-minute insurance interval, not 2700 s")
+                "capped at the 30-minute insurance interval, not 2700 s")
             #expect(
                 status["intervalNote"] as? String
                     == "the last cycle took 900.0s, so the interval is 1800s rather than 60s")
@@ -354,17 +358,17 @@ extension AgentScenarios {
             #expect(PollSchedule.paces(handledByHelper: false, ranFullSweep: true))
             #expect(
                 !PollSchedule.paces(handledByHelper: true, ranFullSweep: false),
-                "H10: a tier-2 cycle that went nowhere paces nothing")
+                "a tier-2 cycle that went nowhere paces nothing")
             #expect(
                 PollSchedule.paces(handledByHelper: true, ranFullSweep: true),
-                "H10: the insurance sweep at tier 2 is a real cycle")
+                "the insurance sweep at tier 2 is a real cycle")
 
             await detector.stop()
         }
 
-        // MARK: H11 - the mass-deletion guard's thresholds (docs/design/change-detection.md)
+        // MARK: The mass-deletion guard's thresholds (docs/design/change-detection.md)
 
-        /// **H11** - every threshold the mass-deletion guard (docs/design/change-detection.md) names, at its
+        /// Every threshold the mass-deletion guard (docs/design/change-detection.md) names, at its
         /// boundaries, and the schedule that releases what it held.
         ///
         /// "If one diff would remove at least half of a directory's known, non-hidden items
@@ -381,18 +385,20 @@ extension AgentScenarios {
         /// **location root** are held, because an unmounted share and an emptied root look
         /// identical from a listing and only the root's own emptiness is diagnostic.
         ///
-        /// **D5 covers the pending-item half** (`Tests/AgentRuntimeTests/GuardScenarios.swift`):
-        /// a pending local edit is held whatever the counts say, its ancestors with it, and
-        /// `accept-deletions` releases them. That half is covered there and not repeated
-        /// here; this is the size half. D5 also owns the fetch of a *bulk*-held
-        /// item, so the fetch asserted below is of a **root**-held one - the threshold D5
-        /// never reaches. Either way the answer is `.cannotSynchronize` carrying the
-        /// `ENOENT` and never `.noSuchItem`: `MQ-011` measured that `.noSuchItem` from
-        /// `item(for:)` makes the system delete the user's file, and `MQ-012` that from
-        /// `fetchContents` the two differ only in what the reader is told (`ETIMEDOUT`
-        /// against `ESTALE`), both reversible. The hold exists to stop a half-applied
-        /// deletion, so the one error that applies it is the one it must never send.
-        @Test func h11TheMassDeletionGuardsThresholds() async throws {
+        /// **`Tests/AgentRuntimeTests/GuardScenarios.swift` covers the pending-item half**
+        /// (`theGuardHoldsPendingItemsAndTheirAncestors`,
+        /// `acceptDeletionsAppliesTheHolds`): a pending local edit is held whatever the
+        /// counts say, its ancestors with it, and `accept-deletions` releases them. That
+        /// half is covered there and not repeated here; this is the size half. Those tests
+        /// also own the fetch of a *bulk*-held item, so the fetch asserted below is of a
+        /// **root**-held one - the threshold they never reach. Either way the answer is
+        /// `.cannotSynchronize` carrying the `ENOENT` and never `.noSuchItem`:
+        /// `.noSuchItem` from `item(for:)` makes the system delete the user's file, and
+        /// from `fetchContents` the two differ only in what the reader is told (`ETIMEDOUT`
+        /// against `ESTALE`), both reversible (measured on macOS 26.4). The hold exists to
+        /// stop a half-applied deletion, so the one error that applies it is the one it
+        /// must never send.
+        @Test func theMassDeletionGuardsThresholds() async throws {
             // The three numbers, and each boundary from both sides.
             #expect(MassDeletionGuard.minimumCount == 20)
             #expect(MassDeletionGuard.fractionNumerator == 1)
@@ -455,47 +461,47 @@ extension AgentScenarios {
 
             let first = clock.now()
             var application = await runtime.runPollCycle(fullSweep: true, now: first)
-            #expect(application.held == 20, "H11: the 20 of Photos")
-            #expect(application.deleted == 19, "H11: the 19 of Work, under the count floor")
+            #expect(application.held == 20, "the 20 of Photos")
+            #expect(application.deleted == 19, "the 19 of Work, under the count floor")
 
             var held = try await runtime.heldReport()
             #expect(held.count == 20)
             let row = try #require(held.first)
             #expect(
                 row["reason"] as? String == "20 deletions held in Photos",
-                "H11: the `held` row carries the reason `status` prints")
-            #expect(row["checks"] as? Int64 == 0, "H11: no re-check has run yet")
+                "the `held` row carries the reason `status` prints")
+            #expect(row["checks"] as? Int64 == 0, "no re-check has run yet")
             #expect(row["firstMissing"] as? Double == first)
             #expect(
                 row["recheckAt"] as? Double == first + MassDeletionGuard.firstRecheck,
-                "H11: re-listed after 5 minutes")
+                "re-listed after 5 minutes")
             #expect(held.allSatisfy { ($0["directory"] as? String) == "Photos" })
 
             // The first re-check, at five minutes. Still missing, so still held - and the
             // next one is booked for 30 minutes after they first went, not after this one.
             clock.advance(MassDeletionGuard.firstRecheck)
             application = await runtime.recheckHeldDeletions()
-            #expect(application.deleted == 0, "H11: one re-check is not two")
+            #expect(application.deleted == 0, "one re-check is not two")
             held = try await runtime.heldReport()
             #expect(held.count == 20)
             let rechecked = try #require(held.first)
             #expect(rechecked["checks"] as? Int64 == 1)
             #expect(
                 rechecked["recheckAt"] as? Double == first + MassDeletionGuard.secondRecheck,
-                "H11: and again after 30")
-            #expect(rechecked["firstMissing"] as? Double == first, "H11: measured from the first absence")
+                "and again after 30")
+            #expect(rechecked["firstMissing"] as? Double == first, "measured from the first absence")
 
             // A re-check that is not due yet does nothing at all.
             clock.advance(60)
             application = await runtime.recheckHeldDeletions()
-            #expect(application.listedDirectories == 0, "H11: nothing is due, nothing is listed")
+            #expect(application.listedDirectories == 0, "nothing is due, nothing is listed")
             #expect(try await runtime.heldReport().count == 20)
 
             // The second, at thirty minutes: still missing, so the deletions are applied.
             clock.advance(MassDeletionGuard.secondRecheck - MassDeletionGuard.firstRecheck - 60)
             #expect(clock.now() == first + MassDeletionGuard.secondRecheck)
             application = await runtime.recheckHeldDeletions()
-            #expect(application.deleted == 20, "H11: a directory that stays empty was emptied")
+            #expect(application.deleted == 20, "a directory that stays empty was emptied")
             #expect(try await runtime.heldReport().isEmpty)
             await #expect(throws: (any Error).self) {
                 _ = try await runtime.identifier(forPath: Self.file("Photos", 0))
@@ -508,12 +514,12 @@ extension AgentScenarios {
                     .delete(path: try RelativePath(string: Self.file("Photos", index)), recursive: false))
             }
             application = await runtime.runPollCycle(fullSweep: true, now: clock.now())
-            #expect(application.held == 20, "H11: 20 of 20 is the whole directory and over the floor")
+            #expect(application.held == 20, "20 of 20 is the whole directory and over the floor")
             #expect(try await runtime.acceptDeletions(pathString: nil) == 20)
-            #expect(try await runtime.heldReport().isEmpty, "H11: the rows are released")
+            #expect(try await runtime.heldReport().isEmpty, "the rows are released")
 
             // The root's own rule, on a location of its own, and the error a held item
-            // answers a fetch with (`MQ-011`, `MQ-012`).
+            // answers a fetch with.
             let vault = try await harness.addLocation(nickname: "vault", backend: .fake)
             let vaultServer = FakeTransport(root: "/srv/vault")
             for index in 0 ..< 5 {
@@ -532,30 +538,31 @@ extension AgentScenarios {
                     .delete(path: try RelativePath(string: "note-\(index).txt"), recursive: false))
             }
             let emptied = await vaultRuntime.runPollCycle(fullSweep: true, now: clock.now())
-            #expect(emptied.held == 5, "H11: the root emptied, with no floor to clear")
+            #expect(emptied.held == 5, "the root emptied, with no floor to clear")
             #expect(emptied.deleted == 0)
             let vaultHeld = try await vaultRuntime.heldReport()
             #expect(
                 vaultHeld.first?["reason"] as? String == "5 deletions held in the location root")
             #expect(vaultHeld.allSatisfy { ($0["checks"] as? Int64) == 0 })
 
-            let destination = harness.container.appendingPathComponent("h11-fetch.tmp")
+            let destination = harness.container.appendingPathComponent("held-fetch.tmp")
             _ = FileManager.default.createFile(atPath: destination.path, contents: nil)
             let handle = try FileHandle(forWritingTo: destination)
             defer { try? handle.close() }
             do {
                 _ = try await vaultRuntime.fetchContents(
-                    identifier: noteIdentifier, into: handle, transferID: "h11",
+                    identifier: noteIdentifier, into: handle, transferID: "held-fetch",
                     kind: .foreground)
-                Issue.record("H11: a held item must not fetch")
+                Issue.record("a held item must not fetch")
             } catch {
                 #expect(
                     (error as NSError).code == SSHDriveAgentError.cannotSynchronize.rawValue,
-                    "H11: `.cannotSynchronize`, never `.noSuchItem` (`MQ-011`, `MQ-012`)")
+                    "`.cannotSynchronize`, never `.noSuchItem`")
             }
         }
 
-        /// **H11**, bite-proof - a threshold read as a proportion where it is a count.
+        /// Bite-proof for `theMassDeletionGuardsThresholds`: a threshold read as a
+        /// proportion where it is a count.
         ///
         /// "At least half of a directory's known, non-hidden items **and** at least 20 of
         /// them" is two tests, and dropping the count is the easy half to lose: the
@@ -565,7 +572,7 @@ extension AgentScenarios {
         /// directory waits 35 minutes to see it - which is the cost the floor in
         /// docs/design/root-set.md exists to avoid. The bitten rule is run here against
         /// the same diffs.
-        @Test func h11BiteProofTheCountReadAsAProportion() throws {
+        @Test func biteProofTheCountReadAsAProportion() throws {
             /// The guard with the count dropped: half of the directory and nothing else.
             func proportionOnly(missing: Int, known: Int) -> Bool {
                 missing * MassDeletionGuard.fractionDenominator
@@ -580,7 +587,7 @@ extension AgentScenarios {
                 #expect(
                     !MassDeletionGuard.holdsInBulk(
                         missingCount: missing, knownNonHiddenCount: known, isLocationRoot: false),
-                    "H11: the count floor reports \(missing) of \(known) at once")
+                    "the count floor reports \(missing) of \(known) at once")
             }
             // And the case both agree on, so the bite-proof is about the floor and not
             // about the guard having been turned off.
@@ -589,10 +596,10 @@ extension AgentScenarios {
                 missingCount: 30, knownNonHiddenCount: 40, isLocationRoot: false))
         }
 
-        // MARK: H12 - a pinned item is watched through its parent (docs/design/root-set.md)
+        // MARK: A pinned item is watched through its parent (docs/design/root-set.md)
 
-        /// **H12** - a pinned file is never a root, and a pinned directory's own name is
-        /// watched in the directory it sits in.
+        /// A pinned file is never a root, and a pinned directory's own name is watched
+        /// in the directory it sits in.
         ///
         /// docs/design/root-set.md: "Every root is a directory: a `readdir`, a `find
         /// -maxdepth 1` and an inotify watch are things done to a directory. A pinned file
@@ -604,7 +611,7 @@ extension AgentScenarios {
         /// This is tier 0 and `debug roots`. The sweep and the helper take the same set
         /// through `RootSet.sweepRoots`, and `DetectionResilienceScenarios` runs both
         /// against the fake host.
-        @Test func h12APinnedItemIsWatchedThroughItsParent() async throws {
+        @Test func aPinnedItemIsWatchedThroughItsParent() async throws {
             let harness = try AgentHarness()
             let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
             let file = "Documents/Reports/report-000.txt"
@@ -618,14 +625,14 @@ extension AgentScenarios {
             for root in report["roots"] as? [[String: Any]] ?? [] {
                 roots[root["path"] as? String ?? ""] = root
             }
-            #expect(roots[file] == nil, "H12: a pinned file is never a root")
+            #expect(roots[file] == nil, "a pinned file is never a root")
             #expect(roots["Documents/Reports"]?["reasons"] as? [String] == ["holdsPin"])
             #expect(roots["Documents/Reports"]?["watch"] as? String == "shallow")
             #expect(roots["Media/Photos"]?["reasons"] as? [String] == ["pinned"])
             #expect(roots["Media/Photos"]?["watch"] as? String == "recursive")
             #expect(
                 roots["Media"]?["reasons"] as? [String] == ["holdsPin"],
-                "H12: the pinned directory's own name is in its parent's listing")
+                "the pinned directory's own name is in its parent's listing")
             #expect(roots["Media"]?["watch"] as? String == "shallow")
 
             // The first cycle lists what the pins did not. After it, every cycle reads
@@ -634,11 +641,11 @@ extension AgentScenarios {
             let quiet = try await runtime.currentSequence()
             for _ in 0 ..< 2 {
                 let idle = await runtime.runPollCycle(fullSweep: false)
-                #expect(idle.isEmpty && idle.errors.isEmpty, "H12: an idle cycle: \(idle.errors)")
+                #expect(idle.isEmpty && idle.errors.isEmpty, "an idle cycle: \(idle.errors)")
             }
             #expect(
                 try await runtime.currentSequence() == quiet,
-                "H12: no anchor while nothing changed")
+                "no anchor while nothing changed")
 
             // An edit on the server reaches the file's row through its directory's listing.
             let edited = Data("edited on the server\n".utf8)
@@ -647,7 +654,7 @@ extension AgentScenarios {
             let editCycle = await runtime.runPollCycle(fullSweep: false)
             #expect(editCycle.changed == 1 && editCycle.errors.isEmpty)
             let (_, editedRow) = try await runtime.identifier(forPath: file)
-            #expect(editedRow.size == Int64(edited.count), "H12: the pinned file's edit is seen")
+            #expect(editedRow.size == Int64(edited.count), "the pinned file's edit is seen")
             #expect(editedRow.pinState == 1)
 
             // The pinned directory is deleted on the server. `Media`'s listing sees it go,
@@ -655,13 +662,13 @@ extension AgentScenarios {
             _ = try await runtime.applyFakeMutation(
                 .delete(path: try RelativePath(string: "Media/Photos"), recursive: true))
             let photos = await runtime.runPollCycle(fullSweep: false)
-            #expect(photos.deleted == 2, "H12: the directory and the file in it")
+            #expect(photos.deleted == 2, "the directory and the file in it")
             #expect(photos.errors.isEmpty)
             var set = try await runtime.currentRootSet()
             #expect(
                 set.entries.map { String(decoding: $0.path, as: UTF8.self) }
                     == ["", "Documents/Reports"],
-                "H12: neither root outlives the pin")
+                "neither root outlives the pin")
 
             // And the pinned file.
             _ = try await runtime.applyFakeMutation(
@@ -670,28 +677,28 @@ extension AgentScenarios {
             #expect(fileCycle.deleted == 1 && fileCycle.errors.isEmpty)
             #expect(try await runtime.pinMarkers().pinRoots.isEmpty)
             set = try await runtime.currentRootSet()
-            #expect(set.entries.map(\.path) == [Data()], "H12: the `viewed` root is all that is left")
+            #expect(set.entries.map(\.path) == [Data()], "the `viewed` root is all that is left")
 
             // Nothing lists what is gone.
             let after = try await runtime.currentSequence()
             let idle = await runtime.runPollCycle(fullSweep: false)
             #expect(idle.isEmpty && idle.errors.isEmpty)
-            #expect(idle.listedDirectories == 1, "H12: the location root and nothing else")
+            #expect(idle.listedDirectories == 1, "the location root and nothing else")
             #expect(try await runtime.currentSequence() == after)
 
             await harness.manager.dropRuntime(locationID: id)
         }
 
-        // MARK: H13 - a root that has gone is read through its parent
+        // MARK: A root that has gone is read through its parent
 
-        /// **H13** - a root the server no longer has is listed through the nearest
-        /// ancestor it does have.
+        /// A root the server no longer has is listed through the nearest ancestor it
+        /// does have.
         ///
         /// A deletion is only visible as an absence in the listing of the directory it was
         /// in, and the parent of a `viewed` or `materialized` root need not be a root
         /// itself. Listed only as itself, a root that has gone fails every cycle and every
         /// catch-up sweep, and its row outlives it.
-        @Test func h13AGoneRootIsReadThroughItsNearestAncestor() async throws {
+        @Test func aGoneRootIsReadThroughItsNearestAncestor() async throws {
             let harness = try AgentHarness()
             let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
             func stored() async throws -> [String] {
@@ -710,13 +717,13 @@ extension AgentScenarios {
             _ = try await runtime.applyFakeMutation(
                 .delete(path: try RelativePath(string: "Documents/Reports"), recursive: true))
             let cycle = await runtime.runPollCycle(fullSweep: false)
-            #expect(cycle.deleted == 3, "H13: the directory and its two files")
+            #expect(cycle.deleted == 3, "the directory and its two files")
             #expect(cycle.errors.isEmpty)
             roots = try await stored()
-            #expect(!roots.contains("Documents/Reports"), "H13: its `viewed` row went with it")
+            #expect(!roots.contains("Documents/Reports"), "its `viewed` row went with it")
             let idle = await runtime.runPollCycle(fullSweep: false)
             #expect(idle.isEmpty && idle.errors.isEmpty)
-            #expect(idle.listedDirectories == 1, "H13: the location root and nothing else")
+            #expect(idle.listedDirectories == 1, "the location root and nothing else")
 
             // The catch-up sweep: `Media/Photos` opened in Finder and then gone, and
             // `Documents/Latest` opened with a file added since. The pass reads the first
@@ -739,7 +746,7 @@ extension AgentScenarios {
             await runtime.setCatchUpSweep(enabled: true)
             let changes = try await runtime.applyFakeMutation(
                 .delete(path: try RelativePath(string: "Media/Photos"), recursive: true))
-            #expect(changes == 3, "H13: Photos and its file, and the new file after them")
+            #expect(changes == 3, "Photos and its file, and the new file after them")
             #expect((try? await runtime.identifier(forPath: "Media/Photos")) == nil)
             #expect((try? await runtime.identifier(forPath: "Documents/Latest/new.txt")) != nil)
             roots = try await stored()
@@ -748,18 +755,18 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: id)
         }
 
-        // MARK: H15 - a `viewed` root survives an agent restart (docs/design/root-set.md)
+        // MARK: A `viewed` root survives an agent restart (docs/design/root-set.md)
 
-        /// **H15** - a directory the extension enumerated is still a root after an agent
-        /// restart, the new agent's cycles list it, and the cap still evicts the least
-        /// recently enumerated, whichever side of the restart the enumeration was on.
+        /// A directory the extension enumerated is still a root after an agent restart,
+        /// the new agent's cycles list it, and the cap still evicts the least recently
+        /// enumerated, whichever side of the restart the enumeration was on.
         ///
-        /// docs/design/root-set.md: the system enumerates a folder once, ever (`MQ-001`),
-        /// and a restart brings no second enumeration, so `viewed` is kept in the `roots`
-        /// table across restarts. A set cleared on a restart would never refill, and a
-        /// folder with nothing downloaded or pinned in it would not be listed again: a file
-        /// added to it on the server would not reach Finder.
-        @Test func h15AViewedRootSurvivesAnAgentRestart() async throws {
+        /// docs/design/root-set.md: the system enumerates a folder once, ever, and a
+        /// restart brings no second enumeration, so `viewed` is kept in the `roots` table
+        /// across restarts. A set cleared on a restart would never refill, and a folder
+        /// with nothing downloaded or pinned in it would not be listed again: a file added
+        /// to it on the server would not reach Finder.
+        @Test func aViewedRootSurvivesAnAgentRestart() async throws {
             let harness = try AgentHarness()
             let server = FakeTransport(root: "/srv/fake")
             let browse = (0 ..< RootSet.viewedCap).map { String(format: "Browse/d%03d", $0) }
@@ -805,21 +812,21 @@ extension AgentScenarios {
             let first = await detector.status()
             #expect(
                 (first["lastCycle"] as? [String: Any])?["errors"] == nil,
-                "H15: \(first["lastCycle"] ?? "no cycle")")
+                "\(first["lastCycle"] ?? "no cycle")")
             #expect(
                 try await Self.viewedRows(runtime) == enumerated,
-                "H15: the rows survive, with the times they were enumerated at")
+                "the rows survive, with the times they were enumerated at")
             #expect(
                 Set(try await runtime.currentRootSet().sweepRoots().shallow)
                     == Set(["", "Projects", "Projects/active"].map { Data($0.utf8) }))
             #expect(
                 (try? await runtime.identifier(forPath: "Projects/active/while-down.txt")) != nil,
-                "H15: the new agent's first cycle lists the folder and finds the file")
+                "the new agent's first cycle lists the folder and finds the file")
 
             // An ordinary cycle lists it too.
             try await Self.create("Projects/active/after-restart.txt", on: server)
             let cycle = await detector.runCycle()
-            #expect(cycle.changed == 1 && cycle.errors.isEmpty, "H15: \(cycle.errors)")
+            #expect(cycle.changed == 1 && cycle.errors.isEmpty, "\(cycle.errors)")
             #expect(
                 (try? await runtime.identifier(forPath: "Projects/active/after-restart.txt"))
                     != nil)
@@ -835,19 +842,19 @@ extension AgentScenarios {
             }
             #expect(try await Self.viewedRows(runtime).count == RootSet.viewedCap + 4)
             let capped = await detector.runCycle()
-            #expect(capped.errors.isEmpty, "H15: \(capped.errors)")
+            #expect(capped.errors.isEmpty, "\(capped.errors)")
             let kept = try await Self.viewedRows(runtime)
             let evicted = Set(["", "Projects", "Projects/active", "Browse"] + browse)
                 .subtracting(kept.keys).sorted()
             #expect(
                 evicted == ["", "Browse", "Browse/d000", "Projects/active"],
-                "H15: the least recently enumerated go, across the restart")
+                "the least recently enumerated go, across the restart")
             #expect(kept.count == RootSet.viewedCap)
 
             _ = await manager.shutdownAll()
         }
 
-        /// **H17** - a full sweep names every reason asked for since the last one.
+        /// A full sweep names every reason asked for since the last one.
         ///
         /// A reconnect, a returning network path, a wake, a fresh anchor and the helper
         /// each ask for a full sweep, and several often ask before one cycle runs: a wake
@@ -856,7 +863,7 @@ extension AgentScenarios {
         /// once, and forgets them once it has taken them. One asked for while a cycle is
         /// listing is left for the next cycle, because that listing may have run before
         /// whatever the request is about.
-        @Test func h17AFullSweepNamesEveryReasonAskedFor() async throws {
+        @Test func aFullSweepNamesEveryReasonAskedFor() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -884,13 +891,13 @@ extension AgentScenarios {
             await detector.runCycle()
             #expect(await reasons() == ["first cycle"])
             await detector.runCycle()
-            #expect(await reasons() == nil, "H17: taken by the cycle that answered them")
+            #expect(await reasons() == nil, "taken by the cycle that answered them")
 
             await detector.requestFullSweep(reason: "network up")
             await detector.requestFullSweep(reason: "reconnect")
             await detector.requestFullSweep(reason: "network up")
             await detector.runCycle()
-            #expect(await reasons() == ["network up", "reconnect"], "H17: in order, each once")
+            #expect(await reasons() == ["network up", "reconnect"], "in order, each once")
             await detector.runCycle()
             #expect(await reasons() == nil)
 
@@ -900,9 +907,9 @@ extension AgentScenarios {
             }
             await detector.runCycle()
             await fake.setOnReaddir(nil)
-            #expect(await reasons() == nil, "H17: that cycle was not asked before it listed")
+            #expect(await reasons() == nil, "that cycle was not asked before it listed")
             await detector.runCycle()
-            #expect(await reasons() == ["reconnect"], "H17: the next one answers it")
+            #expect(await reasons() == ["reconnect"], "the next one answers it")
 
             // A sweep asked for by hand is one more reason, and the insurance pass is the
             // reason only when nothing else asked.
@@ -916,14 +923,14 @@ extension AgentScenarios {
             #expect(await reasons() == ["30-minute insurance sweep"])
         }
 
-        /// **H27** - a full sweep asked for while a cycle lists runs as soon as that cycle
-        /// ends.
+        /// A full sweep asked for while a cycle lists runs as soon as that cycle ends.
         ///
         /// The cycle took its requests before it listed, so a reconnect that arrives while
-        /// it lists is the next cycle's (`H17`). The loop is asleep for the rest of its
-        /// minute, or its ten, and the clock does not move here: the next cycle runs all
-        /// the same, and it is the full sweep the reconnect asked for.
-        @Test func h27AFullSweepAskedForWhileACycleListsRunsAsSoonAsItEnds() async throws {
+        /// it lists is the next cycle's (`aFullSweepNamesEveryReasonAskedFor`). The loop
+        /// is asleep for the rest of its minute, or its ten, and the clock does not move
+        /// here: the next cycle runs all the same, and it is the full sweep the reconnect
+        /// asked for.
+        @Test func aFullSweepAskedForWhileACycleListsRunsAsSoonAsItEnds() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -969,16 +976,16 @@ extension AgentScenarios {
                 await detector.requestFullSweep(reason: "reconnect")
             }
             await detector.runCycle()
-            #expect(!once.take(), "H27: the reconnect came while the cycle listed")
+            #expect(!once.take(), "the reconnect came while the cycle listed")
             await harness.settle { (await detector.status()["cycles"] as? Int ?? 0) == 3 }
-            #expect(await cycles() == 3, "H27: the next cycle ran with the clock where it was")
+            #expect(await cycles() == 3, "the next cycle ran with the clock where it was")
             #expect(
-                await lastReason() == "reconnect", "H27: the full sweep the reconnect asked for")
+                await lastReason() == "reconnect", "the full sweep the reconnect asked for")
             await detector.stop()
         }
 
-        /// **H18** - a directory the catch-up sweep cannot list costs that directory alone,
-        /// and a lost connection ends the sweep where it was lost.
+        /// A directory the catch-up sweep cannot list costs that directory alone, and a
+        /// lost connection ends the sweep where it was lost.
         ///
         /// The catch-up sweep lists every root at once when the extension hands out a
         /// fresh working-set anchor. A directory the account may not read fails its own
@@ -987,7 +994,7 @@ extension AgentScenarios {
         /// since every listing after it would fail the same way. Either way the sweep
         /// answers with the changes it made, so the caller signals the working set for
         /// them, and the full sweep after the reconnect lists what it did not reach.
-        @Test func h18ACatchUpSweepGoesOnPastADirectoryItCannotList() async throws {
+        @Test func aCatchUpSweepGoesOnPastADirectoryItCannotList() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -1019,9 +1026,9 @@ extension AgentScenarios {
             await server.refuseListing(of: "bb", with: .permissionDenied)
             await server.forget()
             let changes = try await runtime.runCatchUpSweep()
-            #expect(changes == 2, "H18: a/one.txt and ccc/one.txt")
+            #expect(changes == 2, "a/one.txt and ccc/one.txt")
             #expect(await indexed("a/one.txt"))
-            #expect(await indexed("ccc/one.txt"), "H18: the sweep went on past bb")
+            #expect(await indexed("ccc/one.txt"), "the sweep went on past bb")
             #expect(!(await indexed("bb/one.txt")))
             #expect(await server.listed == ["", "a", "bb", "ccc"])
 
@@ -1032,13 +1039,13 @@ extension AgentScenarios {
             await server.refuseListing(of: "bb", with: .connectionLost)
             await server.forget()
             let partial = try await runtime.runCatchUpSweep()
-            #expect(partial == 1, "H18: a/two.txt, found before the connection went")
+            #expect(partial == 1, "a/two.txt, found before the connection went")
             #expect(await indexed("a/two.txt"))
             #expect(!(await indexed("ccc/two.txt")))
             let listed = await server.listed
             let asked = await server.paths
-            #expect(listed == ["", "a", "bb"], "H18: \(listed)")
-            #expect(asked.last == "bb", "H18: \(asked)")
+            #expect(listed == ["", "a", "bb"], "\(listed)")
+            #expect(asked.last == "bb", "\(asked)")
 
             // The connection is back, and the full sweep the reconnect asks for lists the
             // rest. `bb` is still unreadable, and still costs nothing else.
@@ -1056,22 +1063,22 @@ extension AgentScenarios {
                 #expect(
                     lines.contains {
                         $0.contains("catch-up sweep stopped at bb with 1 of 4 directories left")
-                    }, "H18: \(lines.filter { $0.contains("catch-up") })")
+                    }, "\(lines.filter { $0.contains("catch-up") })")
             #endif
         }
 
-        // MARK: H19 - stop() ends the loop wherever it finds it
+        // MARK: `stop()` ends the loop wherever it finds it
 
-        /// **H19** - `stop()` returns once the loop has ended, wherever in the loop it
-        /// lands. The loop checks for cancellation, and then reads the schedule and starts
-        /// its sleep in one turn on the actor, and a `stop()` can run between the two. The
-        /// sleep the loop then reaches must not start: it is a task of its own, so that
-        /// `nudge()` can end it without ending the loop, and a sleep started after `stop()`
-        /// would hold it for the rest of the interval - up to a minute in the agent, with
-        /// `DomainManager` waiting on it, and for ever on the driven clock. Each round stops
-        /// a fresh loop a different number of scheduler turns after starting it, which
-        /// walks `stop()` across the loop's first turns, the gap between them included.
-        @Test func h19StopEndsTheLoopWhereverItLands() async throws {
+        /// `stop()` returns once the loop has ended, wherever in the loop it lands. The
+        /// loop checks for cancellation, and then reads the schedule and starts its sleep
+        /// in one turn on the actor, and a `stop()` can run between the two. The sleep the
+        /// loop then reaches must not start: it is a task of its own, so that `nudge()` can
+        /// end it without ending the loop, and a sleep started after `stop()` would hold it
+        /// for the rest of the interval - up to a minute in the agent, with `DomainManager`
+        /// waiting on it, and for ever on the driven clock. Each round stops a fresh loop a
+        /// different number of scheduler turns after starting it, which walks `stop()`
+        /// across the loop's first turns, the gap between them included.
+        @Test func stopEndsTheLoopWhereverItLands() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let runtime = try harness.makeRuntime(
@@ -1101,7 +1108,7 @@ extension AgentScenarios {
                     stopped.set()
                 }
                 await harness.settle(timeoutSeconds: 5) { stopped.value }
-                #expect(stopped.value, "H19: round \(round): stop() is waiting for a sleep")
+                #expect(stopped.value, "round \(round): stop() is waiting for a sleep")
                 guard stopped.value else {
                     stopping.cancel()
                     break
@@ -1109,10 +1116,10 @@ extension AgentScenarios {
             }
         }
 
-        // MARK: H20 - the catch-up sweep lists a pinned tree as tier 0 does
+        // MARK: The catch-up sweep lists a pinned tree as tier 0 does
 
-        /// **H20** - the catch-up sweep lists every known directory under a pinned one, as
-        /// a full tier 0 cycle does, and nothing the pin excludes.
+        /// The catch-up sweep lists every known directory under a pinned one, as a full
+        /// tier 0 cycle does, and nothing the pin excludes.
         ///
         /// The root set holds a pinned directory and not the directories beneath it: those
         /// are its recursive watch's, which at tier 0 is a `readdir` of every directory the
@@ -1120,7 +1127,7 @@ extension AgentScenarios {
         /// (docs/design/root-set.md). A catch-up sweep that listed the root set alone would
         /// read the pinned directory and nothing below it, and a change deep in the pinned
         /// tree would wait for the detector's full sweep.
-        @Test func h20TheCatchUpSweepListsAPinnedTreeAsTier0Does() async throws {
+        @Test func theCatchUpSweepListsAPinnedTreeAsTier0Does() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -1146,7 +1153,7 @@ extension AgentScenarios {
             let roots = try await runtime.currentRootSet().entries.map {
                 String(decoding: $0.path, as: UTF8.self)
             }
-            #expect(roots == ["", "a"], "H20: the pin root alone: \(roots)")
+            #expect(roots == ["", "a"], "the pin root alone: \(roots)")
 
             // `a/x` is excluded from the pin, and both trees change on the server.
             _ = try await runtime.applyPin(pathString: "a/x", request: .dontKeep)
@@ -1154,36 +1161,36 @@ extension AgentScenarios {
             try await Self.create("a/x/y/one.txt", on: fake)
             await server.forget()
             let changes = try await runtime.runCatchUpSweep()
-            #expect(changes == 1, "H20: a/b/c/one.txt")
-            #expect(await indexed("a/b/c/one.txt"), "H20: found three levels into the pin")
-            #expect(!(await indexed("a/x/y/one.txt")), "H20: the exclusion is not listed")
+            #expect(changes == 1, "a/b/c/one.txt")
+            #expect(await indexed("a/b/c/one.txt"), "found three levels into the pin")
+            #expect(!(await indexed("a/x/y/one.txt")), "the exclusion is not listed")
             let catchUp = await server.listed
-            #expect(catchUp == ["", "a", "a/b", "a/b/c"], "H20: \(catchUp)")
+            #expect(catchUp == ["", "a", "a/b", "a/b/c"], "\(catchUp)")
             #expect(
                 !(await server.paths).contains { $0.hasPrefix("a/x") },
-                "H20: nothing under the exclusion is read")
+                "nothing under the exclusion is read")
 
             // A full tier 0 cycle lists the same directories, in the same order.
             await server.forget()
             _ = await runtime.runPollCycle(fullSweep: true)
-            #expect(await server.listed == catchUp, "H20: what a full cycle lists")
+            #expect(await server.listed == catchUp, "what a full cycle lists")
         }
 
-        // MARK: H21 - a cycle reports what it could not list
+        // MARK: A cycle reports what it could not list
 
-        /// **H21** - a cycle says what it could not list, and the outcome `status` prints
-        /// keeps the first three of its errors and counts the rest.
+        /// A cycle says what it could not list, and the outcome `status` prints keeps the
+        /// first three of its errors and counts the rest.
         ///
-        /// A listing that fails costs that directory alone and the cycle lists the rest
-        /// (H18), so a cycle can finish with a directory nobody has looked at. A failure
-        /// that is the directory's own is kept for it until it lists (H24); one the
-        /// connection caused is one of the cycle's errors, which `status` prints under the
-        /// last cycle line (docs/design/cli.md), and leaves a kept error as it was. So is
-        /// a listing the mass-deletion guard's re-check could not make, since that is what
-        /// keeps deletions held. A connection that goes in the middle of a cycle fails
-        /// every listing after it, so the outcome carries a few errors and a count, not
-        /// one line per directory, and a directory that failed is not counted as listed.
-        @Test func h21ACycleReportsWhatItCouldNotList() async throws {
+        /// A listing that fails costs that directory alone and the cycle lists the rest,
+        /// so a cycle can finish with a directory nobody has looked at. A failure that is
+        /// the directory's own is kept for it until it lists; one the connection caused is
+        /// one of the cycle's errors, which `status` prints under the last cycle line
+        /// (docs/design/cli.md), and leaves a kept error as it was. So is a listing the
+        /// mass-deletion guard's re-check could not make, since that is what keeps
+        /// deletions held. A connection that goes in the middle of a cycle fails every
+        /// listing after it, so the outcome carries a few errors and a count, not one line
+        /// per directory, and a directory that failed is not counted as listed.
+        @Test func aCycleReportsWhatItCouldNotList() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -1219,21 +1226,23 @@ extension AgentScenarios {
             // `bb`'s own, kept for it rather than counted among the cycle's errors.
             await server.refuseListing(of: "bb", with: .permissionDenied)
             var application = await detector.runCycle(forceFull: true)
-            #expect(application.errors.isEmpty, "H21: \(application.errors)")
-            #expect(application.listedDirectories == 6, "H21: the root and five directories")
-            #expect(await kept() == ["bb: Permission denied."], "H21")
+            #expect(application.errors.isEmpty, "\(application.errors)")
+            #expect(application.listedDirectories == 6, "the root and five directories")
+            #expect(
+                await kept() == ["bb: Permission denied."],
+                "the refusal is kept as the listing error of `bb` itself")
             var last = await lastCycle()
-            #expect(last["errors"] == nil && last["errorCount"] == nil, "H21: \(last)")
+            #expect(last["errors"] == nil && last["errorCount"] == nil, "\(last)")
 
             // Readable again: the listing takes the kept error away, and a cycle that met
             // nothing carries no errors at all.
             await server.refuseListing(of: "bb", with: nil)
             application = await detector.runCycle(forceFull: true)
-            #expect(application.errors.isEmpty, "H21: \(application.errors)")
+            #expect(application.errors.isEmpty, "\(application.errors)")
             let afterwards = await kept()
-            #expect(afterwards.isEmpty, "H21: \(afterwards)")
+            #expect(afterwards.isEmpty, "\(afterwards)")
             last = await lastCycle()
-            #expect(last["errors"] == nil && last["errorCount"] == nil, "H21: \(last)")
+            #expect(last["errors"] == nil && last["errorCount"] == nil, "\(last)")
 
             // `Photos` may not be read either, and then the connection goes at `bb`: it and
             // the four directories after it fail, and the outcome keeps the first three in
@@ -1242,21 +1251,23 @@ extension AgentScenarios {
             await server.refuseListing(of: "Photos", with: .permissionDenied)
             _ = await detector.runCycle(forceFull: true)
             let photos = await runtime.listingErrors()
-            #expect(await kept() == ["Photos: Permission denied."], "H21")
+            #expect(
+                await kept() == ["Photos: Permission denied."],
+                "the refusal is kept as the listing error of `Photos` itself")
             await server.refuseListing(of: "bb", with: .connectionLost)
             application = await detector.runCycle(forceFull: true)
             let unreachable = ["bb", "ccc", "dddd", "eeeee", "Photos"].map {
                 "could not list \($0): The server is unreachable."
             }
-            #expect(application.errors == unreachable, "H21: \(application.errors)")
-            #expect(application.listedDirectories == 2, "H21: the root and a")
+            #expect(application.errors == unreachable, "\(application.errors)")
+            #expect(application.listedDirectories == 2, "the root and a")
             let stillKept = await runtime.listingErrors()
-            #expect(stillKept == photos, "H21: \(stillKept)")
+            #expect(stillKept == photos, "\(stillKept)")
             last = await lastCycle()
             #expect(
                 last["errors"] as? [String]
                     == Array(unreachable.prefix(ChangeDetector.errorsReported)),
-                "H21: \(last)")
+                "\(last)")
             #expect(last["errorCount"] as? Int == unreachable.count)
             #expect(last["directoriesListed"] as? Int == 2)
 
@@ -1273,8 +1284,8 @@ extension AgentScenarios {
                         recursive: false))
             }
             application = await detector.runCycle(forceFull: true)
-            #expect(application.held == 30, "H21: \(application.held)")
-            #expect(await kept().isEmpty, "H21: Photos listed, and its error went")
+            #expect(application.held == 30, "\(application.held)")
+            #expect(await kept().isEmpty, "Photos listed, and its error went")
             await server.refuseListing(of: "Photos", with: .connectionLost)
             harness.clock.advance(MassDeletionGuard.firstRecheck)
             application = await detector.runCycle()
@@ -1282,22 +1293,23 @@ extension AgentScenarios {
                 application.errors == [
                     "could not list Photos: The server is unreachable.",
                     "re-checking the held deletions: could not list Photos: The server is unreachable.",
-                ], "H21: \(application.errors)")
-            #expect(application.deleted == 0, "H21: nothing is applied unread")
-            #expect(try await runtime.heldReport().count == 30, "H21: still held")
+                ], "\(application.errors)")
+            #expect(application.deleted == 0, "nothing is applied unread")
+            #expect(try await runtime.heldReport().count == 30, "still held")
             #expect((await lastCycle())["errorCount"] as? Int == 2)
         }
 
-        // MARK: H29 - the catch-up sweep stops on any connection failure
+        // MARK: The catch-up sweep stops on any connection failure
 
-        /// **H29** - the catch-up sweep tells a listing the connection failed from a
-        /// directory's own failure as a cycle does (`isConnectionFailure`), so a listing
-        /// that fails `.notAuthenticated` ends it as one that finds the server unreachable
-        /// does (H18): every listing after it would meet the same. No listing throws
-        /// `.notAuthenticated` through the transport the agent runs - the gate answers
-        /// every failed attempt `.noConnection`, and `mapped` turns that into
-        /// `.serverUnreachable` - so the transport throws it here, past the SFTP mapping.
-        @Test func h29ACatchUpSweepStopsOnAnyConnectionFailure() async throws {
+        /// The catch-up sweep tells a listing the connection failed from a directory's own
+        /// failure as a cycle does (`isConnectionFailure`), so a listing that fails
+        /// `.notAuthenticated` ends it as one that finds the server unreachable does
+        /// (`aCatchUpSweepGoesOnPastADirectoryItCannotList`): every listing after it would
+        /// meet the same. No listing throws `.notAuthenticated` through the transport the
+        /// agent runs - the gate answers every failed attempt `.noConnection`, and
+        /// `mapped` turns that into `.serverUnreachable` - so the transport throws it
+        /// here, past the SFTP mapping.
+        @Test func aCatchUpSweepStopsOnAnyConnectionFailure() async throws {
             let harness = try AgentHarness()
             let location = try await harness.addLocation(nickname: "nas", backend: .fake)
             let fake = FakeTransport(root: "/srv/fake")
@@ -1326,11 +1338,11 @@ extension AgentScenarios {
                 withError: SSHDriveAgentError.notAuthenticated.asNSError("Could not authenticate."))
             await server.forget()
             let changes = try await runtime.runCatchUpSweep()
-            #expect(changes == 1, "H29: a/one.txt, found before the listing that failed")
+            #expect(changes == 1, "a/one.txt, found before the listing that failed")
             #expect(await indexed("a/one.txt"))
-            #expect(!(await indexed("ccc/one.txt")), "H29: nothing is listed after it")
+            #expect(!(await indexed("ccc/one.txt")), "nothing is listed after it")
             let listed = await server.listed
-            #expect(listed == ["", "a", "bb"], "H29: \(listed)")
+            #expect(listed == ["", "a", "bb"], "\(listed)")
         }
 
         // MARK: Fixtures
@@ -1355,8 +1367,9 @@ extension AgentScenarios {
             Data(String(format: "cache/dir-%04d", index).utf8)
         }
 
-        /// The same directory as `find` sees it in its argv: `./name`, never bare, because
-        /// `find` has no portable `--` (`SQ-007`, H6).
+        /// The same directory as `find` sees it in its argv: `./name`, never bare,
+        /// because `find` has no portable `--` and would read a name starting with `-` as
+        /// an option.
         static func argvRoot(_ index: Int) -> String {
             String(format: "./cache/dir-%04d", index)
         }

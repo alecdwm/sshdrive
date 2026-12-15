@@ -188,7 +188,7 @@ fn sweep(options: Options) -> i32 {
 /// `sweep_start`, a line for each hit, an `unreadable` line for each directory the walk
 /// looked at nothing under, once each and in byte order, and `sweep_end` with the number
 /// of hits. What is below such a directory is unknown, not unchanged, and without the
-/// line a reader could not tell the two apart (`SQ-093`).
+/// line a reader could not tell the two apart.
 fn write_sweep(options: &Options, out: &mut impl Write) -> std::io::Result<()> {
     let mut walk_options = walk::SweepOptions::new(&options.root, &options.roots);
     walk_options.since = options.since;
@@ -445,7 +445,7 @@ mod tests {
         assert!(!heartbeat.due());
     }
 
-    // J16: the root set exactly as the agent sends it, on both of its routes.
+    // The root set exactly as the agent sends it, on both of its routes.
 
     /// A scratch tree with a pinned directory and an excluded subtree in it.
     fn pinned_tree(name: &str) -> Temp {
@@ -534,7 +534,7 @@ mod tests {
         assert!(Options::parse(&args).is_err());
     }
 
-    // J23: the `sweep` subcommand names every directory it could not read (SQ-093).
+    // The `sweep` subcommand names every directory it could not read.
 
     /// Under a pinned `docs`, `docs/locked` refuses `readdir` and `docs/nosearch` can be
     /// read and not searched. The sweep writes every hit it could see, then one

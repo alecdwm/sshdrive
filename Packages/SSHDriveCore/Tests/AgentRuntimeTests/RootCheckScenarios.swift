@@ -6,8 +6,8 @@ import Index
 import SFTP
 import Testing
 
-/// Suite L on the agent's side: the canonical-root check every connection makes before it
-/// is used (docs/design/security.md, `RootCheck`).
+/// The canonical-root check every connection makes before it is used
+/// (docs/design/security.md, `RootCheck`).
 extension AgentScenarios {
 
     @Suite struct RootCheckScenarios {
@@ -17,8 +17,8 @@ extension AgentScenarios {
             try harness.indexWriter(locationID: locationID).meta(IndexSchema.MetaKey.remoteRoot)
         }
 
-        /// **L9** - a root swapped for a link to a directory elsewhere stops the location
-        /// at its next connection and disconnects the domain, and nothing is read from the
+        /// A root swapped for a link to a directory elsewhere stops the location at its
+        /// next connection and disconnects the domain, and nothing is read from the
         /// directory the link leads to.
         ///
         /// SFTP `realpath` resolves every link along the path, so the channel the
@@ -28,13 +28,13 @@ extension AgentScenarios {
         /// down unused. Every attempt would resolve the same root, so nothing retries it on
         /// its own; once the root is back, the user's reconnect (`auth`, `debug breaker
         /// --connect`) connects again.
-        @Test func l9ARootSwappedForALinkStopsTheLocation() async {
+        @Test func aRootSwappedForALinkStopsTheLocation() async {
             await ResilienceScenarios.scenario { harness in
                 let id = harness.location.id
                 let root = harness.host.root
                 #expect(
                     try Self.recordedRoot(harness.base, id) == root,
-                    "L9: the first connection records the root")
+                    "the first connection records the root")
 
                 // The connection goes, and while it is down the root is swapped on the
                 // server: `mv data data.real && ln -s /srv/other data`.
@@ -47,25 +47,25 @@ extension AgentScenarios {
 
                 let stopped = try await harness.run(
                     until: { harness.replica.isDisconnected(locationID: id) }, within: 180)
-                #expect(stopped, "L9: the domain was not disconnected")
+                #expect(stopped, "the domain was not disconnected")
                 let sentence = RootCheck.sentence(
                     recorded: root, resolved: "/srv/other", locationName: "nas", remotePath: root)
                 #expect(harness.replica.shownReason(locationID: id) == sentence)
                 let report = await harness.gateReport()
                 #expect(report["state"] as? String == "stopped: rootChanged")
-                #expect(report["lastFailure"] as? String == sentence, "L9: status gives the same sentence")
+                #expect(report["lastFailure"] as? String == sentence, "status gives the same sentence")
 
                 // Nothing was listed or read under the directory the link leads to.
                 let read = harness.host.sftp.requests.filter {
                     ($0.hasPrefix("opendir ") || $0.hasPrefix("open ")) && $0.contains("/srv/other")
                 }
-                #expect(read.isEmpty, "L9: \(read)")
+                #expect(read.isEmpty, "\(read)")
                 #expect(await harness.indexRow("passwd") == nil)
 
                 // Nothing retries it on its own.
                 let attempts = harness.host.attempts.count
                 try await harness.run(for: 40 * 60)
-                #expect(harness.host.attempts.count == attempts, "L9: a moved root was retried")
+                #expect(harness.host.attempts.count == attempts, "a moved root was retried")
                 #expect(harness.replica.isDisconnected(locationID: id))
 
                 // The root is put back, and the user reconnects.
@@ -79,7 +79,7 @@ extension AgentScenarios {
                         return connected && !harness.replica.isDisconnected(locationID: id)
                     },
                     within: 120)
-                #expect(back, "L9: the restored root did not connect")
+                #expect(back, "the restored root did not connect")
                 #expect(try Self.recordedRoot(harness.base, id) == root)
                 let runtime = try await harness.currentRuntime()
                 let names = try await runtime.enumerateItems(
@@ -89,8 +89,8 @@ extension AgentScenarios {
             }
         }
 
-        /// **L10** - a location with no root recorded records it at its first connection,
-        /// and `set remote-path` with the path the location already has takes a root that
+        /// A location with no root recorded records it at its first connection, and
+        /// `set remote-path` with the path the location already has takes a root that
         /// has moved.
         ///
         /// An index from before 0.1.19 holds no root, exactly as a new one does, so the
@@ -99,7 +99,7 @@ extension AgentScenarios {
         /// with a new index, whose first connection records the root as it now resolves.
         /// With the root where it was, the same command changes nothing. A `set` that
         /// points the location at another server keeps the index and forgets its root.
-        @Test func l10TheFirstConnectionRecordsTheRootAndSetTakesAMovedOne() async throws {
+        @Test func theFirstConnectionRecordsTheRootAndSetTakesAMovedOne() async throws {
             let harness = try AgentHarness()
             let resolved = ResolvedRoot("/srv/data")
             harness.launcher.transportFactory = { _ in FakeTransport(root: resolved.value) }
@@ -110,17 +110,17 @@ extension AgentScenarios {
             await harness.quiesceConnects()
             #expect(
                 try Self.recordedRoot(harness, location.id) == "/srv/data",
-                "L10: the first connection records the root")
+                "the first connection records the root")
             #expect(!harness.replica.isDisconnected(locationID: location.id))
 
             let unchanged = try await harness.control(
                 "set", ["name": "nas", "key": "remote-path", "value": "/srv/data"])
-            #expect(unchanged["changed"] as? Bool == false, "L10: an unmoved root takes nothing")
+            #expect(unchanged["changed"] as? Bool == false, "an unmoved root takes nothing")
 
             // The root moves, and the next connection stops.
             resolved.value = "/srv/other"
             let gate = try #require(await harness.manager.gate(locationID: location.id))
-            await gate.drop(reason: "L10")
+            await gate.drop(reason: "the root moved")
             _ = try await harness.control("debug.breaker", ["name": "nas", "connect": "true"])
             await harness.settle { harness.replica.isDisconnected(locationID: location.id) }
             await harness.quiesceConnects()
@@ -133,7 +133,7 @@ extension AgentScenarios {
 
             let taken = try await harness.control(
                 "set", ["name": "nas", "key": "remote-path", "value": "/srv/data"])
-            #expect(taken["changed"] as? Bool == true, "L10: the moved root was not taken")
+            #expect(taken["changed"] as? Bool == true, "the moved root was not taken")
             await harness.quiesceConnects()
             await harness.settle { !harness.replica.isDisconnected(locationID: location.id) }
             #expect(try Self.recordedRoot(harness, location.id) == "/srv/other")
@@ -155,7 +155,8 @@ extension AgentScenarios {
     }
 }
 
-/// What the next connection's root resolves to, which an L10 step changes.
+/// What the next connection's root resolves to.
+/// `theFirstConnectionRecordsTheRootAndSetTakesAMovedOne` changes it between connections.
 private final class ResolvedRoot: @unchecked Sendable {
     private let lock = NSLock()
     private var path: String

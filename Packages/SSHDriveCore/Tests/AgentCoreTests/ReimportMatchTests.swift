@@ -5,8 +5,10 @@ import SFTP
 
 /// `ReimportMatch` (docs/design/writes.md#reimported-items,
 /// docs/design/writes.md#a-name-the-server-already-holds): what a `createItem` does with
-/// what the server holds at its path. Scenarios D17, D20 and D21 run it end to end; this
-/// pins the table.
+/// what the server holds at its path. `aReimportedItemIsTheServersAndAnEditIsKept`,
+/// `aCreateAtANameTheServerHoldsIsTheServersItem` and
+/// `aCreateTheServersItemCannotAnswerGoesBesideIt` run it end to end; this pins
+/// the table.
 final class ReimportMatchTests: XCTestCase {
 
     private func server(

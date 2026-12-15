@@ -511,7 +511,8 @@ extension ChangeDetectionLadder {
     /// What one helper stream's heartbeats say about the Mac's sleep: whether a death of
     /// the stream may be the wrapper giving up on a Mac that slept, which is not a failure
     /// of the tier (docs/design/change-detection.md). The sleep is read off the clocks
-    /// because a dark wake, and the sleep that ends it, deliver no power message (MQ-084).
+    /// because a dark wake, and the sleep that ends it, deliver no power message (measured
+    /// on macOS 27.2, 2026-12-04).
     ///
     /// Gaps are measured between the agent's own heartbeats, because those are what the
     /// wrapper counts, and not from the last byte the helper sent. What the helper wrote

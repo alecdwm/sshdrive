@@ -32,9 +32,9 @@ import XCTest
         /// see it" is the finding: an item with a pending upload and a kept item both come
         /// back `nonEvictable` rather than `unsyncedEdits`, and a directory eviction that
         /// meets a pending child fails as `NSCocoaErrorDomain` 4101 rather than
-        /// `nonEvictableChildren` (`MQ-017`, `MQ-018`, `MQ-019`). Nothing above the seam
-        /// branches on any of them; they travel in the reports `status` and the runbooks
-        /// read, and the quirk table names them as numbers.
+        /// `nonEvictableChildren`. Nothing above the seam branches on any of them; they
+        /// travel in the reports `status` and the runbooks read, and the quirk table names
+        /// them as numbers.
         func testEvictionRefusalCodesAreApples() {
             XCTAssertEqual(
                 MirroredAgentConstants.nonEvictableCode,
@@ -46,8 +46,9 @@ import XCTest
                 MirroredAgentConstants.nonEvictableChildrenCode,
                 NSFileProviderError.Code.nonEvictableChildren.rawValue)
             // 4097 / 4099 / 4101 are Cocoa's XPC trio, and both of the two the agent meets
-            // are in it: the eviction failure of `MQ-019` is a reply it could not read, and
-            // the `add(domain)` report of `MQ-052` is an invalidated connection.
+            // are in it: evicting the parent directory of a pending item fails with a reply
+            // it could not read (4101), and `add(domain)` can report an invalidated
+            // connection (4099) after the call has landed.
             XCTAssertEqual(
                 MirroredAgentConstants.cocoaContentVersionMismatchCode,
                 NSXPCConnectionReplyInvalid)
@@ -58,10 +59,11 @@ import XCTest
 
         // MARK: The domain (docs/design/names-and-attributes.md, docs/design/packaging.md)
 
-        /// `MQ-008`: `supportsSyncingTrash` **defaults to YES**, which is why the adapter
-        /// clears it on every domain it adds. If this ever defaulted to NO the clearing
-        /// would become dead code, and if the property vanished the `.Trash` hang of
-        /// `MQ-009` would come back with nothing to point at.
+        /// `supportsSyncingTrash` **defaults to YES**, which is why the adapter clears it
+        /// on every domain it adds. If this ever defaulted to NO the clearing would
+        /// become dead code, and if the property vanished the `.Trash` hang - the system
+        /// deleting and re-creating the trash about once a second, and `ls -la` of the
+        /// mount never returning - would come back with nothing to point at.
         func testTrashSyncingDefaultsToYes() {
             let domain = NSFileProviderDomain(
                 identifier: NSFileProviderDomainIdentifier(rawValue: "mirror-test"),

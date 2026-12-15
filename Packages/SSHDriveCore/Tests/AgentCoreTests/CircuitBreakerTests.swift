@@ -8,7 +8,7 @@ final class CircuitBreakerTests: XCTestCase {
 
     private func breaker() -> CircuitBreaker { CircuitBreaker(jitter: { $0 }) }
 
-    // MARK: Rule 1 - no path at all
+    // MARK: No path at all
 
     func testNoNetworkPathFailsFastWithoutTouchingAnything() {
         var breaker = self.breaker()
@@ -32,7 +32,7 @@ final class CircuitBreakerTests: XCTestCase {
         XCTAssertEqual(breaker.consecutiveFailures, 0)
     }
 
-    // MARK: Rule 2 - the backoff
+    // MARK: The backoff
 
     func testBackoffDoublesFromTwoSecondsAndCapsAtSixty() {
         var breaker = self.breaker()
@@ -98,7 +98,7 @@ final class CircuitBreakerTests: XCTestCase {
         }
     }
 
-    // MARK: Rule 3 - the bounded wait
+    // MARK: The bounded wait for an attempt in progress
 
     func testCallsWaitForAnAttemptBoundedByItsOwnRemainingDeadline() {
         var breaker = self.breaker()
@@ -150,7 +150,7 @@ final class CircuitBreakerTests: XCTestCase {
         XCTAssertEqual(breaker.backoffCapSeconds, 60)
     }
 
-    // MARK: Rule 4 - what does not go through the breaker at all
+    // MARK: Auth and host-key failures stop the backoff
 
     func testAuthAndHostKeyFailuresStopRatherThanBackOff() {
         for classification in [SSHExitClassification.authenticationFailed, .hostKeyFailed] {
@@ -344,7 +344,7 @@ final class CircuitBreakerTests: XCTestCase {
         XCTAssertTrue(gaps.allSatisfy { $0 >= 60 }, "\(gaps)")
     }
 
-    // MARK: Rule 4 - the screen lock
+    // MARK: A stopped backoff and the screen lock
 
     /// A wake or a path change behind a locked screen would meet whatever refused the
     /// last attempt, and spend the allowance the unlock needs. It makes no attempt and

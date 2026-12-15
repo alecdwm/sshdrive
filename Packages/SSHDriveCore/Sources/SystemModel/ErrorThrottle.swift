@@ -1,13 +1,14 @@
 import Foundation
 
-/// fileproviderd's throttle on a change enumeration that keeps failing (`MQ-005`).
+/// fileproviderd's throttle on a change enumeration that keeps failing.
 ///
-/// This is what `A2` drives. Two points were measured on the same backoff, 2026-09-08:
+/// `testTheServerUnreachableStormDoesNotHappen` in `WorkingSetScenarios` drives it.
+/// Two points were measured on the same backoff, 2026-09-08:
 ///
-/// - on a real install: **27 consecutive errors, next retry 47 minutes** (`count:27`,
-///   `next:'28min45s'` with `last:'-18min9s'`), `error generation: 14`;
-/// - on the VM: **7 consecutive errors, next retry 1 min 34 s** (`count:7`,
-///   `next:'1min34s'`), `error generation: 7`.
+/// - on a real install, macOS 26.6: **27 consecutive errors, next retry 47 minutes**
+///   (`count:27`, `next:'28min45s'` with `last:'-18min9s'`), `error generation: 14`;
+/// - on the VM, macOS 26.4: **7 consecutive errors, next retry 1 min 34 s**
+///   (`count:7`, `next:'1min34s'`), `error generation: 7`.
 ///
 /// A geometric backoff of 30 s x 1.18^n passes through both (95 s at 7, 48.7 min at 27), so
 /// that is the schedule the model applies; the value the catalogue holds at n = 27 is the
@@ -55,15 +56,14 @@ public struct ErrorThrottle: Equatable, Sendable {
     }
 
     /// A change enumeration that answered normally. It stops the count climbing, but it
-    /// does **not** lift a backoff already in place: only `signalErrorResolved` does
-    /// (`MQ-037`), which is why the extension makes that call on its first success after a
-    /// failure.
+    /// does **not** lift a backoff already in place: only `signalErrorResolved` does,
+    /// which is why the extension makes that call on its first success after a failure.
     public mutating func recordSuccess() {
         consecutiveErrors = 0
     }
 
-    /// `signalErrorResolved(.serverUnreachable)`. The one thing that clears the backoff
-    /// (`MQ-037`).
+    /// `signalErrorResolved(.serverUnreachable)`. The one thing that clears
+    /// the backoff.
     public mutating func clear() {
         consecutiveErrors = 0
         nextRetryIn = 0

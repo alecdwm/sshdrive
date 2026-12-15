@@ -135,7 +135,7 @@ public actor LocationRuntime {
 
     /// `sshdrive debug fault <name> --collisions on`: every `createItem` fails
     /// `.filenameCollision`. The agent answers a name the server holds with a conflict
-    /// copy instead (`MQ-014`), so this is how to see what Finder draws for the error.
+    /// copy instead, so this is how to see what Finder draws for the error.
     private var createsCollide = false
 
     /// `sshdrive debug fault <name> --upload-delay MS`: holds every upload between the
@@ -521,9 +521,9 @@ public actor LocationRuntime {
     }
 
     /// The agent's answer to an `item(for:)` the extension's reader handed it. While the
-    /// index is reconciled it refuses, as it refuses every other call: the reader hands every
-    /// call over while `meta.reconciling` is set, and a row the walk has not written yet must
-    /// not read as `.noSuchItem`, which makes the system delete the user's file (`MQ-011`).
+    /// index is reconciled it refuses, as it refuses every other call: the reader hands
+    /// every call over while `meta.reconciling` is set, and a row the walk has not written
+    /// yet must not read as `.noSuchItem`, which makes the system delete the user's file.
     public func snapshot(identifier: String) throws -> SSHDriveItemSnapshot {
         try refuseWhileReconciling()
         guard let row = try index.item(identifier: identifier) else {
@@ -764,10 +764,10 @@ public actor LocationRuntime {
         // writes come back as remote changes and the system re-fetches what it just wrote.
         let dirty = await writer.inFlightPaths()
 
-        // SFTP v3's `readdir` carries attributes but no link target (`SQ-031`), so every
-        // link in the listing costs one `readlink`. The lexical containment check is done
-        // once per link at enumeration time, and this is that once: the answer is stored
-        // on the row and the extension never repeats it.
+        // SFTP v3's `readdir` carries attributes but no link target, so every link in the
+        // listing costs one `readlink`. The lexical containment check is done once per
+        // link at enumeration time, and this is that once: the answer is stored on the
+        // row and the extension never repeats it.
         //
         // They go out **through the transport's window rather than one at a time**: they
         // are independent requests on one channel, the same pipelining a transfer uses.
@@ -985,15 +985,15 @@ public actor LocationRuntime {
         return result
     }
 
-    /// The second question an empty listing asks (`SQ-091`). OpenSSH's `sftp-server`
-    /// `lstat`s every name `readdir` gives it and leaves out each one that fails, so a
-    /// directory the account cannot search lists as empty, with no error, and taken at its
-    /// word that listing deletes every row in it - at once, below the guard's thresholds.
-    /// So an empty listing of a directory the index holds names in `lstat`s one of them.
-    /// Without search permission on the directory that fails `PERMISSION_DENIED` whatever
-    /// the name, and the listing fails with it and keeps every row; so does any failure
-    /// other than `NO_SUCH_FILE`, since the listing could not be checked. A name that is
-    /// gone, or one that is there again, leaves the listing to say what it says.
+    /// The second question an empty listing asks. OpenSSH's `sftp-server` `lstat`s every
+    /// name `readdir` gives it and leaves out each one that fails, so a directory the
+    /// account cannot search lists as empty, with no error, and taken at its word that
+    /// listing deletes every row in it - at once, below the guard's thresholds. So an
+    /// empty listing of a directory the index holds names in `lstat`s one of them. Without
+    /// search permission on the directory that fails `PERMISSION_DENIED` whatever the
+    /// name, and the listing fails with it and keeps every row; so does any failure other
+    /// than `NO_SUCH_FILE`, since the listing could not be checked. A name that is gone,
+    /// or one that is there again, leaves the listing to say what it says.
     private func confirmEmptyListing(of containerRow: IndexItem) async throws {
         // A row that waits for its path names nothing this server was seen to hold.
         guard
@@ -1320,11 +1320,11 @@ public actor LocationRuntime {
     /// back afterwards and the row built from the `lstat` that follows.
     ///
     /// A name the server already holds is settled by `settleCreate` rather than answered
-    /// `.filenameCollision`, which the system retries for ever (`MQ-014`). An ordinary
-    /// create learns of it from its own refusal. One offered with `mayAlreadyExist` -
-    /// every item the system finds on disk after `reimportItems(below:)`, and the
-    /// children of two directories it merges - `lstat`s the path first, since a dataless
-    /// file has nothing to create (docs/design/writes.md#reimported-items).
+    /// `.filenameCollision`, which the system retries for ever. An ordinary create
+    /// learns of it from its own refusal. One offered with `mayAlreadyExist` - every
+    /// item the system finds on disk after `reimportItems(below:)`, and the children of
+    /// two directories it merges - `lstat`s the path first, since a dataless file has
+    /// nothing to create (docs/design/writes.md#reimported-items).
     public func createItem(
         parentIdentifier: String,
         filename: String,
@@ -1781,10 +1781,11 @@ public actor LocationRuntime {
         }
 
         // Every content change comes with its contents, a file emptied to nothing as an
-        // empty one (`MQ-092`). One that arrives without them is refused before anything
-        // reaches the server, a rename made with it included: uploaded as it stands, it
-        // would replace the server's file, or a link, with an empty file. The system
-        // offers the change again (docs/design/writes.md).
+        // empty one (measured on macOS 27.2, 2026-12-09). One that arrives without them
+        // is refused before anything reaches the server, a rename made with it
+        // included: uploaded as it stands, it would replace the server's file, or a
+        // link, with an empty file. The system offers the change again
+        // (docs/design/writes.md).
         if changedFields.contains(.contents), contents == nil {
             Log.agent.error(
                 "\(self.location.id, privacy: .public): modifyItem \(path.description, privacy: .public): a content change came with no contents; refusing it rather than upload an empty file"
@@ -2413,7 +2414,7 @@ public actor LocationRuntime {
     /// After the re-anchor: every item the system holds in the mount and the index does
     /// not is anchored, so the working set reports it deleted. A deletion whose anchor was
     /// pruned before the system read it reaches the system no other way
-    /// (`IndexReconcile.anchorItemsWithoutRows`, `A13`). Answers how many it anchored.
+    /// (`IndexReconcile.anchorItemsWithoutRows`). Answers how many it anchored.
     public func anchorItemsWithoutRows() async -> Int {
         let report = await IndexReconcile.anchorItemsWithoutRows(
             locationID: location.id, writer: index, replica: environment.replica)
@@ -2520,7 +2521,7 @@ public actor LocationRuntime {
 
     /// Whether a download or an upload is running on this location now. Dropping the
     /// connection under one loses it: the system never re-issues a failed
-    /// `fetchContents` (gotcha 59), and an upload's source cannot be replayed.
+    /// `fetchContents`, and an upload's source cannot be replayed.
     public func hasTransferInFlight() async -> Bool {
         if concurrentFetches > 0 { return true }
         return !(await writer.inFlightPaths()).isEmpty
@@ -2610,13 +2611,14 @@ public actor LocationRuntime {
 
     /// `IndexWriter.observeStatements`, reachable from a scenario: the only way to assert
     /// from outside SQLite that a listing is one transaction and that the transaction
-    /// wraps the writes alone (`E2`).
+    /// wraps the writes alone.
     public func observeStatements(_ observer: (@Sendable (_ sql: String, _ depth: Int) -> Void)?) {
         index.observeStatements(observer)
     }
 
-    /// `IndexWriter.observeCompilations`, reachable from a scenario: how `E2`'s cost half
-    /// asserts that a listing compiles a constant number of statements whatever its size.
+    /// `IndexWriter.observeCompilations`, reachable from a scenario: how
+    /// `aLargeListingCompilesAConstantNumberOfStatements` asserts that a listing compiles
+    /// a constant number of statements whatever its size.
     public func observeCompilations(_ observer: (@Sendable (_ sql: String, _ depth: Int) -> Void)?) {
         index.observeCompilations(observer)
     }

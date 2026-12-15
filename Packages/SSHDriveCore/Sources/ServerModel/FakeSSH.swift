@@ -9,41 +9,39 @@ import SSHProcess
 /// control-socket wait - so everything from the option ordering to the exit classification
 /// runs on a box with no server at all.
 ///
-/// What it reproduces, each a row of `docs/quirks/servers.md`:
+/// What it reproduces, each a measured row of `docs/quirks/servers.md`:
 ///
-/// - `SQ-038` OpenSSH's readconf **first-setting-wins** rule, on the command line as in a
-///   config file and with `-p` and `-l` setting `Port` and `User`: writing
-///   `ProxyJump=none` *before* `ProxyCommand=…` discards the ProxyCommand, as OpenSSH
-///   10.2p1 does, and leaves the master resolving the inner hostname itself, and an
-///   option a location brings never outweighs the destination the agent writes ahead of
-///   it.
-/// - `SQ-039` a `ProxyCommand` is percent-expanded **once** before `/bin/sh -c` sees it,
-///   which is why a nested hop's `%h`/`%p` must be doubled per level.
-/// - `SQ-090` `ssh -G` prints the last `ProxyJump` hop as `[user@]host[:port]` and every
-///   hop before it as it was written, so an `ssh://` hop reaches the agent's parser only
-///   from an earlier position.
-/// - `SQ-035` every stderr log line ends **CRLF**.
-/// - `SQ-036` `remote software version …` is printed only at `DEBUG1` and above.
-/// - `SQ-047`/`SQ-060` the askpass prompts, with their exact trailing spaces, and the
+/// - OpenSSH's readconf **first-setting-wins** rule, on the command line as in a config
+///   file and with `-p` and `-l` setting `Port` and `User`: writing `ProxyJump=none`
+///   *before* `ProxyCommand=…` discards the ProxyCommand, as OpenSSH 10.2p1 does, and
+///   leaves the master resolving the inner hostname itself, and an option a location
+///   brings never outweighs the destination the agent writes ahead of it.
+/// - A `ProxyCommand` is percent-expanded **once** before `/bin/sh -c` sees it, which is
+///   why a nested hop's `%h`/`%p` must be doubled per level.
+/// - `ssh -G` prints the last `ProxyJump` hop as `[user@]host[:port]` and every hop
+///   before it as it was written, so an `ssh://` hop reaches the agent's parser only from
+///   an earlier position.
+/// - Every stderr log line ends **CRLF**.
+/// - `remote software version …` is printed only at `DEBUG1` and above.
+/// - The askpass prompts, with their exact trailing spaces (OpenSSH 10.2p1), and the
 ///   host-key question arriving with `SSH_ASKPASS_PROMPT` **unset**.
-/// - `SQ-049` a **changed** host key raises no question: the REMOTE HOST IDENTIFICATION
-///   HAS CHANGED banner, naming the key as `known_hosts` holds it, and an exit.
-/// - `SQ-021`/`SQ-079` `mux_client_request_session: session request failed` for a real
-///   refusal, and `Control socket connect(…): No such file or directory` for a master
-///   that has gone - which must never be cached as a `MaxSessions` budget.
-/// - `SQ-011` exit 255 with **nothing** on stderr when the remote command was killed by a
-///   signal.
-/// - `SQ-012` each session is the leader of a session and process group of its own, as
-///   sshd makes it, so the heartbeat wrapper's last `kill -KILL -$$` takes down a
-///   wrapper that leads it and the channel exits 255 (`SQ-089`). A profile that shares
-///   one group (`SQ-010`) runs its sessions in the stub's, where they lead none.
-/// - `SQ-041` `ControlPersist` is honoured by forking away, so a master run with it set
-///   loses its pid - the reason ours runs `-N` with `ControlPersist=no`.
-/// - `SQ-042` a mux client whose socket is missing **falls back to a direct connection**
-///   unless it carries `-F /dev/null`, `BatchMode=yes` and `ProxyCommand=/usr/bin/false`.
-/// - `SQ-043` a master that finds a socket already at its `ControlPath` prints
-///   `ControlSocket … already exists, disabling multiplexing` and runs with no socket.
-/// - `SQ-044` a master whose socket has gone, and one that has stopped serving it
+/// - A **changed** host key raises no question: the REMOTE HOST IDENTIFICATION HAS
+///   CHANGED banner, naming the key as `known_hosts` holds it, and an exit.
+/// - `mux_client_request_session: session request failed` for a real refusal, and
+///   `Control socket connect(…): No such file or directory` for a master that has gone -
+///   which must never be cached as a `MaxSessions` budget.
+/// - Exit 255 with **nothing** on stderr when the remote command was killed by a signal.
+/// - Each session is the leader of a session and process group of its own, as sshd makes
+///   it, so the heartbeat wrapper's last `kill -KILL -$$` takes down a wrapper that leads
+///   it and the channel exits 255. A profile that shares one group runs its sessions in
+///   the stub's, where they lead none.
+/// - `ControlPersist` is honoured by forking away, so a master run with it set loses its
+///   pid - the reason ours runs `-N` with `ControlPersist=no`.
+/// - A mux client whose socket is missing **falls back to a direct connection** unless it
+///   carries `-F /dev/null`, `BatchMode=yes` and `ProxyCommand=/usr/bin/false`.
+/// - A master that finds a socket already at its `ControlPath` prints `ControlSocket …
+///   already exists, disabling multiplexing` and runs with no socket.
+/// - A master whose socket has gone, and one that has stopped serving it
 ///   (`SSHDRIVE_FAKESSH_MASTER=wedged`), cannot be reached by `-O exit` at all.
 public final class FakeSSH: @unchecked Sendable {
 
@@ -52,9 +50,9 @@ public final class FakeSSH: @unchecked Sendable {
     /// The path to write into `SSHProcess.sshBinaryPath`.
     public let executablePath: String
     public let profile: ServerProfile
-    /// Whether each session runs as the leader of a session and process group of its own
-    /// (`SQ-012`). False for a profile whose sessions share one (`SQ-010`), and on a box
-    /// with no `/usr/bin/perl`, where the stub has no way to make one.
+    /// Whether each session runs as the leader of a session and process group of its
+    /// own. False for a profile whose sessions share one, and on a box with no
+    /// `/usr/bin/perl`, where the stub has no way to make one.
     public let sessionsLeadTheirGroup: Bool
 
     private let state: URL
@@ -69,9 +67,9 @@ public final class FakeSSH: @unchecked Sendable {
         self.profile = profile
         // Eight hex digits, not a UUID string. Control sockets are made **inside** this
         // directory and a `sockaddr_un` path is limited to 104 bytes; macOS's `$TMPDIR` is
-        // about fifty of them on its own, so a 36-character component here would put
-        // every socket path over the limit and the stub would silently fall back to a
-        // plain file that is not a socket at all (`SQ-085`, measured 2026-09-08).
+        // about fifty of them on its own, so a 36-character component here would put every
+        // socket path over the limit and the stub would silently fall back to a plain file
+        // that is not a socket at all (measured 2026-09-08).
         directory = URL(fileURLWithPath: NSTemporaryDirectory())
             .appendingPathComponent("sd-ssh-\(HostTools.shortID())")
         state = directory.appendingPathComponent("state")
@@ -90,7 +88,7 @@ public final class FakeSSH: @unchecked Sendable {
         let sessionShell = directory.appendingPathComponent("session-shell.sh")
         var sessionBody = "#!/bin/sh\n"
         // The channel's real stderr, handed over on fd 4 by `run_session` so that the
-        // stub shell's own job-status report cannot reach it (`SQ-084`).
+        // stub shell's own job-status report cannot reach it.
         sessionBody += "exec 2>&4 4>&-\n"
         for key in ["BASH_ENV", "ZDOTDIR", "PATH"] {
             if let value = shell.environment[key] {
@@ -105,10 +103,10 @@ public final class FakeSSH: @unchecked Sendable {
         try FileManager.default.setAttributes(
             [.posixPermissions: 0o755], ofItemAtPath: sessionShell.path)
 
-        // sshd calls `setsid()` for every session (`SQ-012`). No POSIX shell can do that
-        // for a child and macOS has no `setsid` command, so the stub has Perl, which
-        // both systems ship, call it and then exec the session shell. Whether `sh -s`
-        // then leads the group is the login shell's doing, as on a server (`SQ-089`).
+        // sshd calls `setsid()` for every session. No POSIX shell can do that for a
+        // child and macOS has no `setsid` command, so the stub has Perl, which both
+        // systems ship, call it and then exec the session shell. Whether `sh -s` then
+        // leads the group is the login shell's doing, as on a server.
         let leader = profile.sessionGrouping.isShared ? nil : Self.sessionLeaderInterpreter
         sessionsLeadTheirGroup = leader != nil
 
@@ -126,10 +124,11 @@ public final class FakeSSH: @unchecked Sendable {
             // The collect connection's second pass: a key that lives **only** in the key
             // agent. The first collect pass runs `IdentityAgent=none` and cannot use it,
             // the second can, and that is the whole of what makes a location
-            // `agentDependent`. The stub reads the option off its own argv, so the branch
-            // is decided by the command line the agent built and not by a flag the test
-            // set (inferred from docs/design/secrets.md; the measured half is `SQ-064`, a
-            // server that takes both).
+            // `agentDependent`. The stub reads the option off its own argv, so the
+            // branch is decided by the command line the agent built and not by a flag
+            // the test set (inferred from docs/design/secrets.md; the measured half is
+            // that a server can accept both a key and a password for one account, on
+            // `deb`'s `keypass`).
             "AGENT_ONLY": agentOnlyKey ? "1" : "0",
             // One further prompt this server raises before it authenticates, with its
             // `SSH_ASKPASS_PROMPT` hint. The prompt classification table has three shapes
@@ -138,10 +137,11 @@ public final class FakeSSH: @unchecked Sendable {
             // three are refusals, so a scenario that wants one states it here.
             //
             // Confidence: the prompt *wording* is OpenSSH's own format string, read from
-            // `strings /usr/bin/ssh` and catalogued in `Secrets.AskpassPrompt`
-            // (`SQ-060`'s family); the *refusal* is ours (docs/design/secrets.md).
-            // Neither has been raised against a real FIDO key - a real touch key is
-            // unmodellable (docs/design/testing.md), and this is the modellable half.
+            // `strings /usr/bin/ssh` and catalogued in `Secrets.AskpassPrompt` (the
+            // family of the exact prompt strings measured on OpenSSH 10.2p1); the
+            // *refusal* is ours (docs/design/secrets.md). Neither has been raised
+            // against a real FIDO key - a real touch key is unmodellable
+            // (docs/design/testing.md), and this is the modellable half.
             "EXTRA_PROMPT": extraPrompt ?? "",
             "EXTRA_PROMPT_HINT": extraPromptHint,
             "SESSION_SHELL": sessionShell.path,
@@ -173,9 +173,9 @@ public final class FakeSSH: @unchecked Sendable {
         installedBinaryPath = true
         // ...and tells `ControlSocket` what the kernel will call a running stub. On Linux
         // that is `ssh`, the script's own name; on Darwin it is the interpreter binary's,
-        // because a script has no `p_comm` of its own there (`SQ-082`). Measured once per
-        // process rather than assumed, so a box that answers differently is not silently
-        // read as one that answers `ssh`.
+        // because a script has no `p_comm` of its own there. Measured once per process
+        // rather than assumed, so a box that answers differently is not silently read as
+        // one that answers `ssh`.
         Self.installProcessName()
         installedProcessName = true
     }
@@ -260,12 +260,12 @@ public final class FakeSSH: @unchecked Sendable {
     /// What `p_comm` / `/proc/<pid>/comm` says for a running stub, measured by running a
     /// throwaway script with the stub's own shebang and its own name and asking the kernel.
     ///
-    /// `SQ-082`: Linux takes the short name from the **script**, so this is `ssh`; XNU
-    /// takes it from the **interpreter binary**, so on a Mac it is `dash` or `bash`. There
-    /// is no third option there: macOS launch constraints `SIGKILL` a copy of any system
-    /// shell (ad-hoc re-signed or not), so no binary named `ssh` can be produced to point
-    /// a shebang at. Falls back to `ssh` where nothing can be measured, which fails loudly
-    /// in the scenario rather than passing quietly.
+    /// Linux takes the short name from the **script**, so this is `ssh`; XNU takes it from
+    /// the **interpreter binary**, so on a Mac it is `dash` or `bash`. There is no third
+    /// option there: macOS launch constraints `SIGKILL` a copy of any system shell (ad-hoc
+    /// re-signed or not), so no binary named `ssh` can be produced to point a shebang at.
+    /// Falls back to `ssh` where nothing can be measured, which fails loudly in the
+    /// scenario rather than passing quietly.
     static let stubProcessName: String = measureStubProcessName()
 
     private static func measureStubProcessName() -> String {
@@ -295,12 +295,13 @@ public final class FakeSSH: @unchecked Sendable {
         }
 
         // **Wait until the script is running, then read the name.** The read races two
-        // execs on Darwin (`SQ-082`): until the first lands the child still carries this
-        // process's own short name, and macOS's `/bin/sh` is a small launcher that then
-        // re-execs `bash`, so `p_comm` reads `sh` for the first hundred-odd milliseconds
-        // and `bash` from then on. Sampling on a timer got `sh` on a cold first run and
-        // `bash` on every warm one - one character, and every pid-based route of `K4` and
-        // `K6` failed on it.
+        // execs on Darwin: until the first lands the child still carries this process's
+        // own short name, and macOS's `/bin/sh` is a small launcher that then re-execs
+        // `bash`, so `p_comm` reads `sh` for the first hundred-odd milliseconds and
+        // `bash` from then on. Sampling on a timer got `sh` on a cold first run and
+        // `bash` on every warm one - one character, and every pid-based route of the
+        // master-shape scenarios and `testAgentStopTakesEveryMasterByAllThreeRoutes`
+        // failed on it.
         //
         // A byte from the script itself is the one signal that cannot race: `p_comm` only
         // changes at `exec`, and the script cannot have printed until the interpreter that
@@ -327,11 +328,11 @@ public final class FakeSSH: @unchecked Sendable {
 
     /// The password this host asks for, instead of the profile's own.
     ///
-    /// `SQ-063`: two hops of a chain are told apart by the **argv of the asking `ssh`**,
-    /// never by the prompt text, and the testbed proved it with two bastions carrying
-    /// deliberately *different* passwords. One password per profile could not reproduce
-    /// that, so a host may carry its own here; everything else about the hop is the
-    /// profile's.
+    /// Two hops of a chain are told apart by the **argv of the asking `ssh`**, never
+    /// by the prompt text, and the testbed proved it with two bastions carrying
+    /// deliberately *different* passwords. One password per profile could not
+    /// reproduce that, so a host may carry its own here; everything else about the hop
+    /// is the profile's.
     public func setPassword(_ password: String, forHost host: String) throws {
         let directory = state.appendingPathComponent("pw")
         try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
@@ -363,8 +364,7 @@ public final class FakeSSH: @unchecked Sendable {
         /// No key for the host: the fingerprint question, and a refusal unless it is
         /// answered yes.
         case unknown
-        /// Another key for the host: no question at all, the banner and an exit
-        /// (`SQ-049`).
+        /// Another key for the host: no question at all, the banner and an exit.
         case changed
     }
 
@@ -396,8 +396,8 @@ public final class FakeSSH: @unchecked Sendable {
         lines("argv.log").map { $0.components(separatedBy: "\u{1}") }
     }
 
-    /// The `ProxyCommand` each master actually ran, after one round of percent expansion
-    /// (`SQ-039`), or an empty list where readconf discarded it (`SQ-038`).
+    /// The `ProxyCommand` each master actually ran, after one round of percent
+    /// expansion, or an empty list where readconf discarded it.
     public var proxyCommandsRun: [String] { lines("proxy.log") }
 
     /// The argv of every `ProxyJump` hop the chain actually invoked, innermost last.
@@ -406,7 +406,8 @@ public final class FakeSSH: @unchecked Sendable {
     }
 
     /// Every prompt handed to `SSH_ASKPASS`, in order, with its `SSH_ASKPASS_PROMPT` hint
-    /// (empty where `ssh` set none, which is the host-key question's shape - `SQ-047`).
+    /// (empty where `ssh` set none, which is the host-key question's shape: it reaches
+    /// askpass with `SSH_ASKPASS_PROMPT` unset).
     public var askpassPrompts: [(prompt: String, hint: String)] {
         lines("askpass.log").map { line in
             guard let separator = line.range(of: "\u{1}") else { return (line, "") }
@@ -430,14 +431,14 @@ public final class FakeSSH: @unchecked Sendable {
         }
     }
 
-    /// The pid of every master this stub ended on a **signal** rather than on an exit
-    /// request, so a scenario can say which of the three shutdown routes took which
-    /// master (`SQ-043`, `SQ-044`).
+    /// The pid of every master this stub ended on a **signal** rather than on an
+    /// exit request, so a scenario can say which of the three shutdown routes took
+    /// which master.
     public var terminatedPIDs: [pid_t] { lines("terminated.log").compactMap(pid_t.init) }
 
     /// Every mux client that found no socket and made a **direct connection of its own**
-    /// instead of failing (`SQ-042`). The shipping mux options make this list empty; that
-    /// is the whole of what they are for.
+    /// instead of failing. The shipping mux options make this list empty; that is the
+    /// whole of what they are for.
     public var unsupervisedFallbacks: [[String]] {
         lines("fallback.log").map { $0.components(separatedBy: "\u{1}") }
     }
@@ -507,10 +508,11 @@ public final class FakeSSH: @unchecked Sendable {
         """
         #!/bin/sh
         # ServerModel.FakeSSH - the stand-in for /usr/bin/ssh
-        # (docs/design/testing.md). Every branch cites the SQ row it reproduces.
+        # (docs/design/testing.md). Every branch says which measured server behaviour it
+        # reproduces.
         . \(singleQuoted(configurationPath))
 
-        say() { printf '%s\\r\\n' "$1" >&2; }   # SQ-035: every stderr line ends CRLF.
+        say() { printf '%s\\r\\n' "$1" >&2; }   # every stderr line ends CRLF, as ssh's do
 
         # Record the argv, arguments separated by \\001, so a test can assert the command
         # line as *executed* and not merely as assembled.
@@ -521,7 +523,7 @@ public final class FakeSSH: @unchecked Sendable {
         printf '%s\\n' "$__argv" >> "$STATE/argv.log"
 
         # The same argv, argv[0] included, where an askpass can read it **without
-        # /proc**. `SQ-063` says two hops of a chain are told apart by the argv of the
+        # /proc**. Two hops of a chain are told apart by the argv of the
         # asking `ssh` and never by the prompt text, and on macOS that argv comes from
         # `sysctl KERN_PROCARGS2` - which the real `sshdrive-askpass` reads in-process
         # (`Secrets.ProcessAncestry`, already branched per platform) and which no shell
@@ -542,7 +544,7 @@ public final class FakeSSH: @unchecked Sendable {
         ctl=""
         control_command=""
         proxy_command=""
-        proxy_set=0          # SQ-038: readconf takes the FIRST setting of the field.
+        proxy_set=0          # readconf takes the FIRST setting of the field.
         log_level=ERROR
         port=22
         host=""
@@ -556,14 +558,14 @@ public final class FakeSSH: @unchecked Sendable {
         session_user=""
         command_words=""
         seen_host=0
-        config_file=""       # SQ-042: `-F /dev/null` is one of the three mux guards.
+        config_file=""       # `-F /dev/null` is one of the three mux guards.
         batch_mode=no
         false_proxy=0
         other_keys=""        # every other `-o` keyword, `/`-delimited, as written
         other_options=""     # and its first value, `keyword value` lines \\001-separated
-        set_keys=""          # SQ-038: the keywords set so far, `/`-delimited
+        set_keys=""          # the keywords set so far, `/`-delimited
 
-        # SQ-038: `ssh` keeps the first value it is given for a keyword, and `-p` and `-l`
+        # `ssh` keeps the first value it is given for a keyword, and `-p` and `-l`
         # set `Port` and `User`. True the first time a keyword is set, false after.
         __first_set() {
           case "$set_keys" in */"$1"/*) return 1 ;; esac
@@ -598,12 +600,12 @@ public final class FakeSSH: @unchecked Sendable {
                 # which is exactly why the keychain key is built from the `ssh -G`
                 # resolution and never parsed out of the prompt text.
                 HostKeyAlias) __first_set HostKeyAlias && host_key_alias="$__v" ;;
-                # SQ-038: readconf keeps the first setting of a keyword, so a `HostName=`
+                # readconf keeps the first setting of a keyword, so a `HostName=`
                 # in the location's options takes the alias's place in every resolution.
                 HostName) [ -z "$host_name" ] && host_name="$__v" ;;
                 IdentityAgent) __first_set IdentityAgent && identity_agent="$__v" ;;
                 IdentityFile) identity_files="$identity_files$(printf '\\001')$__v" ;;
-                # SQ-038: ProxyCommand and ProxyJump write the same field, and readconf
+                # ProxyCommand and ProxyJump write the same field, and readconf
                 # keeps the first setting of it. `ProxyJump=none` written first therefore
                 # marks the field set and the ProxyCommand after it is DISCARDED.
                 ProxyCommand)
@@ -616,7 +618,7 @@ public final class FakeSSH: @unchecked Sendable {
                     [ "$__v" = none ] || proxy_command="ssh -W %h:%p $__v"
                   fi ;;
                 # Every other keyword reaches `-G` as it was given, and readconf keeps the
-                # first setting of each (SQ-038).
+                # first setting of each.
                 *)
                   case "$other_keys" in
                     */"$__k"/*) ;;
@@ -648,13 +650,13 @@ public final class FakeSSH: @unchecked Sendable {
         # `ssh -G`'s `hostname`: a `HostName=` option, or what the alias the user typed
         # resolves to. A keychain password is keyed on **this**, never on the alias.
         resolved_host=${host_name:-$(table alias "$host" "$host")}
-        # SQ-063: the password is the asking host's own, so two hops of one chain really
+        # The password is the asking host's own, so two hops of one chain really
         # can carry different ones.
         host_password=$(table pw "$resolved_host" "$PASSWORD")
 
         __mark=$(printf '\\001')
         expand_proxy() {
-          # SQ-039: ssh percent-expands the WHOLE ProxyCommand before /bin/sh -c sees it,
+          # ssh percent-expands the WHOLE ProxyCommand before /bin/sh -c sees it,
           # including a nested hop's own %h/%p - ONE pass, with %% held aside first. Doing
           # the %% last would expand a nested hop's marker too, which is the bug this
           # reproduces rather than papers over.
@@ -688,7 +690,7 @@ public final class FakeSSH: @unchecked Sendable {
           __hostkey=known
           [ "$HOST_KEY_KNOWN" = 1 ] || __hostkey=unknown
           [ -f "$STATE/hostkey" ] && __hostkey=$(cat "$STATE/hostkey")
-          # SQ-049: a *changed* key raises no prompt at all, under `ask` as under `yes`.
+          # A *changed* key raises no prompt at all, under `ask` as under `yes`.
           # `warn_changed_key`'s banner, then the key as `known_hosts` holds it:
           # `HostKeyAlias` where the config sets one, `[host]:port` off port 22.
           if [ "$__hostkey" = changed ]; then
@@ -712,7 +714,7 @@ public final class FakeSSH: @unchecked Sendable {
           # `ask` raises the fingerprint question for an unknown host, and only for an
           # unknown one.
           if [ "$__hostkey" = unknown ]; then
-            # SQ-047: the host-key question reaches askpass with SSH_ASKPASS_PROMPT UNSET,
+            # The host-key question reaches askpass with SSH_ASKPASS_PROMPT UNSET,
             # exactly like a password. Classifying on the hint would answer a stored
             # password to "Are you sure you want to continue connecting".
             # Built with printf rather than written out, because the newlines are the
@@ -726,8 +728,8 @@ public final class FakeSSH: @unchecked Sendable {
           fi
 
           # A server that accepts a key needs no prompt at all - including the `none`
-          # method a Tailscale node authenticates with, where the tailnet ACL is the auth
-          # (SQ-061). SQ-064: a server may accept BOTH, which is the branch the two-pass
+          # method a Tailscale node authenticates with, where the tailnet ACL is the auth.
+          # A server may accept BOTH, which is the branch the two-pass
           # collect connection exists for; the key wins there, exactly as ssh tries it
           # first.
           __key="$ACCEPTS_KEY"
@@ -743,10 +745,10 @@ public final class FakeSSH: @unchecked Sendable {
           if [ "$__ok" = 0 ] && [ -n "$host_password" ]; then
             __prompt_host="${host_key_alias:-$resolved_host}"
             if [ "$KBDINT" = 1 ]; then
-              # SQ-062: keyboard-interactive is `(<user>@<host>) Password: `.
+              # keyboard-interactive is `(<user>@<host>) Password: `.
               __a=$(ask "(${session_user:-${USER:-alec}}@$__prompt_host) Password: " "")
             else
-              # SQ-060: `<user>@<host>'s password: `, trailing space included.
+              # `<user>@<host>'s password: `, trailing space included.
               __a=$(ask "${session_user:-${USER:-alec}}@$__prompt_host's password: " "")
             fi
             # What reached the server, an empty answer included: the login a server's
@@ -755,7 +757,7 @@ public final class FakeSSH: @unchecked Sendable {
             [ "$__a" = "$host_password" ] && __ok=1
           fi
           if [ "$__ok" = 0 ]; then
-            # SQ-052: the same bare sentence for a wrong password, a missing key agent, a
+            # The same bare sentence for a wrong password, a missing key agent, a
             # dead one and a locked one.
             say "Permission denied (publickey,password)."
             return 1
@@ -766,11 +768,11 @@ public final class FakeSSH: @unchecked Sendable {
         # A ProxyJump hop `ssh` built itself, or one of ours. It runs its own inner
         # ProxyCommand first - the next hop down - and then records the target it was
         # given. Hop 1 dialling the *destination* instead of hop 2 is exactly what an
-        # unescaped %h:%p produces (SQ-039).
+        # unescaped %h:%p produces.
         #
         # `ssh -G -W …` resolves and connects to nothing, so `-G` wins over every other
         # mode. That is what lets the askpass broker resolve a *hop* from the hop's own
-        # argv, which is the only thing that tells two hops apart (`SQ-063`).
+        # argv, which is the only thing that tells two hops apart.
         if [ "$is_hop" = 1 ] && [ "$resolve" = 0 ]; then
           if [ -n "$proxy_command" ] && [ "$proxy_command" != none ]; then
             expanded=$(expand_proxy "$proxy_command")
@@ -780,8 +782,8 @@ public final class FakeSSH: @unchecked Sendable {
           printf '%s\\n' "$__argv" >> "$STATE/hops.log"
           printf '%s\\n' "$hop_target" >> "$STATE/hop-targets.log"
           # A hop authenticates like any other ssh, and its prompt names its own host, so
-          # the agent can tell the hops apart only by the argv the askpass sends it
-          # (`SQ-063`). It gets no control socket: a hop is a `-W` pipe, not a master.
+          # the agent can tell the hops apart only by the argv the askpass sends it.
+          # It gets no control socket: a hop is a `-W` pipe, not a master.
           authenticate || exit 255
           exit 0
         fi
@@ -801,7 +803,7 @@ public final class FakeSSH: @unchecked Sendable {
           printf '%s\\n' "$identity_files" | tr '\\001' '\\n' | while IFS= read -r __f; do
             [ -n "$__f" ] && printf 'identityfile %s\\n' "$__f"
           done
-          # SQ-090: the last hop of a chain is printed `[user@]host[:port]`, and every
+          # The last hop of a chain is printed `[user@]host[:port]`, and every
           # hop before it as it was written. Only the scheme and an empty path come off
           # here; the percent-decoding and the `;` parameters are not modelled.
           __jump=${proxy_jump:-none}
@@ -820,7 +822,7 @@ public final class FakeSSH: @unchecked Sendable {
         fi
 
         # One master per control path, so a scenario can stand several of them up at
-        # once (K6): `-O check` has to name the pid of the master that owns *this*
+        # once: `-O check` has to name the pid of the master that owns *this*
         # socket, not the pid of whichever master started last.
         pid_file() { printf '%s/pid.%s' "$STATE" "$(printf '%s' "$1" | sed 's/[^A-Za-z0-9]/_/g')"; }
 
@@ -832,12 +834,12 @@ public final class FakeSSH: @unchecked Sendable {
                 say "Master running (pid=$__owner)"
                 exit 0
               fi
-              # SQ-079: a dead master says this, and it must never be read as a refusal.
+              # A dead master says this, and it must never be read as a refusal.
               say "Control socket connect($ctl): No such file or directory"
               exit 255 ;;
             exit)
               if [ -e "$ctl" ]; then
-                # SQ-044: the request reaches a master *through*
+                # The request reaches a master *through*
                 # its socket, so it takes only one that is still serving it. A master
                 # that has stopped serving - or one whose socket has already been
                 # unlinked, the branch below - is left running, holding its connection
@@ -856,7 +858,7 @@ public final class FakeSSH: @unchecked Sendable {
           esac
         fi
 
-        # SQ-075: `kill -0` and `pgrep` both count a **zombie** as alive, so a mux client
+        # `kill -0` and `pgrep` both count a **zombie** as alive, so a mux client
         # that has been killed but not yet reaped would hold a session open for ever. The
         # process state is the one to read.
         __alive() {
@@ -867,13 +869,13 @@ public final class FakeSSH: @unchecked Sendable {
         }
 
         run_session() {
-          # SQ-021: MaxSessions counts the master's own session too, so a limit of 2
+          # MaxSessions counts the master's own session too, so a limit of 2
           # leaves exactly one spare beside the metadata channel.
           # Sessions are counted by which of them are still *open*, which is what sshd
           # does. A recorded pid that has gone is a channel that was closed - and a
           # killed mux client runs no cleanup of its own, so an EXIT trap could not be
-          # the bookkeeping here any more than it can be on the server (SQ-069).
-          __open=1                    # the master's own session (SQ-021)
+          # the bookkeeping here any more than it can be on the server.
+          __open=1                    # the master's own session
           if [ -f "$STATE/sessions.log" ]; then
             while IFS= read -r __p; do
               [ -n "$__p" ] || continue
@@ -886,18 +888,18 @@ public final class FakeSSH: @unchecked Sendable {
           fi
           printf '%s\\n' "$$" >> "$STATE/sessions.log"
           if [ -n "$FORCE_COMMAND" ]; then
-            # SQ-013: a ForceCommand internal-sftp account answers with a plain sentence.
+            # A ForceCommand internal-sftp account answers with a plain sentence.
             printf '%s' "$FORCE_SENTENCE"
             exit 1
           fi
           # The channel's own stdin and stdout, handed straight to the account's shell -
-          # no pipeline and no re-splitting of a command line (SQ-015's noise is printed
-          # by the session shell itself, by whichever mechanism was verified to work).
+          # no pipeline and no re-splitting of a command line (the rc files' noise is
+          # printed by the session shell itself, by whichever mechanism was verified to work).
           #
-          # SQ-084: a shell prints a **job-status report** - `Killed`, `Terminated`, `User
+          # A shell prints a **job-status report** - `Killed`, `Terminated`, `User
           # defined signal 1` - on its own stderr when a foreground child dies by a signal,
-          # and that byte is an artifact of this harness: no sshd sends it, and SQ-011 is
-          # precisely the claim that a signal-killed remote command says *nothing*. Only
+          # and that byte is an artifact of this harness: no sshd sends it, and a
+          # signal-killed remote command measurably says *nothing*. Only
           # SIGINT and SIGPIPE are silent, and neither is usable (SIGPIPE is inherited
           # ignored, and SwiftPM leaves SIGINT ignored on Darwin), so the report is
           # suppressed instead: this shell's own stderr goes to /dev/null for the length of
@@ -907,14 +909,14 @@ public final class FakeSSH: @unchecked Sendable {
           # the handover cannot be spelled `"$SESSION_SHELL" 2>&3`.
           exec 4>&2 2>/dev/null
           if [ -n "$SESSION_LEADER" ]; then
-            # SQ-012: the session leads a session and process group of its own.
+            # The session leads a session and process group of its own.
             "$SESSION_LEADER" -MPOSIX -e 'POSIX::setsid(); exec { $ARGV[0] } @ARGV or exit 127' "$SESSION_SHELL"
           else
             "$SESSION_SHELL"
           fi
           __rc=$?
           exec 2>&4 4>&-
-          # SQ-011: a remote command killed by a signal makes ssh return 255 with
+          # A remote command killed by a signal makes ssh return 255 with
           # NOTHING on stderr, indistinguishable at the exit code from a mux error.
           if [ "$__rc" -gt 128 ]; then exit 255; fi
           exit "$__rc"
@@ -922,7 +924,7 @@ public final class FakeSSH: @unchecked Sendable {
 
         if [ "$mode" = mux ] || [ "$mode" = subsystem ]; then
           if [ ! -e "$ctl" ]; then
-            # SQ-042/SQ-079: with -F /dev/null, BatchMode=yes and ProxyCommand=/usr/bin/false
+            # With -F /dev/null, BatchMode=yes and ProxyCommand=/usr/bin/false
             # the client fails here rather than opening a second unsupervised connection.
             if [ "$config_file" = /dev/null ] && [ "$batch_mode" = yes ] && [ "$false_proxy" = 1 ]
             then
@@ -930,7 +932,7 @@ public final class FakeSSH: @unchecked Sendable {
               say "mux_client_hello_exchange: write packet: Broken pipe"
               exit 255
             fi
-            # SQ-042, the other half, and the whole reason those three options are
+            # The other half of the mux guards, and the whole reason those three options are
             # there: `ssh` does NOT fail a session open on a missing socket. It notes
             # it at debug level and makes a **direct connection of its own**, reading
             # the config files and authenticating from scratch - a second, unsupervised
@@ -954,7 +956,7 @@ public final class FakeSSH: @unchecked Sendable {
           printf '%s\\n' "$expanded" >> "$STATE/proxy.log"
           /bin/sh -c "$expanded" </dev/null >/dev/null 2>&1
         elif [ "$proxy_set" = 1 ]; then
-          # The ProxyCommand was discarded by an earlier ProxyJump=none (SQ-038): the
+          # The ProxyCommand was discarded by an earlier ProxyJump=none: the
           # master resolves the inner hostname itself and dies.
           printf 'discarded\\n' >> "$STATE/proxy.log"
           say "ssh: Could not resolve hostname $host: Name or service not known"
@@ -963,7 +965,7 @@ public final class FakeSSH: @unchecked Sendable {
 
         authenticate || exit 255
 
-        # SQ-036: the identification string is printed only at DEBUG1 and above, which is
+        # The identification string is printed only at DEBUG1 and above, which is
         # why the collect connection is the one ssh that can read it.
         case "$log_level" in
           DEBUG*|debug*)
@@ -973,7 +975,7 @@ public final class FakeSSH: @unchecked Sendable {
 
         [ "$AUTH_DELAY" -gt 0 ] && sleep "$AUTH_DELAY"
 
-        # SQ-043: a master that finds a socket already at its ControlPath does not fail
+        # A master that finds a socket already at its ControlPath does not fail
         # and does not take it over. It says so once, on stderr, and then runs with NO
         # socket at all - authenticated, holding the connection, and invisible to any
         # sweep that goes by sockets. A restarted location really can hold two of these.
@@ -983,7 +985,7 @@ public final class FakeSSH: @unchecked Sendable {
         else
           # The control socket appears only once authentication has succeeded, which is
           # the signal SSHMaster's deadline waits for. A real AF_UNIX socket where python3
-          # can make one, so ControlSocket's S_IFSOCK check (SQ-074) sees what it expects.
+          # can make one, so ControlSocket's S_IFSOCK check sees what it expects.
           if command -v python3 >/dev/null 2>&1; then
             python3 -c 'import socket,sys; s = socket.socket(socket.AF_UNIX); s.bind(sys.argv[1]); s.listen(1)' "$ctl" 2>/dev/null || : > "$ctl"
           else
@@ -998,7 +1000,7 @@ public final class FakeSSH: @unchecked Sendable {
         fi
 
         if [ "$control_persist" != no ]; then
-          # SQ-041: with ControlPersist set ssh forks away and the agent loses the pid,
+          # With ControlPersist set ssh forks away and the agent loses the pid,
           # the stderr and the exit signal - even under -N.
           ( trap '' TERM; while [ -e "$ctl" ]; do sleep 1; done ) &
           exit 0
@@ -1006,13 +1008,13 @@ public final class FakeSSH: @unchecked Sendable {
 
         # How this master ends, and it is deliberately NOT "when its socket file goes".
         # A real `ssh -N` does not watch that path: unlinking it makes the master
-        # unreachable and leaves it running for ever (SQ-044), which is the failure the
+        # unreachable and leaves it running for ever, which is the failure the
         # sweep's kill exists for. So the lifetime hangs on a file only the master and a
         # served `-O exit` know about, and three shapes fall out of it:
         #   - serving its socket: `-O exit` removes the live file and the master goes;
-        #   - wedged, or with no socket at all (SQ-043): nothing removes it, so the
+        #   - wedged, or with no socket at all: nothing removes it, so the
         #     master survives every exit request and only a signal ends it;
-        #   - socket unlinked from outside (SQ-044): likewise.
+        #   - socket unlinked from outside: likewise.
         # A master taken by a signal records itself, so a scenario can say which of the
         # three routes above actually took which master.
         : > "$STATE/live.$$"

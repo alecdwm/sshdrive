@@ -51,19 +51,20 @@ public final class ResilienceHarness: @unchecked Sendable {
     private var _unsettledSteps = 0
     private var probeCounter = 0
     /// Journal entries at or past this index are the scenario's; the ones before are the
-    /// seeding, and the C3 probes are taken out by name.
+    /// seeding, and the helper check's probe files are taken out by name.
     private var journalStart = 0
 
     /// The longest single advance. Every parked timer fires at its own deadline whatever
     /// this is; the step only bounds how late a timer can fire whose task had not parked
     /// yet when the step was taken, which `settle()` makes rare.
     public var maxStep: Double = 5
-    /// The longest advance while a location is brought up, and while C3 waits for its
-    /// probe file. `settle()` sees no work it has no counter for, and on a loaded machine
-    /// that includes a task waiting for a processor: a settle that ends during such a wait
-    /// moves the clock a step towards deadlines the agent would have met. Two five-second
-    /// steps are the channel probe's ten-second handshake and one is C3's three seconds;
-    /// in these steps it takes ten and twelve such settles in a row.
+    /// The longest advance while a location is brought up, and while the helper check
+    /// waits for its probe file. `settle()` sees no work it has no counter for, and on a
+    /// loaded machine that includes a task waiting for a processor: a settle that ends
+    /// during such a wait moves the clock a step towards deadlines the agent would have
+    /// met. Two five-second steps are the channel probe's ten-second handshake and one is
+    /// the helper check's three seconds; in these steps it takes ten and twelve such
+    /// settles in a row.
     static let connectStep: Double = 1
     static let deliveryStep: Double = 0.25
     /// Consecutive quiet windows (`quietWindowNanoseconds` of real time each, with
@@ -79,8 +80,8 @@ public final class ResilienceHarness: @unchecked Sendable {
     public let log = LogCapture()
     private let statements = Counter()
 
-    /// The prefix of the files `converged()` writes for C3.
-    public static let probePrefix = ".resilience-c3-"
+    /// The prefix of the probe files `converged()` writes for the helper check.
+    public static let probePrefix = ".resilience-probe-"
 
     public var manager: DomainManager { lock.withLock { _manager } }
     public var location: Location {
@@ -400,8 +401,9 @@ public final class ResilienceHarness: @unchecked Sendable {
     }
 
     /// The Mac sleeps for `seconds` with no power message on either side - the way it goes
-    /// in and out of a dark wake (MQ-084) - over connections that are left as they were:
-    /// `passTimeAsleep` with no `sleepMac` before it and no `wakeMac` after.
+    /// in and out of a dark wake (measured on macOS 27.2, 2026-12-04) - over connections
+    /// that are left as they were: `passTimeAsleep` with no `sleepMac` before it and no
+    /// `wakeMac` after.
     public func sleepUnannounced(for seconds: Double) {
         passTimeAsleep(seconds)
     }
@@ -482,11 +484,26 @@ public final class ResilienceHarness: @unchecked Sendable {
         }
     }
 
-    /// C1-C8 of the resilience catalogue, as a list of sentences; empty means converged.
+    /// The convergence checks, as a list of sentences; empty means converged. Each
+    /// sentence starts with the name of the check that failed:
     ///
-    /// C3 changes the server: it writes a probe file into a watched directory, runs up to
-    /// three virtual seconds for it to reach the index through a helper event, then
-    /// deletes it and waits for that too.
+    /// - `connection:` the gate is connected and the breaker is not stopped;
+    /// - `tier:` the tier is the best the server supports, with no permanent downgrade
+    ///   in force;
+    /// - `helper:` exactly one helper runs, and a file written on the server reaches the
+    ///   index through a helper event within 3 s, with no sweep;
+    /// - `index:` every change made on the server during the fault is in the index;
+    /// - `resolved signal:` `signalErrorResolved` was sent after the last connect;
+    /// - `capabilities:` `capabilities.json` holds the server's true channel budget
+    ///   and probe;
+    /// - `sessions:` one master, holding the SFTP sessions its budget allows and one exec
+    ///   session for the helper, and never two helpers on one connection;
+    /// - `effort:` connect attempts stayed within the effort bound, and none were made
+    ///   once connected.
+    ///
+    /// The helper check changes the server: it writes a probe file into a watched
+    /// directory, runs up to three virtual seconds for it to reach the index through a
+    /// helper event, then deletes it and waits for that too.
     public func converged(effort: Effort = Effort(), requireResolvedSignal: Bool = true) async
         -> [String]
     {
@@ -495,21 +512,21 @@ public final class ResilienceHarness: @unchecked Sendable {
         let status = await detectorStatus()
         let gate = await gateReport()
 
-        // C1
+        // connection
         if gate["connected"] as? Bool != true {
             violations.append(
-                "C1: the gate is not connected (\(gate["state"] ?? "?"); last failure: \(gate["lastFailure"] ?? "none"))")
+                "connection: the gate is not connected (\(gate["state"] ?? "?"); last failure: \(gate["lastFailure"] ?? "none"))")
         }
         if gate["stopped"] as? Bool == true {
-            violations.append("C1: the breaker is stopped (\(gate["lastClassification"] ?? "?"))")
+            violations.append("connection: the breaker is stopped (\(gate["lastClassification"] ?? "?"))")
         }
 
-        // C2
+        // tier
         let expected = expectedTier
         let tier = status["tier"] as? String ?? "?"
         if tier != expected.rawValue {
             violations.append(
-                "C2: the tier is \(tier), the server supports \(expected.rawValue) (note: \(status["note"] ?? "none"))")
+                "tier: the tier is \(tier), the server supports \(expected.rawValue) (note: \(status["note"] ?? "none"))")
         }
         if expected == .helper {
             let permanent = (status["downgrades"] as? [[String: Any]] ?? []).filter {
@@ -517,19 +534,19 @@ public final class ResilienceHarness: @unchecked Sendable {
             }
             for downgrade in permanent {
                 violations.append(
-                    "C2: a permanent downgrade is in force against a server that can run the helper: \(downgrade["reason"] ?? "?")")
+                    "tier: a permanent downgrade is in force against a server that can run the helper: \(downgrade["reason"] ?? "?")")
             }
         }
 
-        // C3
+        // helper
         if expected == .helper {
             violations += await checkHelperDelivers(status: status)
         }
 
-        // C4
+        // index
         violations += await checkJournalInIndex()
 
-        // C5
+        // resolved signal
         // On the monotonic clock: a scenario that jumps the Mac's wall clock back would
         // otherwise put a signal sent after the connect before it.
         if requireResolvedSignal, let lastConnect = launcher.connectedUptimes.last {
@@ -539,31 +556,31 @@ public final class ResilienceHarness: @unchecked Sendable {
             }
             if !sent.contains(where: { $0 >= lastConnect }) {
                 violations.append(
-                    "C5: no signalErrorResolved after the last connect (uptime \(lastConnect)); sent at uptimes \(sent)")
+                    "resolved signal: no signalErrorResolved after the last connect (uptime \(lastConnect)); sent at uptimes \(sent)")
             }
         }
 
-        // C6
+        // capabilities
         let budget = expectedBudget
         if let cached = capabilityCache.channelBudget(locationID: locationID) {
             if cached != budget {
                 violations.append(
-                    "C6: the cached channel budget is \(cached.concurrentChannels) channel(s), the server allows \(budget.concurrentChannels)")
+                    "capabilities: the cached channel budget is \(cached.concurrentChannels) channel(s), the server allows \(budget.concurrentChannels)")
             }
         } else {
-            violations.append("C6: there is no trustworthy cached channel budget (missing or suspect)")
+            violations.append("capabilities: there is no trustworthy cached channel budget (missing or suspect)")
         }
         violations += checkCachedProbe()
 
-        // C7
+        // sessions
         violations += checkSessions(budget: budget, tier: expected)
         let peak = host.peakHelpersOnOneConnection
         if peak.count > 1 {
             violations.append(
-                "C7: at one point master \(peak.master) ran \(peak.count) helpers at once")
+                "sessions: at one point master \(peak.master) ran \(peak.count) helpers at once")
         }
 
-        // C8
+        // effort
         violations += checkEffort(effort, connected: gate["connected"] as? Bool == true)
 
         if !host.unrecognisedScripts.isEmpty {
@@ -576,17 +593,17 @@ public final class ResilienceHarness: @unchecked Sendable {
     private func checkHelperDelivers(status: [String: Any]) async -> [String] {
         let helper = status["helper"] as? [String: Any] ?? [:]
         guard helper["state"] as? String == "running" else {
-            return ["C3: the helper stream is not running (\(helper["state"] ?? "no stream"): \(helper["reason"] ?? status["note"] ?? "no reason"))"]
+            return ["helper: the helper stream is not running (\(helper["state"] ?? "no stream"): \(helper["reason"] ?? status["note"] ?? "no reason"))"]
         }
         guard host.runningHelperCount == 1 else {
-            return ["C3: the server runs \(host.runningHelperCount) helper(s), not one (on masters \(host.helperConnections), live \(host.liveMasters.map(\.ordinal)))"]
+            return ["helper: the server runs \(host.runningHelperCount) helper(s), not one (on masters \(host.helperConnections), live \(host.liveMasters.map(\.ordinal)))"]
         }
         guard let runtime = await manager.startedRuntime(locationID: location.id),
             let set = try? await runtime.currentRootSet()
-        else { return ["C3: no runtime"] }
+        else { return ["helper: no runtime"] }
         let watched = set.sweepRoots()
         guard let directory = (watched.shallow + watched.recursive).sorted(by: { $0.count < $1.count }).first
-        else { return ["C3: the root set is empty, so nothing on the server is watched"] }
+        else { return ["helper: the root set is empty, so nothing on the server is watched"] }
 
         probeCounter += 1
         let prefix = String(decoding: directory, as: UTF8.self)
@@ -606,20 +623,20 @@ public final class ResilienceHarness: @unchecked Sendable {
         let eventsAfter = (await detectorStatus()["helper"] as? [String: Any])?["events"] as? Int ?? 0
         if !arrived {
             out.append(
-                "C3: \(name) was written on the server and was not in the index 3 s later (helper events \(eventsBefore) -> \(eventsAfter))")
+                "helper: \(name) was written on the server and was not in the index 3 s later (helper events \(eventsBefore) -> \(eventsAfter))")
         } else {
             if eventsAfter <= eventsBefore {
-                out.append("C3: \(name) reached the index without a helper event")
+                out.append("helper: \(name) reached the index without a helper event")
             }
             if host.sweepCount != sweepsBefore {
-                out.append("C3: \(name) reached the index through a sweep, not a helper event")
+                out.append("helper: \(name) reached the index through a sweep, not a helper event")
             }
         }
         host.delete(name)
         let gone = (try? await run(
             until: { [self] in await self.indexRow(name) == nil }, within: 3)) ?? false
         if arrived, !gone {
-            out.append("C3: \(name) was deleted on the server and was still in the index 3 s later")
+            out.append("helper: \(name) was deleted on the server and was still in the index 3 s later")
         }
         return out
     }
@@ -629,7 +646,7 @@ public final class ResilienceHarness: @unchecked Sendable {
     private func checkJournalInIndex() async -> [String] {
         guard let runtime = await manager.startedRuntime(locationID: location.id),
             let set = try? await runtime.currentRootSet()
-        else { return ["C4: no runtime"] }
+        else { return ["index: no runtime"] }
         let roots = set.sweepRoots()
         // What the helper watches: an exclusion prunes the walk of the recursive root it
         // sits in, so a path whose directory is at or under one is seen only through a
@@ -665,15 +682,15 @@ public final class ResilienceHarness: @unchecked Sendable {
             case (nil, nil):
                 continue
             case (nil, .some):
-                out.append("C4: \(path) is gone from the server and still in the index")
+                out.append("index: \(path) is gone from the server and still in the index")
             case (.some, nil):
-                out.append("C4: \(path) is on the server and not in the index")
+                out.append("index: \(path) is on the server and not in the index")
             case let (.some(node), .some(row)):
                 if node.type == .file,
                     row.size != Int64(node.contents.count) || row.mtime != node.mtime
                 {
                     out.append(
-                        "C4: \(path) is \(node.contents.count) bytes at \(node.mtime) on the server and \(row.size) bytes at \(row.mtime) in the index")
+                        "index: \(path) is \(node.contents.count) bytes at \(node.mtime) on the server and \(row.size) bytes at \(row.mtime) in the index")
                 }
             }
         }
@@ -682,25 +699,25 @@ public final class ResilienceHarness: @unchecked Sendable {
 
     private func checkCachedProbe() -> [String] {
         guard let cached = capabilityCache.probe(locationID: location.id)?.probe else {
-            return ["C6: capabilities.json holds no probe"]
+            return ["capabilities: capabilities.json holds no probe"]
         }
         let profile = host.profile
         var out: [String] = []
         if cached.hasShellAccess != profile.hasShellAccess {
             out.append(
-                "C6: capabilities.json says shell access \(cached.hasShellAccess) (\(cached.failure)), the server says \(profile.hasShellAccess)")
+                "capabilities: capabilities.json says shell access \(cached.hasShellAccess) (\(cached.failure)), the server says \(profile.hasShellAccess)")
         }
         guard profile.hasShellAccess, host.maxSessions >= 2 else { return out }
         if cached.uname != profile.unameSM {
-            out.append("C6: capabilities.json says uname '\(cached.uname)', the server says '\(profile.unameSM)'")
+            out.append("capabilities: capabilities.json says uname '\(cached.uname)', the server says '\(profile.unameSM)'")
         }
         let wantCache = host.cacheDirectoryState == .exec ? host.cacheDirectory : ""
         if cached.cacheDirectory != wantCache {
             out.append(
-                "C6: capabilities.json says the cache directory is '\(cached.cacheDirectory)' (\(cached.cacheNote)), the server's is '\(wantCache)'")
+                "capabilities: capabilities.json says the cache directory is '\(cached.cacheDirectory)' (\(cached.cacheNote)), the server's is '\(wantCache)'")
         }
         if cached.findTakesCmin != profile.findFlavour.takesCmin {
-            out.append("C6: capabilities.json says -cmin \(cached.findTakesCmin), the server's find says \(profile.findFlavour.takesCmin)")
+            out.append("capabilities: capabilities.json says -cmin \(cached.findTakesCmin), the server's find says \(profile.findFlavour.takesCmin)")
         }
         return out
     }
@@ -709,7 +726,7 @@ public final class ResilienceHarness: @unchecked Sendable {
         let live = host.liveMasters
         var out: [String] = []
         if live.count != 1 {
-            out.append("C7: the server holds \(live.count) live connection(s), not one")
+            out.append("sessions: the server holds \(live.count) live connection(s), not one")
         }
         for master in live {
             let counts = master.sessionCounts
@@ -717,7 +734,7 @@ public final class ResilienceHarness: @unchecked Sendable {
             let wantExec = tier == .helper ? 1 : 0
             if counts.sftp != wantSFTP || counts.exec != wantExec {
                 out.append(
-                    "C7: connection \(master.ordinal) holds \(counts.sftp) SFTP and \(counts.exec) exec session(s) \(master.openExecKinds.map(\.rawValue)), not \(wantSFTP) and \(wantExec)")
+                    "sessions: connection \(master.ordinal) holds \(counts.sftp) SFTP and \(counts.exec) exec session(s) \(master.openExecKinds.map(\.rawValue)), not \(wantSFTP) and \(wantExec)")
             }
         }
         return out
@@ -730,14 +747,14 @@ public final class ResilienceHarness: @unchecked Sendable {
             attempts.filter { $0.serverAt >= (effort.since ?? -.infinity) })
         if worst > effort.attemptsPerMinute {
             out.append(
-                "C8: \(worst) connect attempts in the minute from \(worstAt), more than \(effort.attemptsPerMinute)")
+                "effort: \(worst) connect attempts in the minute from \(worstAt), more than \(effort.attemptsPerMinute)")
         }
         if connected, let last = attempts.lastIndex(where: \.succeeded), last != attempts.count - 1 {
             out.append(
-                "C8: \(attempts.count - 1 - last) connect attempt(s) after the connection came up")
+                "effort: \(attempts.count - 1 - last) connect attempt(s) after the connection came up")
         }
         if unsettledSteps > 0 {
-            out.append("C8: \(unsettledSteps) step(s) never settled: something is busy without waiting on the clock")
+            out.append("effort: \(unsettledSteps) step(s) never settled: something is busy without waiting on the clock")
         }
         return out
     }

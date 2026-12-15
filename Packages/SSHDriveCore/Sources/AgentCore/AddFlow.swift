@@ -111,9 +111,8 @@ public enum AddFlow {
         /// (docs/design/secrets.md).
         case hostKeyDeclined
         /// The server's key differs from the one `known_hosts` holds, which `ssh` refuses
-        /// without a question (`SQ-049`). Carries the name `known_hosts` holds it under,
-        /// read from `ssh`'s own sentence (`HostKeyAdvice.changedKeyName`), when that was
-        /// there.
+        /// without a question. Carries the name `known_hosts` holds it under, read from
+        /// `ssh`'s own sentence (`HostKeyAdvice.changedKeyName`), when that was there.
         case hostKeyChanged(knownHostsName: String?)
         case authenticationFailed(String)
         case transport(String)
@@ -299,7 +298,7 @@ public enum AddFlow {
     }
 
     /// A changed key is told from a declined question by `ssh`'s banner, since it raises
-    /// no question at all (`SQ-049`).
+    /// no question at all.
     static func hostKeyFailure(_ result: AttemptResult) -> Failure {
         guard HostKeyAdvice.isChangedKey(result.stderr) else { return .hostKeyDeclined }
         return .hostKeyChanged(knownHostsName: HostKeyAdvice.changedKeyName(in: result.stderr))

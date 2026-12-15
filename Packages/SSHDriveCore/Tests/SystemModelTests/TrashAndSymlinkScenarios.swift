@@ -4,35 +4,38 @@ import Index
 import ProviderCore
 import SystemModel
 
-/// **Suite B - the trash** and the modellable half of **suite M - symlinks**
-/// (docs/design/testing.md).
+/// **The trash** and the modellable half of **symlinks** (docs/design/testing.md).
 ///
-/// The trash rows are the `.Trash` hang, which made `ls -la` of a mount never return; the
-/// symlink rows describe what the system does with an item served as a link, and what
-/// happens to a link it refuses.
+/// The trash scenarios are about the `.Trash` hang, which made `ls -la` of a mount never
+/// return; the symlink scenarios describe what the system does with an item served as a
+/// link, and what happens to a link it refuses. All of it was measured on macOS 26.4,
+/// 2026-09-04, except that a refused link then waits in the pending set until
+/// `.cannotSynchronize` is signalled resolved, which was measured on macOS
+/// 27.2, 2026-12-08.
 final class TrashAndSymlinkScenarios: XCTestCase {
 
-    // MARK: B1 - the `.Trash` materialize loop
+    // MARK: The `.Trash` materialize loop
 
     /// A fresh domain: the system creates its trash node and asks
     /// `enumerator(for: .trashContainer)`.
     ///
     /// The provider answers `NSCocoaErrorDomain`/`NSFeatureUnsupportedError` and **never**
-    /// `.noSuchItem` (`MQ-010`); the system gives up after two attempts and removes
-    /// `.Trash` from the mount; a `stat` of the mount returns.
-    func testB1_TheTrashIsAnsweredFeatureUnsupportedAndRetiredAfterTwoAttempts() throws {
+    /// `.noSuchItem`; the system gives up after two attempts and removes `.Trash` from the
+    /// mount; a `stat` of the mount returns.
+    func testTheTrashIsAnsweredFeatureUnsupportedAndRetiredAfterTwoAttempts() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
 
         XCTAssertTrue(
             domain.calls.contains(.trashNodeCreated),
-            "MQ-075: the system makes the node itself at add(domain) time")
+            "the system makes the node itself at add(domain) time")
         XCTAssertEqual(domain.trash.asks, 1)
         XCTAssertEqual(domain.trash.lastFailure, .featureUnsupported)
-        XCTAssertNotEqual(domain.trash.lastFailure, .noSuchItem, "MQ-009 is what that would cost")
+        XCTAssertNotEqual(
+            domain.trash.lastFailure, .noSuchItem, "that answer starts a loop that never ends")
 
         harness.system.advance(5)
-        XCTAssertEqual(domain.trash.asks, 2, "MQ-010: two attempts")
+        XCTAssertEqual(domain.trash.asks, 2, "the system gives up after two attempts")
         XCTAssertTrue(domain.trash.retired)
         XCTAssertFalse(domain.trash.existsInMount, "and `.Trash` is gone from the mount")
         XCTAssertTrue(domain.calls.contains(.trashRemovedFromMount))
@@ -45,41 +48,43 @@ final class TrashAndSymlinkScenarios: XCTestCase {
     /// **The bite-proof.** The same domain answering `.noSuchItem`, which is what version
     /// 0.1.0 did.
     ///
-    /// `MQ-009`: the system deletes the trash from disk, fails because the node is its
-    /// own, re-materializes it and asks again about once a second, **for ever** - and
-    /// `ls -la` of the mount never returns. If this ever stops looping, `B1` above has
-    /// stopped testing anything.
-    func testB1_AnsweringNoSuchItemHangsTheMountForEver() throws {
+    /// The system deletes the trash from disk, fails because the node is its own,
+    /// re-materializes it and asks again about once a second, **for ever** - and
+    /// `ls -la` of the mount never returns. If this ever stops looping, the scenario
+    /// above has stopped testing anything.
+    func testAnsweringNoSuchItemHangsTheMountForEver() throws {
         let harness = try ScenarioHarness()
         harness.trashAnswerOverride = .noSuchItem
         let domain = try harness.addDomain()
 
         harness.system.advance(10 * 60)
-        XCTAssertGreaterThan(domain.trash.materializeLoopTurns, 500, "MQ-009: about once a second")
+        XCTAssertGreaterThan(
+            domain.trash.materializeLoopTurns, 500, "the loop turns about once a second")
         XCTAssertFalse(domain.trash.retired, "it never gives up")
         XCTAssertTrue(domain.trash.existsInMount)
         XCTAssertNil(domain.listMountRoot(), "`ls -la` of the mount never returns")
     }
 
-    // MARK: B2 - `supportsSyncingTrash = false` alone is not enough
+    // MARK: `supportsSyncingTrash = false` alone is not enough
 
     /// The domain added with the flag off.
     ///
-    /// `MQ-008`: it defaults to YES and turning it off changes nothing the model can see -
-    /// the trash node is still created and still asked about twice. **The error code is
-    /// what retires it** (`MQ-010`), which is the half of the fix that did the work.
-    func testB2_TheFlagAloneDoesNotStopTheTrashBeingCreatedOrAsked() throws {
+    /// `supportsSyncingTrash` defaults to YES and turning it off changes nothing the model
+    /// can see - the trash node is still created and still asked about twice. **The error
+    /// code is what retires it**, which is the half of the fix that did the work.
+    func testTheFlagAloneDoesNotStopTheTrashBeingCreatedOrAsked() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain(supportsSyncingTrash: false)
 
         XCTAssertFalse(domain.supportsSyncingTrash)
-        XCTAssertTrue(domain.calls.contains(.trashNodeCreated), "MQ-075, flag or no flag")
+        XCTAssertTrue(
+            domain.calls.contains(.trashNodeCreated), "the system makes the node, flag or no flag")
         harness.system.advance(5)
-        XCTAssertEqual(domain.trash.asks, 2, "MQ-008: asked exactly as it would have been")
-        XCTAssertTrue(domain.trash.retired, "MQ-010: and it is the error code that retires it")
+        XCTAssertEqual(domain.trash.asks, 2, "asked exactly as it would have been")
+        XCTAssertTrue(domain.trash.retired, "and it is the error code that retires it")
     }
 
-    // MARK: B3 - a `.Trash` create under the root is refused
+    // MARK: A `.Trash` create under the root is refused
 
     /// `createItem(filename: ".Trash", parent: .rootContainer)`.
     ///
@@ -87,7 +92,7 @@ final class TrashAndSymlinkScenarios: XCTestCase {
     /// server**: with `supportsSyncingTrash = false` the system decides how to handle a
     /// trashing operation, and whatever it decides, it is not a `.Trash` directory of ours
     /// on someone's server (docs/design/names-and-attributes.md).
-    func testB3_ATrashCreateUnderTheRootIsRefusedAndNothingIsSent() throws {
+    func testATrashCreateUnderTheRootIsRefusedAndNothingIsSent() throws {
         let harness = try ScenarioHarness()
         let domain = try harness.addDomain()
 
@@ -103,16 +108,16 @@ final class TrashAndSymlinkScenarios: XCTestCase {
         XCTAssertNil(try harness.writer.item(path: Data(".Trash".utf8)))
     }
 
-    // MARK: M3 - a refused `ln -s` is a sync error
+    // MARK: A refused `ln -s` is a sync error
 
     /// An escaping target created in the mount.
     ///
     /// `ln -s` exits 0 and the system keeps the item locally; the refusal comes back as
-    /// the item's `uploadingError` (`MQ-078`, -2005) with the system's own wording, and
-    /// that message reaches the user only through `sshdrive status`'s sync-error list
+    /// the item's `uploadingError` (-2005) with the system's own wording, and that
+    /// message reaches the user only through `sshdrive status`'s sync-error list
     /// (docs/design/symlinks.md). An in-root relative target, by contrast, reaches
     /// `createItem` with the target **intact**.
-    func testM3_ARefusedLinkSurfacesOnlyAsTheItemsUploadingError() throws {
+    func testARefusedLinkSurfacesOnlyAsTheItemsUploadingError() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("note.txt")
         let domain = try harness.addDomain()
@@ -130,7 +135,8 @@ final class TrashAndSymlinkScenarios: XCTestCase {
 
         for refused in [bad, absolute] {
             let item = try XCTUnwrap(domain.replica.item(refused))
-            XCTAssertEqual(item.uploadingErrorCode, -2005, "MQ-078: and nowhere else")
+            XCTAssertEqual(
+                item.uploadingErrorCode, -2005, "the refusal is the item's uploadingError")
             XCTAssertNotNil(
                 domain.replica.identifier(atPath: item.filename),
                 "the item is still in the mount; `ln -s` exited 0")
@@ -141,18 +147,18 @@ final class TrashAndSymlinkScenarios: XCTestCase {
         XCTAssertFalse(domain.hasPendingWrites, "nor is it re-offered")
         XCTAssertEqual(
             Set(domain.pendingItems.map(\.identifier)), [bad, absolute],
-            "MQ-087, MQ-088: each waits, held, for a .cannotSynchronize signal")
+            "each waits, held, for a .cannotSynchronize signal")
         XCTAssertTrue(domain.pendingItems.allSatisfy { $0.uploadingErrorCode == -2005 })
     }
 
-    // MARK: M4 - what the system makes of a link we serve
+    // MARK: What the system makes of a link we serve
 
-    /// `MQ-076`: the system creates a **real symlink** under CloudStorage for an item
-    /// served as one - `lrwx------`, and `readlink` returns the row's target. `MQ-077`: a
-    /// **dangling** one presents identically - same badge, same Kind, size = the target
-    /// string's length, no broken-link marker - so nothing in the mount distinguishes a
-    /// link whose target is missing, and neither may we.
-    func testM4_ARealSymlinkIsMadeAndADanglingOneIsIndistinguishable() throws {
+    /// The system creates a **real symlink** under CloudStorage for an item served as
+    /// one - `lrwx------`, and `readlink` returns the row's target. A **dangling** one
+    /// presents identically - same badge, same Kind, size = the target string's length,
+    /// no broken-link marker - so nothing in the mount distinguishes a link whose target
+    /// is missing, and neither may we.
+    func testARealSymlinkIsMadeAndADanglingOneIsIndistinguishable() throws {
         let harness = try ScenarioHarness()
         try harness.serverCreates("note.txt")
         let domain = try harness.addDomain()
@@ -170,14 +176,14 @@ final class TrashAndSymlinkScenarios: XCTestCase {
         let danglingItem = try XCTUnwrap(
             domain.replica.item(try XCTUnwrap(domain.replica.identifier(atPath: "dangling"))))
         for item in [liveItem, danglingItem] {
-            XCTAssertTrue(item.isSymlink, "MQ-076: a real link, not a placeholder file")
+            XCTAssertTrue(item.isSymlink, "a real link, not a placeholder file")
             XCTAssertNil(item.uploadingErrorCode)
         }
         XCTAssertEqual(liveItem.symlinkTarget, "note.txt", "readlink returns the row's target")
         XCTAssertEqual(danglingItem.symlinkTarget, "gone.txt")
         XCTAssertEqual(
             danglingItem.size, Int64("gone.txt".utf8.count),
-            "MQ-077: size is the target string's length")
+            "size is the target string's length")
         XCTAssertNil(
             domain.replica.identifier(atPath: "gone.txt"), "and the target really is not there")
     }

@@ -51,7 +51,7 @@ says so when a location is created, and `helper off` disables it per location.
 - It is verified before every launch: by SHA-256 against a hash embedded in the app where the
   server has `sha256sum` or `shasum`, and otherwise by size plus its own `--version` output.
   `--version` prints the SHA-256 the helper computes of its *own executable* at startup, so the
-  fallback is the same check, not a weaker one (gotcha 85).
+  fallback is the same check, not a weaker one.
 - It runs as the SSH user with no elevated rights, from a directory it created with mode 0700 and
   verified it owns.
 - It opens no sockets, writes only to that directory, and exits within a minute of the connection
@@ -122,11 +122,12 @@ autofs share that timed out - still resolves to the same path; the mass-deletion
   opened, and re-`lstat` each directory before descending, so a directory replaced by a symlink
   after it was enumerated is noticed before anything is done inside it.
 - **Every listing re-`lstat`s its own directory first**, because SFTP `opendir` follows a symlink
-  (SQ-030, gotcha 41): a directory swapped for a link to `/etc` would otherwise be read straight
-  through, and every name in `/etc` would get a row. When the answer is no longer `directory`, the
-  row is rewritten from that `lstat`, every row beneath it is deleted, and the container answers
-  `.noSuchItem`, because as a container it no longer exists. That costs one round trip per
-  listing - the trade recursive delete already makes, and cheap beside the `readdir` it guards.
+  ([measured](../quirks/servers.md#opendir-follows-a-symlink)): a directory swapped for a link to
+  `/etc` would otherwise be read straight through, and every name in `/etc` would get a row. When
+  the answer is no longer `directory`, the row is rewritten from that `lstat`, every row beneath
+  it is deleted, and the container answers `.noSuchItem`, because as a container it no longer
+  exists. That costs one round trip per listing - the trade recursive delete already makes, and
+  cheap beside the `readdir` it guards.
 
 ### Server-side tools get the same root
 
@@ -169,8 +170,9 @@ the agent stops writing to it, and ends when the child has ended
 
 ### Output before the sentinel is discarded
 
-rc files print on non-interactive startup in every shell shape (SQ-015), and whatever they write
-lands on stdout ahead of the first byte we care about. So every script begins by printing a random
+rc files print on non-interactive startup in every shell shape
+([measured](../quirks/servers.md#rc-files-print-non-interactively)), and whatever they write lands
+on stdout ahead of the first byte we care about. So every script begins by printing a random
 128-bit sentinel the agent chose for that channel, followed by a NUL, and the agent discards
 everything up to and including it. That read takes the sentinel and nothing after it: whatever
 followed it in the same read goes back to the channel for the script's own reader, byte for byte.
@@ -179,12 +181,12 @@ consume that copy ([change detection](change-detection.md)).
 
 !!! warning "The NUL is printed by a `printf` of its own"
     `printf "\0<sentinel>"` reads the `\0` and the octal digits after it as one character, so a
-    sentinel beginning with a digit silently loses its first bytes and is never found (gotcha 34).
+    sentinel beginning with a digit silently loses its first bytes and is never found.
 
 | What arrives instead of the sentinel | Report |
 |---|---|
 | Nothing by the metadata deadline | "shell output unusable"; the location falls to `poll`, and `status` shows the first bytes received so the user can find the rc file |
-| SFTP `SSH_FXP_VERSION` framing, or the sentence `This service allows sftp connections only.` (a `ForceCommand internal-sftp` account, SQ-013) | "no shell access (ForceCommand)", never unusable shell output |
+| SFTP `SSH_FXP_VERSION` framing, or the sentence `This service allows sftp connections only.` (a `ForceCommand internal-sftp` account, [measured](../quirks/servers.md#force-command-answers-plain-text)) | "no shell access (ForceCommand)", never unusable shell output |
 
 The probe ([capability report](cli.md#capability-report)) runs the same check first, so both cases
 are diagnosed at `add`.
@@ -193,8 +195,9 @@ are diagnosed at `add`.
 
 When the server's `Subsystem sftp` names an external `sftp-server` rather than `internal-sftp`,
 sshd starts it through the login shell too, and rc output lands in front of the SFTP `VERSION`
-reply (SQ-014). `sftp(1)` fails there with "Received message too long"; the [goal](goals.md) is
-that whatever `ssh` reaches, `add` reaches.
+reply ([measured](../quirks/servers.md#noisy-rc-breaks-the-external-sftp-server)). `sftp(1)`
+fails there with "Received message too long"; the [goal](goals.md) is that whatever `ssh`
+reaches, `add` reaches.
 
 - The client checks that the first packet is a `VERSION`. When it is not and exec works, it opens
   the SFTP session on an exec channel instead: a `sh -s` script that prints the sentinel and then
@@ -219,11 +222,11 @@ wrapper reads its heartbeat lines off the same stdin the script arrived on. Left
 sequence, a script longer than the shell's read block still has its tail in the pipe when the
 reader starts; the reader consumes the rest of the script, and the shell then reads a heartbeat
 line as a command. `.` is a POSIX special builtin, so `.` with no argument ends a non-interactive
-shell outright (SQ-019).
+shell outright ([measured](../quirks/servers.md#dot-is-a-special-builtin)).
 
-So every script is a `{ … }` group ending in an `exit` (gotcha 35). A compound command must be
-parsed in full before any of it runs, which forces the shell to read the script to its end before
-the sentinel is printed, and the `exit` stops it ever reading stdin as script again.
+So every script is a `{ … }` group ending in an `exit`. A compound command must be parsed in full
+before any of it runs, which forces the shell to read the script to its end before the sentinel
+is printed, and the `exit` stops it ever reading stdin as script again.
 
 ### Background children never share the script's stdin
 
@@ -231,10 +234,10 @@ the sentinel is printed, and the `exit` stops it ever reading stdin as script ag
 lines and a child cannot swallow them and get itself killed for silence. The helper still needs
 input - its root set and its pings - and only one process may read a pipe, so the wrapper stays
 the reader and relays those lines into a FIFO the helper is given. A server where `mkfifo` fails
-runs the helper `< /dev/null` with its roots on its argv (gotcha 84). A relayed line can find the
-FIFO with no reader, the helper having just exited, and the wrapper ignores `SIGPIPE` once the
-helper is started so that the write fails rather than ending the wrapper before its kill
-(SQ-088).
+runs the helper `< /dev/null` with its roots on its argv. A relayed line can find the FIFO with no
+reader, the helper having just exited, and the wrapper ignores `SIGPIPE` once the helper is
+started so that the write fails rather than ending the wrapper before its kill
+([measured](../quirks/servers.md#write-to-an-unread-fifo-raises-sigpipe)).
 
 ### Output is parsed as bytes
 
@@ -245,8 +248,8 @@ and parsed as bytes, never split on newlines.
 
 Each is checked for the root prefix and built into a `RelativePath` before use.
 
-The helper's deployment is the one exception (gotcha 88). The binary lives in
-`$XDG_CACHE_HOME/sshdrive`, `~/.cache/sshdrive` or `/tmp/sshdrive-<uid>`, outside every location
-root by design, so the SFTP layer admits a second kind of path: an absolute directory the *probe*
-chose, plus one filename component under it, with no `..` and no nesting. Nothing on the File
-Provider path can construct one.
+The helper's deployment is the one exception. The binary lives in `$XDG_CACHE_HOME/sshdrive`,
+`~/.cache/sshdrive` or `/tmp/sshdrive-<uid>`, outside every location root by design, so the
+SFTP layer admits a second kind of path: an absolute directory the *probe* chose, plus one
+filename component under it, with no `..` and no nesting. Nothing on the File Provider path can
+construct one.

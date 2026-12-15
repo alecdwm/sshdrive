@@ -164,7 +164,7 @@ enum IndexReconcile {
     /// anything, and there is no reply from a process that does not exist.
     static let readerCloseSeconds: Double = 20
 
-    // MARK: 1 and 2 - the health check and the restore
+    // MARK: The health check and the restore
 
     /// Called from `LocationRuntime.start()`, before anything is served.
     ///
@@ -197,7 +197,7 @@ enum IndexReconcile {
     /// use the runtime's one `IndexWriter`, whose connection is not safe on two
     /// threads at once. `start()` calls it before the runtime can be reached by
     /// anything else, and the isolation, not that order, is what keeps a call made
-    /// meanwhile off the index (`E12`).
+    /// meanwhile off the index.
     static func recoverIfNeeded(
         locationID: String,
         indexURL: URL,
@@ -587,7 +587,7 @@ enum IndexReconcile {
         }
     }
 
-    // MARK: 3 - the reconcile walk
+    // MARK: The reconcile walk
 
     /// The reconcile walk, on its own, for `sshdrive debug reconcile` and for the
     /// crash-recovery path where the index is fine but the flag was left set.
@@ -607,7 +607,7 @@ enum IndexReconcile {
     /// nor its statement cache may be used from two threads at once. A `nonisolated`
     /// async function runs on the global executor whoever calls it, so without the
     /// parameter the walk would use the writer beside them. With it, nothing else on the
-    /// runtime runs between the walk's own waits for the system (`E12`).
+    /// runtime runs between the walk's own waits for the system.
     ///
     /// `now` is the wall-clock time a row written for a file the system holds the content
     /// of takes as its last fetch.
@@ -657,11 +657,11 @@ enum IndexReconcile {
         // The pending exception. An item the system lists here as waiting for an upload
         // holds a pending edit in its replica file, so its size and mtime are the edit's
         // and not the server's: its content version is left empty and comes back through
-        // its own `modifyItem`. A download the set lists (`MQ-086`) holds the server's
-        // size and mtime like any other replica file and is versioned like one. A nil
-        // answer means there was no manager to ask, which is "no news", never "no
-        // pending items", and the safe reading of no news here is to treat nothing as
-        // pending rather than to leave every version empty.
+        // its own `modifyItem`. A download the set lists (measured on macOS 27.2,
+        // 2026-12-08) holds the server's size and mtime like any other replica file and
+        // is versioned like one. A nil answer means there was no manager to ask, which
+        // is "no news", never "no pending items", and the safe reading of no news here
+        // is to treat nothing as pending rather than to leave every version empty.
         let pending = Set(
             (await replica.pendingItems(locationID: locationID) ?? [])
                 .filter(\.awaitsUpload).map(\.identifier))
@@ -669,9 +669,9 @@ enum IndexReconcile {
         // The files the system holds the content of. The index has no record of when each
         // was fetched, and a row without a last fetch is measured from its mtime alone, so
         // an old file would go at the first eviction pass after the walk: each takes the
-        // walk's time instead and stays one more TTL (`E19`). Only these, because `status`
-        // reads a last fetch as content held when the system has not answered. A nil
-        // answer gives none of them one.
+        // walk's time instead and stays one more TTL. Only these, because `status` reads a
+        // last fetch as content held when the system has not answered. A nil answer gives
+        // none of them one.
         let downloaded = Set(await replica.materializedIdentifiers(locationID: locationID) ?? [])
 
         let rootRow: IndexItem
@@ -876,7 +876,7 @@ enum IndexReconcile {
         }
     }
 
-    // MARK: 4 - the walk after an anchor expiry
+    // MARK: The walk after an anchor expiry
 
     /// What the walk after an anchor expiry did, for its log line.
     struct ExpiryWalkReport: Sendable {
@@ -893,8 +893,7 @@ enum IndexReconcile {
     }
 
     /// After an expiry of the working-set anchor, anchors every item the system holds in
-    /// the mount and the index does not, so the working set reports each one deleted
-    /// (`A13`).
+    /// the mount and the index does not, so the working set reports each one deleted.
     ///
     /// The system learns of a deletion only from the anchor written with it. An expired
     /// anchor is one pruned before the system read it, and the fresh anchor it is handed
@@ -913,9 +912,9 @@ enum IndexReconcile {
     /// It leaves alone an item the pending set lists, read before the walk and again after
     /// it, because a new file waiting for its `createItem` has no row yet and reporting it
     /// deleted would take it from the user; a `.DS_Store`, which the system keeps in the
-    /// mount and never gives the extension (`MQ-046`); and everything, when the pending set
-    /// cannot be read. Each identifier is looked up again in the transaction that anchors
-    /// it, so a `createItem` that finished during the walk is not anchored.
+    /// mount and never gives the extension; and everything, when the pending set cannot be
+    /// read. Each identifier is looked up again in the transaction that anchors it, so a
+    /// `createItem` that finished during the walk is not anchored.
     static func anchorItemsWithoutRows(
         locationID: String,
         writer: IndexWriter,

@@ -110,13 +110,13 @@ final class FakeRemoteHostScenarios: XCTestCase {
         let busybox = try await fakeSweep(host, plan: mmin)
         XCTAssertEqual(
             Set(busybox.hits.map { String(decoding: $0.path, as: UTF8.self) }),
-            [".", "./new.txt"], "-mmin misses the chmod, as SQ-005 says it does")
+            [".", "./new.txt"], "-mmin misses a ctime-only change such as the chmod")
     }
 
-    /// What a sweep cannot read (`SQ-093`): the fake host names the same directories a
-    /// real shell and a real `find` name running the same script on a tree with the same
-    /// modes, reports the same root gone, and prints the same hits around them. Root reads
-    /// every directory whatever its mode, so a run as root skips.
+    /// What a sweep cannot read: the fake host names the same directories a real shell and
+    /// a real `find` name running the same script on a tree with the same modes, reports
+    /// the same root gone, and prints the same hits around them. Root reads every
+    /// directory whatever its mode, so a run as root skips.
     func testTheFakeSweepNamesWhatItCannotReadAsARealFindDoes() async throws {
         if let reason = FakeSSHD.unavailabilityReason(for: .debian) {
             throw XCTSkip(reason)
@@ -170,8 +170,8 @@ final class FakeRemoteHostScenarios: XCTestCase {
                 Set(hits.map { "\(String(decoding: $0.path, as: UTF8.self)) \($0.type ?? "-")" })
             }
             // The fake is a Debian server's `find`, which prints a starting point it cannot
-            // search before it fails to read it. A Mac's BSD `find` (`SQ-081`) reports that
-            // root unreadable and prints nothing for it.
+            // search before it fails to read it. A Mac's BSD `find` reports that root
+            // unreadable and prints nothing for it.
             let unsearchable: Set<String> = HostTools.findFlavour == .gnu ? [] : ["./pins/A -"]
             XCTAssertEqual(
                 hits(fake.hits).subtracting(unsearchable), hits(real.hits), "printf \(printf)")

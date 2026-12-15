@@ -63,8 +63,8 @@ final class RemoteScriptTests: XCTestCase {
         let text = script.text
         XCTAssertTrue(text.contains("} </dev/null &"), "the child never shares the script's stdin")
         XCTAssertTrue(text.contains("__sd_child=$!"))
-        // SIGPIPE is ignored once the child is forked and not before (SQ-088): a relay
-        // write may find no reader, and the child keeps the default disposition.
+        // SIGPIPE is ignored once the child is forked and not before: a relay write
+        // may find no reader, and the child keeps the default disposition.
         let forked = try XCTUnwrap(text.range(of: "__sd_child=$!"))
         let ignored = try XCTUnwrap(text.range(of: "trap '' PIPE"))
         XCTAssertLessThan(forked.upperBound, ignored.lowerBound, "the child is forked first")
@@ -85,8 +85,8 @@ final class RemoteScriptTests: XCTestCase {
         // The group is named `-$$`, never `0`. `0` means "whatever group I am in", and
         // on a Tailscale SSH server, which puts every session in `tailscaled`'s shared
         // group, `kill 0` kills the account's other sessions and the connection under
-        // them (gotcha 100). `-$$` is the same group wherever sshd gave us one, and a
-        // harmless ESRCH where it did not.
+        // them. `-$$` is the same group wherever sshd gave us one, and a harmless
+        // ESRCH where it did not.
         XCTAssertFalse(text.contains("kill -TERM 0"), "never the ambient process group")
         XCTAssertFalse(text.contains("kill -KILL 0"), "never the ambient process group")
         XCTAssertTrue(text.contains("kill -TERM -$$"))
@@ -180,7 +180,8 @@ final class RemoteScriptTests: XCTestCase {
     /// The wrapper ends when its child has: `kill -0` once per heartbeat in both
     /// branches, ahead of the relay write in the `read -t` one, and the watchdog's
     /// heartbeat reader is killed by pid, since on a shared process group the group kill
-    /// does not reach it and it holds the channel's stdout. `J15` runs it on real shells.
+    /// does not reach it and it holds the channel's stdout. The heartbeat scenarios in
+    /// Tests/ServerModelTests/HeartbeatScenarios.swift run it on real shells.
     func testTheWrapperEndsWhenItsChildHas() {
         let script = RemoteScript(
             sentinel: sentinel, body: "exec helper", heartbeat: .standard, stdinRelay: "/tmp/r")
@@ -193,7 +194,9 @@ final class RemoteScriptTests: XCTestCase {
                 "read -r -t 60 __sd_line || break; kill -0 \"$__sd_child\" 2>/dev/null || break; "
                     + "[ \"$__sd_haverelay\" = 1 ] && printf"),
             "the child is checked before the relay write: \(text)")
-        XCTAssertFalse(text.contains(";;"), "gotcha 84: the relay fragment ends in its own `;`")
+        XCTAssertFalse(
+            text.contains(";;"),
+            "the relay fragment ends in its own `;`, and `;;` is a syntax error to dash")
         XCTAssertTrue(text.contains("__sd_reader=$!"), text)
         XCTAssertTrue(
             text.contains("[ -n \"$__sd_reader\" ] && kill -TERM \"$__sd_reader\" 2>/dev/null"), text)

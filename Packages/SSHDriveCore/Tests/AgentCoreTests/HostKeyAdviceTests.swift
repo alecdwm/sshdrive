@@ -7,7 +7,7 @@ import XCTest
 final class HostKeyAdviceTests: XCTestCase {
 
     /// OpenSSH's lines for a changed key (`warn_changed_key`, then `check_host_key`), as a
-    /// master at `LogLevel=ERROR` prints them, every line ending CRLF (`SQ-035`).
+    /// master at `LogLevel=ERROR` prints them, every line ending CRLF.
     static func changedKey(_ name: String) -> String {
         [
             "@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@@",

@@ -4,10 +4,10 @@ import Foundation
 /// eviction and content policy, attributes and names, and the launchd/LaunchServices half.
 ///
 /// Every row here is one entry of that file, and every one of them is read by a rule in
-/// `SystemModel` that cites the same id. Where a behaviour was measured **once** or is an
-/// inference from a single trace, the measurement's `source` says so in as many words and
-/// the rule that reads it carries a `confidence:` comment - the model is allowed to be
-/// uncertain, but not silently.
+/// `SystemModel` keyed on the same constant. Where a behaviour was measured **once** or
+/// is an inference from a single trace, the measurement's `source` says so in as many
+/// words and the rule that reads it carries a `confidence:` comment - the model is
+/// allowed to be uncertain, but not silently.
 extension QuirkTable {
 
     // MARK: Writes, conflicts and saves
@@ -21,7 +21,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 62")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .filenameCollisionRetriedForEver,
@@ -31,7 +31,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 30")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .filenameCollisionRetrySchedule,
@@ -75,7 +75,7 @@ extension QuirkTable {
                     versions: bothVersions,
                     value: .durations([5.50, 10.56, 20.30, 43.03, 79.36, 153.23, 331.30]),
                     source:
-                        "measured 2026-09-04; gotcha 59 (ten minutes of one outage; the model "
+                        "measured 2026-09-04 (ten minutes of one outage; the model "
                         + "doubles past the seventh - confidence: no ceiling was reached)")
             ]),
         Quirk(
@@ -86,7 +86,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 59")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .atomicSaveKeepsTheIdentifier,
@@ -135,7 +135,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 61")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .reimportOffersEachItemAsACreate,
@@ -150,7 +150,7 @@ extension QuirkTable {
                     versions: bothVersions, value: .bool(true),
                     source:
                         "measured on macOS 27.2, 2026-12-09, the reply with no item on a "
-                        + "dataless file alone; gotcha 122 (confidence: neither 26.4 nor 26.6 "
+                        + "dataless file alone (confidence: neither 26.4 nor 26.6 "
                         + "was measured, and the model carries the 27.2 reading on both)")
             ]),
         Quirk(
@@ -189,7 +189,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
                     source:
-                        "measured 2026-09-04; gotcha 49 (the window itself was never measured - "
+                        "measured 2026-09-04 (the window itself was never measured - "
                         + "confidence: the model refuses exactly the first call after a reply, "
                         + "which is what was seen)")
             ]),
@@ -201,7 +201,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 82")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .parentOfAPendingItemFailsOpaquely,
@@ -231,7 +231,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .duration(257),
                     source:
-                        "measured 2026-09-05; gotcha 80 (one file, one reading - confidence: "
+                        "measured 2026-09-05 (one file, one reading - confidence: "
                         + "the model schedules a single advance 257 s after the fetch, which is "
                         + "the one gap measured)")
             ]),
@@ -253,7 +253,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 23")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .systemPutsAllowsEvictingBack,
@@ -304,7 +304,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 25 (reproduced three times)")
+                    source: "measured 2026-09-04 (reproduced three times)")
             ]),
         Quirk(
             id: .eagerOnTheRootDownloadsEverything,
@@ -334,7 +334,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .int(8),
-                    source: "measured 2026-09-04; gotcha 42")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .rootEvictFailsWholeWhileAnythingIsKept,
@@ -345,7 +345,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-05; gotcha 82")
+                    source: "measured 2026-09-05")
             ]),
         Quirk(
             id: .unpinSettleWindow,
@@ -357,7 +357,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .duration(10),
                     source:
-                        "measured 2026-09-05; gotcha 82 (for a single file - confidence: the "
+                        "measured 2026-09-05 (for a single file - confidence: the "
                         + "model takes the upper bound)")
             ]),
         Quirk(
@@ -384,7 +384,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .int(0x10),
-                    source: "measured 2026-09-04; gotchas 26, 51")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .tagsAreWipedOnReDownload,
@@ -439,7 +439,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 52")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .displayNameIsTheBareNickname,
@@ -450,7 +450,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04; gotcha 28")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .addDomainRenamesInPlace,
@@ -470,7 +470,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .int(4099),
-                    source: "measured 2026-09-05; gotcha 95")
+                    source: "measured 2026-09-05")
             ]),
         Quirk(
             id: .finderEntriesFollowIsDownloaded,
@@ -481,7 +481,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04 (screenshots); gotcha 32")
+                    source: "measured 2026-09-04 (screenshots)")
             ]),
         Quirk(
             id: .customActionsAreTopLevelOneOfAPair,
@@ -492,7 +492,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-04 (screenshots); gotcha 32")
+                    source: "measured 2026-09-04 (screenshots)")
             ]),
         Quirk(
             id: .activationRuleBindsFileproviderItems,
@@ -503,7 +503,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .text("fileproviderItems"),
-                    source: "measured 2026-09-04; gotcha 31")
+                    source: "measured 2026-09-04")
             ]),
         Quirk(
             id: .decorationKeysAreTheBareFour,
@@ -514,7 +514,7 @@ extension QuirkTable {
             measurements: [
                 QuirkMeasurement(
                     versions: bothVersions, value: .bool(true),
-                    source: "measured 2026-09-05; gotcha 81")
+                    source: "measured 2026-09-05")
             ]),
         Quirk(
             id: .systemMakesRealSymlinksUnderCloudStorage,
@@ -603,7 +603,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: [.v26_6], value: .bool(true),
                     source:
-                        "measured 2026-09-05; gotcha 99. A quarantined fresh-user install on "
+                        "measured 2026-09-05. A quarantined fresh-user install on "
                         + "26.4 had passed, so the 26.4 column is deliberately the other value - "
                         + "confidence: which half of that difference matters is not claimed"),
                 QuirkMeasurement(
@@ -632,7 +632,7 @@ extension QuirkTable {
                 QuirkMeasurement(
                     versions: bothVersions, value: .duration(10),
                     source:
-                        "measured 2026-09-05; gotcha 93 (five seconds between the commands "
+                        "measured 2026-09-05 (five seconds between the commands "
                         + "worked first time - confidence: the window itself was never measured, "
                         + "only bracketed)")
             ]),
@@ -641,66 +641,173 @@ extension QuirkTable {
 
 extension QuirkID {
     // Writes, conflicts and saves
-    public static let fetchErrorsAreReversible: QuirkID = "MQ-012"
-    public static let filenameCollisionRetriedForEver: QuirkID = "MQ-014"
-    public static let filenameCollisionRetrySchedule: QuirkID = "MQ-014.schedule"
-    public static let finderResolvesCollisionsItself: QuirkID = "MQ-015"
-    public static let queuedWriteRetrySchedule: QuirkID = "MQ-035"
-    public static let noFetchRetry: QuirkID = "MQ-036"
-    public static let walkIsServedFromTheReplica: QuirkID = "MQ-039"
-    public static let disconnectWorksFromTheExtension: QuirkID = "MQ-040"
-    public static let chmodIsFileSystemFlags: QuirkID = "MQ-047"
-    public static let renameIsOneModifyItem: QuirkID = "MQ-048"
-    public static let atomicSaveKeepsTheIdentifier: QuirkID = "MQ-049"
-    public static let pendingEditOnAGoneItemIsReOfferedAsACreate: QuirkID = "MQ-080"
-    public static let reimportOffersEachItemAsACreate: QuirkID = "MQ-089"
-    public static let shouldFetchContentFetchDelay: QuirkID = "MQ-089.fetch"
+
+    /// From `fetchContents`, `.noSuchItem` and `.cannotSynchronize` both leave the
+    /// item in place.
+    public static let fetchErrorsAreReversible: QuirkID = "fetch-errors-are-reversible"
+    /// A `.filenameCollision` from `createItem` is retried for ever with no alert.
+    public static let filenameCollisionRetriedForEver: QuirkID =
+        "filename-collision-retried-for-ever"
+    /// The intervals between those retries: 0 s, 0.04 s, 5 s, 15 s, then doubling.
+    public static let filenameCollisionRetrySchedule: QuirkID =
+        "filename-collision-retried-for-ever.schedule"
+    /// Finder renames a duplicate itself; a name collision made in Finder never
+    /// reaches us.
+    public static let finderResolvesCollisionsItself: QuirkID = "finder-resolves-collisions-itself"
+    /// A queued write is re-offered for ever on a doubling backoff with no ceiling.
+    public static let queuedWriteRetrySchedule: QuirkID = "queued-write-retry-schedule"
+    /// A failed `fetchContents` is never re-issued.
+    public static let noFetchRetry: QuirkID = "no-fetch-retry"
+    /// A `readdir`/`lstat` walk of the mount is answered from the replica alone.
+    public static let walkIsServedFromTheReplica: QuirkID = "walk-is-served-from-the-replica"
+    /// `disconnect(reason:options:)` works from inside the extension, and a relaunch
+    /// lifts it.
+    public static let disconnectWorksFromTheExtension: QuirkID =
+        "disconnect-works-from-the-extension"
+    /// A `chmod` in the mount is one `modifyItem` of `.fileSystemFlags` (`0x100`).
+    public static let chmodIsFileSystemFlags: QuirkID = "chmod-is-file-system-flags"
+    /// A Finder rename is one `modifyItem` of `.filename` (`0x2`).
+    public static let renameIsOneModifyItem: QuirkID = "rename-is-one-modify-item"
+    /// An atomic save is one `modifyItem` on the original item, which keeps
+    /// its identifier.
+    public static let atomicSaveKeepsTheIdentifier: QuirkID = "atomic-save-keeps-the-identifier"
+    /// A pending edit on an item reported deleted comes back as a `createItem`.
+    public static let pendingEditOnAGoneItemIsReOfferedAsACreate: QuirkID =
+        "pending-edit-on-a-gone-item-is-re-offered-as-a-create"
+    /// `reimportItems(below:)` offers everything on disk below the item as creates.
+    public static let reimportOffersEachItemAsACreate: QuirkID =
+        "reimport-offers-each-item-as-a-create"
+    /// How soon a create's reply with `shouldFetchContent` is fetched: within 20 ms.
+    public static let shouldFetchContentFetchDelay: QuirkID =
+        "reimport-offers-each-item-as-a-create.fetch"
 
     // Eviction, content policy and pinning
-    public static let evictAfterAModifyIsRefused: QuirkID = "MQ-017"
-    public static let nonEvictableSaysNothingAboutWhy: QuirkID = "MQ-018"
-    public static let parentOfAPendingItemFailsOpaquely: QuirkID = "MQ-019"
-    public static let evictIsRecursive: QuirkID = "MQ-020"
-    public static let evictionMovesAtime: QuirkID = "MQ-021"
-    public static let atimeIsAdvancedDeferred: QuirkID = "MQ-022"
-    public static let atimeFollowsRelatime: QuirkID = "MQ-023"
-    public static let policyRefusesNotTheCapability: QuirkID = "MQ-024"
-    public static let systemPutsAllowsEvictingBack: QuirkID = "MQ-025"
-    public static let inheritedIsTheNeutralPolicy: QuirkID = "MQ-026"
-    public static let explicitLazyBeatsAnEagerAncestor: QuirkID = "MQ-027"
-    public static let eagerPullsNeverEnumeratedSubfolders: QuirkID = "MQ-028"
-    public static let ancestorsAreNotIngestedFromTheWorkingSet: QuirkID = "MQ-029"
-    public static let eagerOnTheRootDownloadsEverything: QuirkID = "MQ-030"
-    public static let concurrentFetchCeiling: QuirkID = "MQ-031"
-    public static let foregroundOpensAreAllAdmitted: QuirkID = "MQ-032"
-    public static let rootEvictFailsWholeWhileAnythingIsKept: QuirkID = "MQ-033"
-    public static let unpinSettleWindow: QuirkID = "MQ-034"
-    public static let unpinSettleWindowForTheRoot: QuirkID = "MQ-034.root"
+
+    /// An `evictItem` straight after a `modifyItem` reply is refused `-2008`.
+    public static let evictAfterAModifyIsRefused: QuirkID = "evict-after-a-modify-is-refused"
+    /// `-2008` answers both a pending upload and a kept item.
+    public static let nonEvictableSaysNothingAboutWhy: QuirkID =
+        "non-evictable-says-nothing-about-why"
+    /// Evicting the parent of a pending item fails as `NSCocoaErrorDomain` 4101.
+    public static let parentOfAPendingItemFailsOpaquely: QuirkID =
+        "parent-of-a-pending-item-fails-opaquely"
+    /// `evictItem` evicts a directory recursively, the root container included.
+    public static let evictIsRecursive: QuirkID = "evict-is-recursive"
+    /// An eviction moves atime.
+    public static let evictionMovesAtime: QuirkID = "eviction-moves-atime"
+    /// Something in the system advances a materialized file's atime minutes after
+    /// the fetch.
+    public static let atimeIsAdvancedDeferred: QuirkID = "atime-is-advanced-deferred"
+    /// atime follows the `relatime` rule on APFS, and its write is deferred.
+    public static let atimeFollowsRelatime: QuirkID = "atime-follows-relatime"
+    /// An eager `contentPolicy`, inherited or not, refuses an eviction;
+    /// `allowsEvicting` does not.
+    public static let policyRefusesNotTheCapability: QuirkID = "policy-refuses-not-the-capability"
+    /// The system reports `allowsEvicting` from `isDownloaded`, whatever capability
+    /// we serve.
+    public static let systemPutsAllowsEvictingBack: QuirkID = "system-puts-allows-evicting-back"
+    /// `contentPolicy = .inherited` forces nothing.
+    public static let inheritedIsTheNeutralPolicy: QuirkID = "inherited-is-the-neutral-policy"
+    /// An explicit `.downloadLazily` on a child overrides an eager ancestor.
+    public static let explicitLazyBeatsAnEagerAncestor: QuirkID =
+        "explicit-lazy-beats-an-eager-ancestor"
+    /// An eager policy downloads subfolders nothing has ever listed.
+    public static let eagerPullsNeverEnumeratedSubfolders: QuirkID =
+        "eager-pulls-never-enumerated-subfolders"
+    /// Ancestors reported through the working set are not ingested without a lookup
+    /// of the path.
+    public static let ancestorsAreNotIngestedFromTheWorkingSet: QuirkID =
+        "ancestors-are-not-ingested-from-the-working-set"
+    /// An eager policy on the root container downloads the whole location.
+    public static let eagerOnTheRootDownloadsEverything: QuirkID =
+        "eager-on-the-root-downloads-everything"
+    /// At most six `fetchContents` calls are open at once for an eager subtree.
+    public static let concurrentFetchCeiling: QuirkID = "concurrent-fetch-ceiling"
+    /// Files opened at once from a shell all arrive at once, past the
+    /// six-fetch ceiling.
+    public static let foregroundOpensAreAllAdmitted: QuirkID = "foreground-opens-are-all-admitted"
+    /// `evictItem` on the root container fails as a whole while anything under it
+    /// is kept.
+    public static let rootEvictFailsWholeWhileAnythingIsKept: QuirkID =
+        "root-evict-fails-whole-while-anything-is-kept"
+    /// How long after an unpin a file's eviction still fails: 5-10 s, modelled as
+    /// 10 s.
+    public static let unpinSettleWindow: QuirkID = "unpin-settle-window"
+    /// How long after an unpin the root container's eviction still fails: over
+    /// a minute.
+    public static let unpinSettleWindowForTheRoot: QuirkID = "unpin-settle-window.root"
 
     // Attributes, tags, names and the menu
-    public static let tagsArriveAsTagData: QuirkID = "MQ-042"
-    public static let tagsAreWipedOnReDownload: QuirkID = "MQ-043"
-    public static let onlySyncableXattrsReachTheExtension: QuirkID = "MQ-044"
-    public static let xattrsSurviveAnEviction: QuirkID = "MQ-045"
-    public static let dsStoreNeverReachesTheExtension: QuirkID = "MQ-046"
-    public static let displayNameIsTheBareNickname: QuirkID = "MQ-050"
-    public static let addDomainRenamesInPlace: QuirkID = "MQ-051"
-    public static let addDomainMayReport4099AfterLanding: QuirkID = "MQ-052"
-    public static let finderEntriesFollowIsDownloaded: QuirkID = "MQ-053"
-    public static let customActionsAreTopLevelOneOfAPair: QuirkID = "MQ-054"
-    public static let activationRuleBindsFileproviderItems: QuirkID = "MQ-055"
-    public static let decorationKeysAreTheBareFour: QuirkID = "MQ-056"
-    public static let systemMakesRealSymlinksUnderCloudStorage: QuirkID = "MQ-076"
-    public static let aDanglingSymlinkPresentsIdentically: QuirkID = "MQ-077"
-    public static let aRefusedCreateSurfacesAsUploadingError: QuirkID = "MQ-078"
-    public static let aFrozenMetadataVersionStillEndsTheModify: QuirkID = "MQ-079"
+
+    /// Finder tags arrive as the item's `tagData`, never as an xattr.
+    public static let tagsArriveAsTagData: QuirkID = "tags-arrive-as-tag-data"
+    /// Tags are wiped on the next re-download unless the item returns them.
+    public static let tagsAreWipedOnReDownload: QuirkID = "tags-are-wiped-on-re-download"
+    /// Only xattrs carrying `XATTR_FLAG_SYNCABLE` reach the extension.
+    public static let onlySyncableXattrsReachTheExtension: QuirkID =
+        "only-syncable-xattrs-reach-the-extension"
+    /// Extended attributes survive an eviction.
+    public static let xattrsSurviveAnEviction: QuirkID = "xattrs-survive-an-eviction"
+    /// A `.DS_Store` written into the mount never reaches the extension.
+    public static let dsStoreNeverReachesTheExtension: QuirkID =
+        "ds-store-never-reaches-the-extension"
+    /// The system prepends the app name to the domain's `displayName` itself.
+    public static let displayNameIsTheBareNickname: QuirkID = "display-name-is-the-bare-nickname"
+    /// `add(domain)` with a known identifier and a new `displayName` renames it
+    /// in place.
+    public static let addDomainRenamesInPlace: QuirkID = "add-domain-renames-in-place"
+    /// `add(domain)` can report `NSCocoaErrorDomain` 4099 after the call has landed.
+    public static let addDomainMayReport4099AfterLanding: QuirkID =
+        "add-domain-may-report-4099-after-landing"
+    /// Finder's two entries, Download Now and Remove Download, follow
+    /// `isDownloaded` alone.
+    public static let finderEntriesFollowIsDownloaded: QuirkID =
+        "finder-entries-follow-is-downloaded"
+    /// Our custom actions sit at the bottom of the menu, one of the pair, never on
+    /// the sidebar.
+    public static let customActionsAreTopLevelOneOfAPair: QuirkID =
+        "custom-actions-are-top-level-one-of-a-pair"
+    /// An activation rule binds `fileproviderItems` as a key path, or the entry
+    /// is dropped.
+    public static let activationRuleBindsFileproviderItems: QuirkID =
+        "activation-rule-binds-fileprovider-items"
+    /// Decoration Info.plist keys are bare: `Identifier`, `BadgeImageType`,
+    /// `Label`, `Category`.
+    public static let decorationKeysAreTheBareFour: QuirkID = "decoration-keys-are-the-bare-four"
+    /// An item served as a symlink is a real symlink in the mount, drawn as an alias.
+    public static let systemMakesRealSymlinksUnderCloudStorage: QuirkID =
+        "system-makes-real-symlinks-under-cloud-storage"
+    /// A dangling symlink is drawn exactly as a live one.
+    public static let aDanglingSymlinkPresentsIdentically: QuirkID =
+        "a-dangling-symlink-presents-identically"
+    /// A refused `ln -s` exits 0 and comes back as the item's `uploadingError`.
+    public static let aRefusedCreateSurfacesAsUploadingError: QuirkID =
+        "a-refused-create-surfaces-as-uploading-error"
+    /// A tag change answered with an unchanged metadata version is not offered again.
+    public static let aFrozenMetadataVersionStillEndsTheModify: QuirkID =
+        "a-frozen-metadata-version-still-ends-the-modify"
 
     // The trash, launchd and LaunchServices
-    public static let supportsSyncingTrashDefaultsYes: QuirkID = "MQ-008"
-    public static let noSuchItemOnTheTrashLoopsForEver: QuirkID = "MQ-009"
-    public static let featureUnsupportedRetiresTheTrash: QuirkID = "MQ-010"
-    public static let quarantineBlocksPluginRegistration: QuirkID = "MQ-061"
-    public static let registerDoesNotRepairAReplacedBundle: QuirkID = "MQ-062"
-    public static let unregisterReturnsBeforeLaunchdDrops: QuirkID = "MQ-063"
-    public static let systemCreatesTheTrashNode: QuirkID = "MQ-075"
+
+    /// `supportsSyncingTrash` defaults to YES, so every domain gets a trash.
+    public static let supportsSyncingTrashDefaultsYes: QuirkID =
+        "supports-syncing-trash-defaults-yes"
+    /// `.noSuchItem` for the trash container loops once a second, for ever.
+    public static let noSuchItemOnTheTrashLoopsForEver: QuirkID =
+        "no-such-item-on-the-trash-loops-for-ever"
+    /// `NSFeatureUnsupportedError` for the trash makes the system give up after
+    /// two attempts.
+    public static let featureUnsupportedRetiresTheTrash: QuirkID =
+        "feature-unsupported-retires-the-trash"
+    /// No plugin of a quarantined bundle nobody has launched is registered.
+    public static let quarantineBlocksPluginRegistration: QuirkID =
+        "quarantine-blocks-plugin-registration"
+    /// `register()` does not repair a registration whose bundle was replaced.
+    public static let registerDoesNotRepairAReplacedBundle: QuirkID =
+        "register-does-not-repair-a-replaced-bundle"
+    /// `unregister()` returns before launchd has dropped the job.
+    public static let unregisterReturnsBeforeLaunchdDrops: QuirkID =
+        "unregister-returns-before-launchd-drops"
+    /// The system creates the trash node itself at `add(domain)` time.
+    public static let systemCreatesTheTrashNode: QuirkID = "system-creates-the-trash-node"
 }
