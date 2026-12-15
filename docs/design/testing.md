@@ -415,17 +415,23 @@ everything and checks convergence. `SSHDRIVE_RESILIENCE_SEEDS=<n>` runs seeds 1 
 `SSHDRIVE_RESILIENCE_LOG=debug` prints the agent's whole log with a failure. The breaker's
 jitter is not seeded, so a replay follows the same steps but not always the same backoffs.
 
-The harness advances the clock to each next deadline and lets the agent's tasks settle in between,
-with real time only as a hang guard. "Settled" includes the agent's log and SQL activity, and the
-group container lives in `/dev/shm` where there is one: on a slow disk an atomic write takes long
-enough that virtual time would run ahead of work still in flight and fire deadlines the agent never
-really missed. The fake host computes each file's SHA-256 once for the same reason: the hash is
-pure Swift, takes milliseconds in a debug build and more on a loaded machine, and every restart of
-the helper asks for three. Nor can a settle see a task waiting for a processor, and one that ends
-during such a wait moves the clock a step towards deadlines the agent would meet. So the harness
-brings a location up in steps of a second and waits for the helper check's probe file in steps of a
-quarter: it takes ten or twelve such settles in a row to reach the channel probe's ten-second
-handshake or the helper check's three seconds, where five-second steps take two and one.
+The harness advances the clock to each next deadline and lets the agent's tasks settle in between. A
+settle looks at the agent's counters, pausing a millisecond each time, until three looks in a row
+find nothing moved, and nothing in a run reads real time: a step still moving after 2,000 looks is
+counted as a hot loop, which `converged()` reports under `effort:`, and a run that takes more looks
+than its budget throws. A machine that stalls takes no looks while it stalls, and in a starved test
+process the looks slow down with the agent's work, which then spans no more of them than on an idle
+machine, so neither fails a scenario. The build VM has stalled the test process for 19.2 s while
+`dasd` started background work (macOS 27.2, 2026-12-15). "Settled" includes the agent's log and SQL
+activity, and the group container lives in `/dev/shm` where there is one: on a slow disk an atomic
+write takes long enough that virtual time would run ahead of work still in flight and fire deadlines
+the agent never really missed. The fake host computes each file's SHA-256 once for the same reason:
+the hash is pure Swift, takes milliseconds in a debug build and more on a loaded machine, and every
+restart of the helper asks for three. Nor can a settle see a task waiting for a processor, and one
+that ends during such a wait moves the clock a step towards deadlines the agent would meet. So the
+harness brings a location up in steps of a second and waits for the helper check's probe file in
+steps of a quarter: it takes ten or twelve such settles in a row to reach the channel probe's
+ten-second handshake or the helper check's three seconds, where five-second steps take two and one.
 
 ## The quirk catalogue
 

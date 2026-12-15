@@ -19,14 +19,16 @@ import ServerModel
 ///
 /// Time is virtual throughout. `run(for:)` advances the clock to each next deadline in
 /// turn, never more than `maxStep` at once, and lets everything that woke run to a
-/// standstill before the next step. Real time is only a hang guard: a run that does not
-/// finish inside its real-time budget throws `Stuck` with the state it stopped in.
+/// standstill before the next step. A run reads no real time: how long it waits for the
+/// agent to go quiet, and how long it may go on before it throws `Stuck` with the state
+/// it stopped in, are counts of its own looks at the agent (`settle()`). A machine that
+/// stalls, or starves the test process, makes a run slower and fails none of it.
 ///
 /// `AgentRuntimeBootstrap.install` and the log capture are process-wide, so scenarios using
 /// this are serialized, and `tearDown()` must be called at the end of each.
 public final class ResilienceHarness: @unchecked Sendable {
 
-    /// A run that did not reach its virtual end inside its real-time budget.
+    /// A run that did not reach its virtual end inside its budget of looks.
     public struct Stuck: Error, CustomStringConvertible {
         public let description: String
     }
@@ -67,13 +69,30 @@ public final class ResilienceHarness: @unchecked Sendable {
     /// settles in a row.
     static let connectStep: Double = 1
     static let deliveryStep: Double = 0.25
-    /// Consecutive quiet windows (`quietWindowNanoseconds` of real time each, with
-    /// scheduler turns between) that count as "everything that woke has finished".
+    /// Consecutive quiet looks that count as "everything that woke has finished". A look
+    /// is three scheduler turns, a pause of `quietWindowNanoseconds` of real time, and a
+    /// reading of every counter `activity()` covers.
     public var quietWindows = 3
     public var quietWindowNanoseconds: UInt64 = 1_000_000
-    /// How long one settle may take in real time before the step is taken anyway and
-    /// counted in `unsettledSteps`. A step that never settles is a hot loop.
-    public var settleTimeoutSeconds: Double = 2
+    /// How many looks one settle may take before the step is taken anyway and counted in
+    /// `unsettledSteps`. A step that never settles is a hot loop: something the agent does
+    /// moves a counter at every look.
+    ///
+    /// The limit is a count of looks, never real time, because a stall is not a hot loop.
+    /// A machine that stalls takes no looks while it stalls, and in a test process starved
+    /// of a processor the looks slow down with the agent's work, so that work spans no
+    /// more looks than on an idle machine. The build VM's test process has logged nothing
+    /// for 19.2 s while `dasd` started background work (macOS 27.2, 2026-12-15). Two
+    /// thousand looks take two seconds or more on an idle machine: the 1 ms pause takes
+    /// about 1.1 ms on Linux and 2 ms on the build VM. The longest settle of the suite, a
+    /// poll cycle over 256 folders, took 431 looks, and 149 with the test process starved
+    /// (Linux, Swift 6.3.3, 2026-12-15).
+    public var settleLookLimit = 2000
+    /// The pause in each look. `Task.sleep` for `quietWindowNanoseconds` unless a scenario
+    /// of the harness itself puts a stall in it.
+    public var settlePause: @Sendable (UInt64) async -> Void = { nanoseconds in
+        try? await Task.sleep(nanoseconds: nanoseconds)
+    }
 
     /// Every line the agent logs while this harness is up, kept out of stderr. A line is
     /// activity for `settle()`, and a failing scenario prints the tail.
@@ -244,8 +263,8 @@ public final class ResilienceHarness: @unchecked Sendable {
             _ = await manager.shutdownAll()
             finished.set()
         }
-        // The shutdown awaits tasks parked on the driven clock; it is given the same
-        // real-time guard as everything else.
+        // The shutdown awaits tasks parked on the driven clock. It gets ten seconds of
+        // real time, and one that has not finished by then is left behind.
         let deadline = Date().addingTimeInterval(10)
         while Date() < deadline {
             if finished.isSet { break }
@@ -301,16 +320,18 @@ public final class ResilienceHarness: @unchecked Sendable {
         until condition: (@Sendable () async -> Bool)?, end: Double, what: String
     ) async throws -> Bool {
         let virtualSpan = max(0, end - clock.uptime())
-        let realBudget = 20 + virtualSpan / 4
-        let realDeadline = Date().addingTimeInterval(realBudget)
+        // Every look pauses for at least `quietWindowNanoseconds`, so on an idle machine
+        // the budget lasts at least `20 + virtualSpan / 4` seconds of real time.
+        let lookBudget = Int((20 + virtualSpan / 4) * 1000)
+        var looks = 0
         while true {
-            await settle()
+            looks += await settle()
             if let condition, await condition() { return true }
             let now = clock.uptime()
             if now >= end { return condition == nil }
-            guard Date() < realDeadline else {
+            guard looks < lookBudget else {
                 throw Stuck(description: """
-                    \(what) did not reach its end within \(Int(realBudget)) s of real time: \
+                    \(what) did not reach its end within \(lookBudget) looks: \
                     stopped \(Int(end - now)) virtual s short, \(clock.sleeperCount) sleeper(s) \
                     parked, next deadline \(clock.nextDeadline.map { String($0 - now) } ?? "none"), \
                     \(unsettledSteps) unsettled step(s)
@@ -323,24 +344,42 @@ public final class ResilienceHarness: @unchecked Sendable {
     }
 
     /// Waits, in real time, until nothing the agent or the host does changes anything
-    /// for `quietWindows` windows in a row.
-    private func settle() async {
+    /// for `quietWindows` looks in a row, or counts the step in `unsettledSteps` once
+    /// `settleLookLimit` looks have passed without that. Answers how many looks it took.
+    private func settle() async -> Int {
+        let pause = settlePause
+        let window = quietWindowNanoseconds
+        let (settled, looks) = await Self.settle(
+            quietLooks: quietWindows, lookLimit: settleLookLimit, activity: { self.activity() },
+            pause: { await pause(window) })
+        if !settled { lock.withLock { _unsettledSteps += 1 } }
+        return looks
+    }
+
+    /// Reads `activity` once, then looks again - three scheduler turns, `pause`, a
+    /// reading - until `quietLooks` readings in a row equal the one before them, and
+    /// answers whether that happened inside `lookLimit` looks and how many it took. Real
+    /// time is read nowhere: however long a pause takes, it is one look.
+    public static func settle(
+        quietLooks: Int, lookLimit: Int, activity: () -> [Int], pause: () async -> Void
+    ) async -> (settled: Bool, looks: Int) {
         var last = activity()
         var stable = 0
-        let deadline = Date().addingTimeInterval(settleTimeoutSeconds)
-        while Date() < deadline {
+        var looks = 0
+        while looks < lookLimit {
             for _ in 0 ..< 3 { await Task.yield() }
-            try? await Task.sleep(nanoseconds: quietWindowNanoseconds)
+            await pause()
+            looks += 1
             let now = activity()
             if now == last {
                 stable += 1
-                if stable >= quietWindows { return }
+                if stable >= quietLooks { return (true, looks) }
             } else {
                 stable = 0
                 last = now
             }
         }
-        lock.withLock { _unsettledSteps += 1 }
+        return (false, looks)
     }
 
     /// Everything the harness can see the agent do: sleeps asked for and released, bytes
