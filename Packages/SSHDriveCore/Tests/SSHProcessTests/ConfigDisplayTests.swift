@@ -213,8 +213,8 @@ final class ConfigDisplayTests: XCTestCase {
     }
 
     func testEveryHopOfTheChainGetsTheSameHostKeySetting() {
-        // testbed/README.md's third trap: `-J` does not pass `-o` flags to the hops, which
-        // is why the chain is rebuilt with the options written out per hop.
+        // `-J` does not pass `-o` flags to the hops (one of the traps in testbed/README.md),
+        // which is why the chain is rebuilt with the options written out per hop.
         let hops = [JumpHop(host: "bastion-a", user: "hop", port: 2210), JumpHop(host: "bastion-b")]
         let command = ProxyChainBuilder.proxyCommand(
             for: hops, identityAgentNone: true, hostKeyChecking: "ask")

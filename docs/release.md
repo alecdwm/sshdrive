@@ -57,22 +57,17 @@ replace, `unregister` and `open -g` sequence on the build Mac.
 ### 5. Lint the cask
 
 `brew style` and `brew audit --new --cask alecdwm/tap/sshdrive` need a Homebrew install.
-The `tap` job only runs `ruby -c` on the
-rendered cask, which is not the same check.
+The `tap` job only runs `ruby -c` on the rendered cask, which is not the same check.
 
 ## What the workflow does
 
-| Job | Where | What |
-|---|---|---|
-| `check` | `swift:6.3-noble` on ubuntu | the tag-and-`VERSION` check, `scripts/set-version.sh --check`, `swift test` in `Packages/SSHDriveCore` |
-| `helper` | `.github/workflows/helper.yml` | `cargo test` and `cargo clippy` on ubuntu and on `macos-26`, then the five helper binaries and `manifest.json` as the `helper-bundle` artifact |
-| `release` | `macos-26` | `scripts/release.sh` with the secrets below: xcodegen, `xcodebuild -configuration Release`, embed the helper, Developer ID sign with the hardened runtime, DMG, notarize, staple, `spctl --assess`. Uploads the DMG and creates the GitHub release |
-| `tap` | ubuntu | renders `packaging/cask/sshdrive.rb` with the new version and the DMG's sha256 and pushes it to `alecdwm/homebrew-tap` as `Casks/sshdrive.rb`, commit message `sshdrive <version>` |
-
-`release` needs both `check` and `helper`, and `helper` builds nothing until its own
-`cargo test` and `cargo clippy` pass on both runners, so nothing is published before the tests
-are green. Both are needed because the helper's two watchers are two builds: inotify compiles
-only on Linux and kqueue only on macOS and the BSDs.
+`.github/workflows/release.yml` has four jobs: `check` (the tag against `VERSION`,
+`scripts/set-version.sh --check` and `swift test` on Linux), `helper` (`helper.yml`), `release`
+(`scripts/release.sh` on a macOS runner, then the GitHub release) and `tap`. `release` needs
+both `check` and `helper`, and `helper` builds nothing until its own `cargo test` and
+`cargo clippy` pass on Linux and on macOS, so nothing is published before the tests are green.
+Both runners are needed because the helper's two watchers are two builds: inotify compiles only
+on Linux and kqueue only on macOS and the BSDs.
 
 `release` runs on `macos-26` because that image carries Xcode 26, which the project is built
 and tested with. `macos-15` tops out at Xcode 16.
@@ -81,24 +76,13 @@ and tested with. `macos-15` tops out at Xcode 16.
 stamps its `version`. Its `sha256` is a placeholder of zeros, because a DMG's hash cannot exist
 before the DMG: the `tap` job writes the real one into the tap only. Nothing is written back to
 this repository, so the tap's copy is the only installable cask.
-The `tap` job also checks the DMG's hash against the `.sha256` the macOS job wrote beside it
-and stops if they differ.
 
 ## The secrets
 
-Seven repository secrets. None can be created from this repository.
+Seven repository secrets, each named and described at the top of
+`.github/workflows/release.yml`. None can be created from this repository.
 
-| Secret | What it is |
-|---|---|
-| `DEVELOPER_ID_P12_BASE64` | the Developer ID Application certificate and its private key, as a base64 `.p12` |
-| `DEVELOPER_ID_P12_PASSWORD` | the password that `.p12` was exported with |
-| `PROVISIONING_PROFILE_BASE64` | the Developer ID provisioning profile for `org.shirls.sshdrive`, base64 |
-| `APP_STORE_CONNECT_KEY_BASE64` | the App Store Connect API key (`.p8`), base64 |
-| `APP_STORE_CONNECT_KEY_ID` | that key's id, the `<KEYID>` in `AuthKey_<KEYID>.p8` |
-| `APP_STORE_CONNECT_ISSUER` | the issuer uuid, from the Keys page in App Store Connect |
-| `TAP_GITHUB_TOKEN` | a fine-grained PAT with `contents: write` on `alecdwm/homebrew-tap` only. The workflow's own `GITHUB_TOKEN` cannot reach another repository |
-
-Produce the first four on the Mac that holds the certificate:
+Produce the certificate, profile and key secrets on the Mac that holds the certificate:
 
 ```sh
 # 1. The certificate and its key. Keychain Access > My Certificates > the Developer ID
@@ -107,20 +91,20 @@ Produce the first four on the Mac that holds the certificate:
 base64 -i DeveloperID.p12 | pbcopy                     # DEVELOPER_ID_P12_BASE64
 
 # 2. The provisioning profile.
-base64 -i ~/Developer/SSH_Drive_Developer_ID.provisionprofile | pbcopy
+base64 -i ~/Developer/SSH_Drive_Developer_ID.provisionprofile | pbcopy   # PROVISIONING_PROFILE_BASE64
 
 # 3. The App Store Connect API key. appstoreconnect.apple.com > Users and Access >
 #    Integrations > App Store Connect API > Team Keys > +. Download the .p8 once;
-#    Apple will not offer it again.
-base64 -i ~/Developer/AuthKey_XXXXXXXXXX.p8 | pbcopy
+#    Apple will not offer it again. Its id, the KEYID in AuthKey_<KEYID>.p8, is
+#    APP_STORE_CONNECT_KEY_ID; the issuer uuid on the same page is APP_STORE_CONNECT_ISSUER.
+base64 -i ~/Developer/AuthKey_XXXXXXXXXX.p8 | pbcopy  # APP_STORE_CONNECT_KEY_BASE64
 ```
+
+`TAP_GITHUB_TOKEN` is a fine-grained PAT with `contents: write` on `alecdwm/homebrew-tap`
+only. The workflow's own `GITHUB_TOKEN` cannot reach another repository.
 
 A key with read-only Developer access is enough to notarize. It cannot create a provisioning
 profile (`403 FORBIDDEN_ERROR`); do that in the web UI or with an Admin key.
-
-On the runner the `.p8`, the `.p12` and the profile are decoded into `$RUNNER_TEMP`, used,
-and deleted in a step that runs even when the build fails. None is copied into the
-repository, the bundle or the DMG; `notarytool` gets the key's path, never its contents.
 
 ### The profile must name the signing certificate
 
@@ -222,38 +206,27 @@ ignores; `.env.example` is the template.
 
 ## How the release is signed
 
-| | `mac-build.sh signed` | `release.sh` |
-|---|---|---|
-| configuration | Debug | Release |
-| identity | Apple Development | Developer ID Application |
-| timestamp | `--timestamp=none` | `--timestamp` (notarization rejects a signature without one; the machine must reach `timestamp.apple.com`) |
-| appex entitlements | `…debug.entitlements`, with `com.apple.developer.fileprovider.testing-mode` when the testing profile is present | `…entitlements`: sandbox and app group only |
-| appex profile | the FileProvider Testing profile | none, ever |
-| agent entitlements | app group + `keychain-access-groups` | the same |
-| `com.apple.application-identifier` | never | never |
+`release.sh` signs a Release build with the Developer ID Application identity, the hardened
+runtime and a secure timestamp, which notarization requires and which needs the machine to
+reach `timestamp.apple.com`. The appex is signed with `SSHDriveFileProvider.entitlements`
+(sandbox and app group) and never gets a profile; `mac-build.sh signed` is the Debug build
+with `com.apple.developer.fileprovider.testing-mode` on the appex when the FileProvider Testing
+profile is present.
 
 !!! warning "Never add `com.apple.application-identifier`"
     An executable carrying it may only be launched as an app. AMFI logs a Launch Constraint
     Violation and refuses to let launchd start it, and the agent is a launchd job. Adding it
     to "match the profile properly" breaks the product.
 
-Signing goes inside out, because signing the wrapper seals whatever is inside it:
-
-1. The helper binaries are copied into `Contents/Resources/helper/` first. The darwin helpers
-   arrive ad-hoc signed from `build-helper.sh`; notarization rejects the whole app unless
-   every Mach-O has a Developer ID signature with the hardened runtime and a timestamp, so
-   they are re-signed as `org.shirls.sshdrive.helper` and `manifest.json` is rebuilt, since
-   signing changes their bytes.
-2. The CLI, askpass and the appex.
-3. The app.
+Signing goes inside out, because signing the wrapper seals whatever is inside it, so the
+helper binaries are embedded before anything is signed. The darwin helpers arrive ad-hoc
+signed from `build-helper.sh`, and notarization rejects the whole app unless every Mach-O has
+a Developer ID signature with the hardened runtime and a timestamp, so they are re-signed as
+`org.shirls.sshdrive.helper` and `manifest.json` is rebuilt, since signing changes their bytes.
 
 ## The DMG
 
-```sh
-hdiutil create -volname "SSH Drive" -srcfolder <staging> -fs HFS+ -format UDZO
-```
-
-The staging directory holds `SSH Drive.app` and a symlink named `Applications` pointing at
+The image holds `SSH Drive.app` and a symlink named `Applications` pointing at
 `/Applications`. Someone opening the image by hand gets a drag-and-drop install; the cask
 ignores the window and takes the app. There is no AppleScript window layout, because a
 headless machine has no Finder to do it. The file is `SSH-Drive-<version>.dmg`, matching the

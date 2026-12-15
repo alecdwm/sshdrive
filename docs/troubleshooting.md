@@ -91,9 +91,8 @@ check the signature:
 codesign -d --entitlements - --xml "/Applications/SSH Drive.app"
 ```
 
-The container is `~/Library/Group Containers/RWGDZAYBM8.org.shirls.sshdrive/` and holds
-`config.json`, `domains/<location-id>/index.sqlite`, `capabilities.json` and `pins.json`.
-The directory existing proves nothing: macOS creates an empty one for every installed app's
+The container is `~/Library/Group Containers/RWGDZAYBM8.org.shirls.sshdrive/`. The
+directory existing proves nothing: macOS creates an empty one for every installed app's
 group at first login. `config.json` inside it is what shows SSH Drive has run.
 
 ### `quarantine` (fail)

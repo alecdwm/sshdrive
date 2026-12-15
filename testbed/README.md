@@ -244,11 +244,6 @@ NAS: the page cache cannot be dropped from inside.
 
 `alp` and `alp-nocmin` get the same layout at 2,000 / 500 files. `inner` gets 200.
 
-**Seeding uses perl where it exists and a shell loop where it does not**, and the stock
-Alpine image has no perl. Both branches produce the same tree: padded names
-(`tree/d0000`, `f000.bin`), `SEED_BYTES`-sized files, and all ten `weird/` names
-including `utf8-café`.
-
 A tree that is already seeded is never re-seeded, so an Alpine volume seeded by an
 older `entrypoint.sh` keeps whatever shape it was given. Ask for a new one by deleting
 the marker:
@@ -363,18 +358,14 @@ start=$(date +%s); ssh alec@sshdrive-testbed 'echo ready; exec sleep 600' </dev/
 ```
 
 **7. Tear down.** `docker compose exec ts-ssh tailscale logout` **before**
-`docker compose down`, or delete the machine in the admin console afterwards -
-see trap 3.
+`docker compose down`, or delete the machine in the admin console afterwards:
+the node outlives the container (below).
 
 ### What is inside the container
 
-The image is `tailscale/tailscale:v1.86.2` (Alpine-based; its own entrypoint is
-`/usr/local/bin/containerboot`, which reads the `TS_*` environment, starts
-`tailscaled` and runs `tailscale up`). `ts-entrypoint.sh` replaces that
-entrypoint, runs the shared `entrypoint.sh` in a new **`NO_SSHD=1`** mode -
-packages, accounts, rc files, data tree; no openssh packages, no host keys, no
-`sshd_config`, no `sshd` - and then **execs `containerboot`**, so containerboot
-is still PID 1 and still gets the signals. To bump the pin, look at
+`ts-entrypoint.sh` seeds the account and the data tree with the shared `entrypoint.sh`
+and then execs the image's `containerboot`, which stays PID 1. The image is pinned in
+`compose.yaml`; to bump the pin, look at
 `docker run --rm --entrypoint tailscale tailscale/tailscale:stable version`.
 
 `PKGS: bash zsh coreutils findutils` buys the two things the sweep and the login-shell
@@ -546,11 +537,9 @@ Notes:
   is the input to the agent's own `ProxyCommand` chain builder
   (`docs/design/ssh.md`). Nothing in this file may be handed to `ssh` as
   `-o ProxyJump=...`.
-- The "identity path with a space and a quote" case is the `testbed-deb-spacekey`
-  block above; its key file, `~/.ssh/testbed key's copy`, is a copy of
-  `~/.ssh/sshdrive-testbed`. Note that the `testbed-*` catch-all still appends
-  `~/.ssh/sshdrive-testbed` as a second identity, so `ssh -G` shows two - which is
-  itself the realistic case.
+- The `testbed-*` catch-all still appends `~/.ssh/sshdrive-testbed` to
+  `testbed-deb-spacekey` as a second identity, so `ssh -G` shows two - which is itself
+  the realistic case.
 - For the encrypted-key/askpass path use
   `IdentityFile ~/.ssh/sshdrive-testbed-enc` with `IdentitiesOnly yes`
   (passphrase `testbed-passphrase`).

@@ -19,14 +19,24 @@ sshdrive-helper sweep --root <dir> [--since <epoch seconds>] [--shallow P]…
 
 ## What it does
 
-| | |
-|---|---|
-| Linux | inotify, read directly, not `inotifywait` (`docs/design/change-detection.md`), which is not installed on a NAS and does not expose the rename cookie |
-| FreeBSD, macOS | kqueue on **directories** plus its own `sweep` every 60 s. kqueue reports a content change only through a descriptor held open on each watched *file*, and a hundred thousand of those does not fit; `status` says `helper (kqueue + 60s sweep)` rather than claiming push latency. Each watched directory holds a descriptor, so the helper raises its soft descriptor limit at startup as far as the system allows (`kern.maxfilesperproc`; an ssh session on macOS starts at 256) and watches as many directories as that allows, less 32 ([measured](../docs/quirks/servers.md#session-descriptor-limit-is-low)) |
-| Scope | the root set (`docs/design/root-set.md`), sent on stdin and applied live: `--shallow` roots are watched one level deep, `--recursive` roots all the way down, `--exclude` prunes a subtree out of the recursive root it sits in. A root at or under an exclusion is still watched as a root |
-| Ignored | `.sshdrive-upload-*`, `.*.swp`, `*~`, `.#*`, `4913`. **`.git` is deliberately not on the list**: a repository browsed through the mount must show a current `.git` |
-| Containment | symlinks are never followed (`IN_DONT_FOLLOW`, `O_NOFOLLOW`), so a directory swapped for a link to `/etc` yields the link and nothing under it (`docs/design/security.md`) |
-| Coalescing | a burst on one path leaves the server as one line; a batch over 5,000 events becomes a single `overflow`, which the agent answers with a sweep |
+On Linux it reads inotify directly rather than run `inotifywait`
+(`docs/design/change-detection.md`), which is not installed on a NAS and does not expose the
+rename cookie. On FreeBSD and macOS it uses kqueue on **directories** plus its own `sweep` every
+60 s: kqueue reports a content change only through a descriptor held open on each watched
+*file*, and a hundred thousand of those does not fit, so `status` says
+`helper (kqueue + 60s sweep)` rather than claiming push latency. Each watched directory holds a
+descriptor, and an ssh session on macOS starts at a soft limit of 256, so the helper raises the
+limit at startup as far as the system allows and watches within it
+([measured](../docs/quirks/servers.md#session-descriptor-limit-is-low)).
+
+It watches the root set (`docs/design/root-set.md`), sent on stdin and applied live. Symlinks
+are never followed, so a directory swapped for a link to `/etc` yields the link and nothing under
+it (`docs/design/security.md`). A burst on one path leaves the server as one line, and a batch too
+large to be worth writing line by line becomes a single `overflow`, which the agent answers with a
+sweep. The ignore list, the batch ceiling and the descriptors kept back for reading directories
+are constants in `src/paths.rs`, `src/main.rs` and `src/watch_kqueue.rs`; **`.git` is deliberately
+not on the ignore list**, because a repository browsed through the mount must show a current
+`.git`.
 
 ## The protocol
 
@@ -58,46 +68,22 @@ rustup target add aarch64-unknown-linux-musl        # once
 scripts/build-helper.sh aarch64-unknown-linux-musl x86_64-unknown-linux-musl
 ```
 
-`helper/.cargo/config.toml` links the musl targets with rustc's own `rust-lld` and its
-bundled self-contained objects, so **no cross C toolchain is needed**: `rustup target add` is
-the whole of the setup. The binaries and a `manifest.json` (version, sha256 and size per
-target) land in `Resources/helper/`, which `scripts/mac-build.sh` copies into
-`SSH Drive.app/Contents/Resources/helper/` after `xcodebuild` and before signing. Neither
-directory is in git; an absent helper is not a build failure, and the agent then reports the
-sweep tier with "this build ships no helper binaries" as the reason.
+`helper/.cargo/config.toml` links the musl targets with rustc's own `rust-lld`, so
+`rustup target add` is the whole of the setup. `scripts/build-helper.sh` says what it writes to
+`Resources/helper/` and `.github/workflows/helper.yml` how each release target is built.
+`Resources/helper/` is not in git; an absent helper is not a build failure, and the agent then
+reports the sweep tier with "this build ships no helper binaries" as the reason.
 
-Release binaries come from `.github/workflows/helper.yml`: a Linux job for the three musl
-targets (rust-lld) and `freebsd/x86_64` (`cross`, which needs Docker), feeding a macOS job
-that builds `darwin/arm64` natively, ad-hoc signs it (arm64 macOS refuses to run unsigned
-code even over ssh) and rewrites the manifest over all of them
-(`docs/design/packaging.md`).
-
-| Target | Built by | Verified |
-|---|---|---|
-| `x86_64-unknown-linux-musl` | rust-lld, self-contained | linked and run |
-| `aarch64-unknown-linux-musl` | rust-lld, self-contained | linked and **run on the testbed** (glibc `deb` and musl `alp`) |
-| `armv7-unknown-linux-musleabihf` | rust-lld, self-contained | linked only; no armv7 hardware here |
-| `x86_64-unknown-freebsd` | `cross` in CI | `cargo check` only; the testbed has no BSD |
-| `aarch64-apple-darwin` | native on the macOS runner | `cargo check` only from Linux |
-| `aarch64-unknown-freebsd` | **not built** | tier 3 in Rust: no prebuilt `rust-std`, so it cannot be built or even checked without `-Z build-std` on nightly. The change-detection design page's target list stops at `freebsd/x86_64` |
+`x86_64-unknown-linux-musl` and `aarch64-unknown-linux-musl` have been run, the second on the
+testbed (glibc `deb` and musl `alp`). `armv7-unknown-linux-musleabihf` and
+`x86_64-unknown-freebsd` are linked and shipped without having run anywhere
+(`docs/design/future-work.md`).
 
 ## Tests
 
-`cargo test` in this directory runs on Linux and on macOS, with no network and no
-server. The tests cover the protocol's framing and escaping, the coalescer's merge table,
-the sweep against a real temporary tree (depth, the ctime window, exclusions, the
-ignore list, a symlinked directory, a fifo, the directories it cannot read and the
-`unreadable` lines the subcommand writes for them), the check both watchers make before
-writing `rescan`, the root set exactly as the agent sends it on stdin and on the argv,
-the stdin control framing, the descriptor limit the helper raises at startup, SHA-256
-against the published vectors, and the watcher against a real temporary tree. The
-inotify watcher's tests cover create/modify/rename/delete, a `chmod`, a new
-subdirectory under a recursive root, a burst coalescing to one line, a move out of the
-watched set, a root inside an excluded subtree, a root deleted or renamed where nothing
-watches its parent, a directory whose open Landlock refuses where `access(2)` grants it
-and one that appears where it cannot be listed yet; both watchers' cover a directory
-that loses read or search permission, one refused a watch or past the limit on watches
-or descriptors, and what changed in it meanwhile.
+`cargo test` in this directory runs on Linux and on macOS, with no network and no server. The
+tests sit in each module under `src/`, and their names and comments say what each checks; the
+sweep and the watchers run against a real temporary tree.
 
 The watcher's tests are per build: the inotify build's run on Linux, the kqueue build's on
 macOS, and `.github/workflows/helper.yml` runs `cargo test` and `cargo clippy` on a runner of
