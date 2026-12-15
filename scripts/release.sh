@@ -203,7 +203,12 @@ if [ "$WHAT" = "all" ] || [ "$WHAT" = "build" ] || [ "$WHAT" = "dmg" ]; then
 
 	if [ "$UNLOCK_KEYCHAIN" = "1" ]; then
 		echo "==> unlocking $KEYCHAIN_PATH for codesign"
-		mac "security unlock-keychain -p '$KEYCHAIN_PASSWORD' $KEYCHAIN_PATH"
+		# The password is on no command line, where the process list would show it. It
+		# goes to the shell that runs the unlock as a word for `security -i`, which reads
+		# its commands from stdin and takes a word in double quotes with \ and " escaped
+		# (measured on macOS 27.2, 2026-12-15).
+		printf '"%s"\n' "$(printf %s "$KEYCHAIN_PASSWORD" | sed 's/[\\"]/\\&/g')" |
+			mac "IFS= read -r password; printf 'unlock-keychain -p %s \"%s\"\\n' \"\$password\" $KEYCHAIN_PATH | security -i"
 	fi
 
 	# Release signing. The differences from mac-build.sh's `signed` mode, all of them

@@ -46,10 +46,10 @@ APP_PROFILE="${APP_PROFILE:-}"
 # Two names are accepted because the App ID it was created under may be called either.
 EXT_PROFILE="${EXT_PROFILE:-}"
 # `codesign` over ssh fails with errSecInternalComponent when the login keychain is
-# locked, because it cannot put a password dialog on a screen nobody is at. Set
-# UNLOCK_KEYCHAIN=1 to have `signed` mode unlock it first with KEYCHAIN_PASSWORD, which
-# is empty unless it is set. Never set a real password on a command line that ends up
-# in a shell history.
+# locked, because it cannot put a password dialog on a screen nobody is at. `signed` mode
+# unlocks it first with KEYCHAIN_PASSWORD, which is empty unless it is set, and
+# UNLOCK_KEYCHAIN=0 skips the unlock. Never set a real password on a command line that
+# ends up in a shell history.
 UNLOCK_KEYCHAIN="${UNLOCK_KEYCHAIN:-1}"
 KEYCHAIN_PASSWORD="${KEYCHAIN_PASSWORD:-}"
 
@@ -193,8 +193,13 @@ if [ "$WHAT" = "signed" ]; then
 	# process with keychain access (docs/design/components.md).
 	if [ "$UNLOCK_KEYCHAIN" = "1" ]; then
 		echo "==> unlocking the login keychain for codesign"
-		ssh -o BatchMode=yes "$MAC_HOST" \
-			"security unlock-keychain -p '$KEYCHAIN_PASSWORD' ~/Library/Keychains/login.keychain-db"
+		# The password is on no command line of either machine, where the process list
+		# would show it. It goes down the connection as a word for `security -i`, which
+		# reads its commands from stdin and takes a word in double quotes with \ and "
+		# escaped (measured on macOS 27.2, 2026-12-15).
+		printf '"%s"\n' "$(printf %s "$KEYCHAIN_PASSWORD" | sed 's/[\\"]/\\&/g')" |
+			ssh -o BatchMode=yes "$MAC_HOST" \
+				"IFS= read -r password; printf 'unlock-keychain -p %s \"%s\"\\n' \"\$password\" ~/Library/Keychains/login.keychain-db | security -i"
 	fi
 	echo "==> signing with \"$DEV_SIGN_IDENTITY\""
 	ssh -o BatchMode=yes "$MAC_HOST" "sh -eu -c '
