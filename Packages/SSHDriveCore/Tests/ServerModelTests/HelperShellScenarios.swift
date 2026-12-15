@@ -359,6 +359,9 @@ final class HelperShellScenarios: XCTestCase {
             argumentsAfterPath = ["watch", "--json", "--root", directory.path]
             sourceName = "the built sshdrive-helper"
         } else {
+            try XCTSkipUnless(
+                HostTools.runsACopyOfASystemExecutable,
+                HostTools.systemExecutableCopySkipReason)
             let stand = ["/usr/bin/sleep", "/bin/sleep"].first {
                 FileManager.default.isExecutableFile(atPath: $0)
             }
@@ -386,19 +389,32 @@ final class HelperShellScenarios: XCTestCase {
         }
         XCTAssertTrue(alive, "\(sourceName) is running from \(installed.lastPathComponent)")
 
-        // The old logic, run for real: write straight over the path.
+        // Whether this platform refuses is asked with an open that truncates nothing. Linux
+        // answers `ETXTBSY` to any open for writing of a running executable. macOS allows
+        // it, and truncating the file there kills the process running from it as
+        // `Code Signature Invalid`, with a crash report each time (macOS 27.2, 2026-12-15).
+        errno = 0
+        let probe = open(installed.path, O_WRONLY)
+        let probeFailure = errno
+        if probe >= 0 {
+            close(probe)
+            throw XCTSkip(
+                "this platform allows a write over a running executable (no ETXTBSY), so the "
+                    + "refusal cannot be staged here; skipped rather than passed for the wrong reason")
+        }
+        XCTAssertEqual(
+            probeFailure, ETXTBSY,
+            "opening a running executable for writing is `Text file busy`")
+
+        // The upload a deployment must never make, run for real: write straight over the path.
         errno = 0
         let descriptor = open(installed.path, O_WRONLY | O_TRUNC)
         let failure = errno
-        if descriptor >= 0 {
-            close(descriptor)
-            throw XCTSkip(
-                "this platform allowed a write over a running executable (no ETXTBSY), so "
-                    + "SQ-032 cannot be staged here; skipped rather than passed for the wrong reason")
-        }
+        if descriptor >= 0 { close(descriptor) }
+        XCTAssertLessThan(descriptor, 0, "a truncating open of a running executable is refused")
         XCTAssertEqual(
             failure, ETXTBSY,
-            "SQ-032: writing over a running executable is `Text file busy`, not a permission error")
+            "writing over a running executable is `Text file busy`, not a permission error")
         XCTAssertEqual(try Data(contentsOf: installed), originalBytes,
                        "and the incumbent bytes were left alone")
 

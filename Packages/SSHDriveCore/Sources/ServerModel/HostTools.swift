@@ -11,11 +11,13 @@ import SSHProcess
 /// the sentence this type returns (docs/design/testing.md, the same rule as
 /// `ScriptShell.skipReason`).
 ///
-/// Three of them bound what the Darwin half of the suite can cover:
+/// Four of them bound what the Darwin half of the suite can cover:
 /// - `SQ-080`: APFS refuses a filename that is not valid UTF-8, so `H7`'s premise cannot
 ///   exist on a Mac at all.
 /// - `SQ-081`: macOS's `/usr/bin/find` is BSD, not GNU findutils, so a row calibrated to
 ///   `-printf` has no `find` to run against there.
+/// - macOS kills a copy of a system executable at launch, so the scenario that writes over
+///   a running helper has no stand-in to run there for a helper nobody has built.
 /// - `SQ-085`: `PATH_MAX` is 1024 on macOS against 4096 on Linux, so a harness tree deep
 ///   enough to outrun a channel's buffer must be sized from the box, not written out.
 public enum HostTools {
@@ -106,6 +108,27 @@ public enum HostTools {
         _ = rmdir(path)
         return true
     }
+
+    // MARK: - Executables
+
+    /// Whether a copy of one of the system's own executables runs on this box.
+    ///
+    /// macOS kills one at launch as a launch constraint violation and files a crash report
+    /// for each: a copy of `/bin/sleep` is gone 0.06 s after it starts (macOS 27.2,
+    /// 2026-12-15). Read from the platform and not measured, because the measurement is
+    /// the launch that leaves the report.
+    public static var runsACopyOfASystemExecutable: Bool {
+        #if canImport(Darwin)
+            return false
+        #else
+            return true
+        #endif
+    }
+
+    /// The sentence a scenario that needs such a copy skips with.
+    public static let systemExecutableCopySkipReason =
+        "macOS kills a copy of a system executable at launch, so this box has no stand-in to "
+        + "run in place of a helper nobody has built; skipped, not faked"
 
     /// Eight hex digits, which is all a temporary name here needs. Deliberately not a
     /// UUID string: a `sockaddr_un` path is limited to 104 bytes and macOS's `$TMPDIR` is

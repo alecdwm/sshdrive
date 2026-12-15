@@ -628,8 +628,9 @@ Over the existing connection:
       the fallback makes the same claim `sha256sum` would (gotcha 85).
     - The upload goes to a temp name and is renamed into place ([writes](writes.md)), never written
       over the existing file. A helper of the same version may be running from that path for
-      another Mac, writing over a running executable fails `ETXTBSY` (`SQ-032`), and the rename
-      leaves the old inode to the process using it.
+      another Mac. Writing over a running executable fails `ETXTBSY` on Linux, and on macOS it
+      is allowed and the truncation kills the process running from the file (`SQ-032`). The
+      rename leaves the old inode to the process using it on both.
     - The version is tied to the app release; upgrades take the same path. Other versions whose
       mtime is older than seven days are removed, so two Macs on one account running different
       app versions each keep their own file. A `.sshdrive-upload-*` temp file that old is an
