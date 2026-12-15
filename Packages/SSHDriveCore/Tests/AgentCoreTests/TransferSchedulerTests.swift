@@ -71,7 +71,16 @@ final class TransferSchedulerTests: XCTestCase {
         }
         await fulfillment(of: [started], timeout: 5)
 
-        let midway = await scheduler.stats()
+        // Four bodies running says nothing about the last two tasks, which may not have
+        // reached the scheduler yet. Polls until both are queued, the way the scenarios'
+        // `waitUntil` does, and gives up after five seconds rather than hang the suite.
+        var midway = await scheduler.stats()
+        let deadline = Date().addingTimeInterval(5)
+        while midway.waitingForeground < 2, Date() < deadline {
+            for _ in 0..<5 { await Task.yield() }
+            try await Task.sleep(nanoseconds: 200_000)
+            midway = await scheduler.stats()
+        }
         XCTAssertEqual(midway.running, 4, "the four-per-location ceiling")
         XCTAssertEqual(midway.waitingForeground, 2)
         XCTAssertEqual(concurrency.peak, 4)
