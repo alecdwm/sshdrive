@@ -141,10 +141,10 @@ Replacing a stored password or passphrase is [`auth`](#auth).
 ### `set`
 
 Apart from `option`, the keys are the cases of `LocationSettingKey` in
-`Packages/SSHDriveCore/Sources/Config/AddArguments.swift`. Its `apply` checks each value, and one
-a key does not take is refused with a message that says what the key expects. `cache-ttl`,
-`permissions`, `watch-mode` and `create-check` take the values of the `config.json` fields they
-set ([locations](locations.md)), and `helper` takes `on` or `off`.
+`Packages/SSHDriveCore/Sources/Config/AddArguments.swift`. Each key declares what it takes
+(`expectedValue`): `sshdrive help set` prints the list, and `apply` refuses a value with the same
+phrase. `cache-ttl`, `permissions`, `watch-mode` and `create-check` take the values of the
+`config.json` fields they set ([locations](locations.md)), and `helper` takes `on` or `off`.
 
 Every change restarts the location's connection, which also clears a stopped breaker
 ([offline](offline.md)). A mounted location is back before the command returns, with its change

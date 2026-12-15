@@ -1,5 +1,6 @@
 import ArgumentParser
 import Foundation
+import Config
 import Darwin
 import Logging
 
@@ -323,9 +324,10 @@ struct SetCommand: ParsableCommand {
     static let configuration = CommandConfiguration(
         commandName: "set",
         abstract: "Change one setting.",
-        discussion: """
-            Keys: nickname, cache-ttl, remote-path, host, port, user, identity, watch-mode,
-            helper, permissions, create-check, and `option add|remove KEYWORD=VALUE`.
+        discussion: "Keys, and the value each takes:\n\n"
+            + LocationSettingKey.valueList + "\n\n"
+            + """
+            `option add|remove KEYWORD=VALUE` adds or removes an ssh option.
 
             nickname renames the Finder sidebar entry, and the folder under
             ~/Library/CloudStorage with it, in place: cached files and pending uploads are

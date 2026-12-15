@@ -75,6 +75,52 @@ final class AddArgumentsTests: XCTestCase {
         XCTAssertThrowsError(try LocationSettingKey.named("colour"))
     }
 
+    /// The refusal names what the key takes in the words `sshdrive help set` prints, so
+    /// the two cannot disagree. `host` never refuses with `badValue`:
+    /// `LocationDestination.parse` throws its own `ParseError`, asserted beside it here.
+    func testARefusedValueNamesWhatTheHelpPrints() throws {
+        for key in LocationSettingKey.allCases {
+            let refused: String?
+            switch key {
+            case .nickname: refused = "   "
+            case .cacheTTL: refused = "2h"
+            case .remotePath: refused = " "
+            case .host: refused = nil
+            case .port: refused = "0"
+            case .user: refused = " "
+            case .identity: refused = ""
+            case .watchMode: refused = "inotify"
+            case .helper: refused = "maybe"
+            case .permissions: refused = "all"
+            case .createCheck: refused = "stat"
+            }
+            guard let refused else {
+                var unchanged = location()
+                XCTAssertThrowsError(try key.apply("alec@", to: &unchanged)) { error in
+                    XCTAssertTrue(error is LocationDestination.ParseError, "\(error)")
+                }
+                continue
+            }
+            var unchanged = location()
+            XCTAssertThrowsError(try key.apply(refused, to: &unchanged), key.rawValue) { error in
+                XCTAssertEqual(
+                    error as? LocationSettingError,
+                    .badValue(key: key.rawValue, value: refused, expected: key.expectedValue))
+            }
+        }
+    }
+
+    func testTheHelpListHasOneLinePerKey() {
+        let lines = LocationSettingKey.valueList.split(
+            separator: "\n", omittingEmptySubsequences: false)
+        XCTAssertEqual(lines.count, LocationSettingKey.allCases.count)
+        let column = LocationSettingKey.allCases.map(\.rawValue.count).max()! + 2
+        for (line, key) in zip(lines, LocationSettingKey.allCases) {
+            XCTAssertTrue(line.hasPrefix(key.rawValue + " "), String(line))
+            XCTAssertEqual(String(line.dropFirst(column)), key.expectedValue, String(line))
+        }
+    }
+
     func testAlternativeSpellings() throws {
         XCTAssertEqual(try LocationSettingKey.named("cacheTTL"), .cacheTTL)
         XCTAssertEqual(try LocationSettingKey.named("path"), .remotePath)

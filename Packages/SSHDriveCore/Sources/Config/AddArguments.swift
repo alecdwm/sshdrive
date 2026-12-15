@@ -137,6 +137,35 @@ public enum LocationSettingKey: String, CaseIterable, Sendable {
     public static var allNames: String {
         allCases.map(\.rawValue).joined(separator: "|")
     }
+
+    /// What the key takes, as `apply` names it in `badValue` when it refuses a value and
+    /// as `sshdrive help set` prints it. `host` is the one key `apply` never refuses with
+    /// this phrase: `LocationDestination.parse` throws its own `ParseError`.
+    public var expectedValue: String {
+        switch self {
+        case .nickname: return "a non-empty name"
+        case .cacheTTL: return CacheTTL.allCases.map(\.rawValue).joined(separator: "|")
+        case .remotePath: return "a path on the server"
+        case .host: return "[user@]host-or-alias[:port]"
+        case .port: return "a port between 1 and 65535"
+        case .user: return "an account name"
+        case .identity: return "a path to a key file"
+        case .watchMode: return WatchMode.allCases.map(\.rawValue).joined(separator: "|")
+        case .helper: return "on|off"
+        case .permissions: return PermissionsMode.allCases.map(\.rawValue).joined(separator: "|")
+        case .createCheck: return CreateCheck.allCases.map(\.rawValue).joined(separator: "|")
+        }
+    }
+
+    /// One line per key in `allCases` order: the key, padded to the longest key's width
+    /// and two spaces, then `expectedValue`. `sshdrive help set` prints it as it is.
+    public static var valueList: String {
+        let width = allCases.map(\.rawValue.count).max() ?? 0
+        return allCases.map { key in
+            key.rawValue.padding(toLength: width + 2, withPad: " ", startingAt: 0)
+                + key.expectedValue
+        }.joined(separator: "\n")
+    }
 }
 
 public enum LocationSettingError: Error, LocalizedError, Equatable {
@@ -165,15 +194,14 @@ extension LocationSettingKey {
             let trimmed = value.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "a non-empty name")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.nickname = trimmed
 
         case .cacheTTL:
             guard let ttl = CacheTTL(rawValue: value) else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value,
-                    expected: CacheTTL.allCases.map(\.rawValue).joined(separator: "|"))
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.cacheTTL = ttl
 
@@ -181,7 +209,7 @@ extension LocationSettingKey {
             let trimmed = value.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "a path on the server")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.remotePath = trimmed
 
@@ -194,7 +222,7 @@ extension LocationSettingKey {
         case .port:
             guard let port = Int(value), (1...65535).contains(port) else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "a port between 1 and 65535")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.port = port
 
@@ -202,7 +230,7 @@ extension LocationSettingKey {
             let trimmed = value.trimmingCharacters(in: .whitespaces)
             guard !trimmed.isEmpty else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "an account name")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.user = trimmed
 
@@ -210,7 +238,7 @@ extension LocationSettingKey {
             let path = (value as NSString).expandingTildeInPath
             guard !path.isEmpty else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "a path to a key file")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.identityFile = path
             // `--identity` means the override plus `IdentitiesOnly=yes`, so the named
@@ -223,8 +251,7 @@ extension LocationSettingKey {
         case .watchMode:
             guard let mode = WatchMode(rawValue: value) else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value,
-                    expected: WatchMode.allCases.map(\.rawValue).joined(separator: "|"))
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.watchMode = mode
 
@@ -242,20 +269,20 @@ extension LocationSettingKey {
                 location.helper = false
             default:
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "on|off")
+                    key: rawValue, value: value, expected: expectedValue)
             }
 
         case .permissions:
             guard let mode = PermissionsMode(rawValue: value) else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "mode|none")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.permissions = mode
 
         case .createCheck:
             guard let check = CreateCheck(rawValue: value) else {
                 throw LocationSettingError.badValue(
-                    key: rawValue, value: value, expected: "auto|lstat")
+                    key: rawValue, value: value, expected: expectedValue)
             }
             location.createCheck = check
         }
