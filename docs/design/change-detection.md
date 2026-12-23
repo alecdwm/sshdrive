@@ -141,6 +141,17 @@ changes what the directory grants ([item index](item-index.md#the-directorys-own
 `chmod` the sweep finds on a directory reaches that directory's row without a listing of its
 parent.
 
+**A changed directory is listed only where a listing is owed.** A one-level root prints every
+directory in it that changed, and the system asks for a directory's contents only when it is opened
+([measured](../quirks/macos.md#enumerate-once-ever)). Rows for the contents of one nobody has opened
+are anchors the system reads and drops, and a folder of build output or logs would send them on every
+sweep. So a sweep's hit lists a directory that is a root, one a pin's recursive watch covers, one
+whose contents the index already holds, and one whose last listing failed; any other is an item like
+a file, and its own row is rewritten from the hit. Opening it lists it whole.
+
+A hit or a helper event that disagrees with the row about what the item is, and any on a link, whose
+target neither carries, lists the directory the item is in instead.
+
 A directory that cannot be listed (permission denied, a failure status, a connection that has gone)
 costs that directory and nothing else: the cycle lists the rest. A listing the connection failed
 (`.serverUnreachable` or `.notAuthenticated`, after the one retry a read gets through the breaker;
@@ -157,11 +168,11 @@ directory until:
   ([item index](item-index.md#deleted-rows-are-deleted)); or
 - the root set no longer watches it (`RootSet.watches`): it is not a root, it does not sit
   directly in a shallow root, whose one-level watch sees a change to it and whose hit on a
-  directory lists it, and no recursive pin watch covers it. That is checked only when the set is
-  rebuilt from the system's list of cached items, at the start of each cycle and whenever that
-  list changes, never on a pin change: a directory the pin covered has no `roots` row of its own
-  yet, so a directory unpinned with its files still cached keeps its error until they are
-  evicted. A path whose row is no longer a directory goes then too.
+  directory with a kept error lists it, and no recursive pin watch covers it. That is checked
+  only when the set is rebuilt from the system's list of cached items, at the start of each cycle
+  and whenever that list changes, never on a pin change: a directory the pin covered has no
+  `roots` row of its own yet, so a directory unpinned with its files still cached keeps its error
+  until they are evicted. A path whose row is no longer a directory goes then too.
 
 The same goes for a listing the guard's re-check could not make. The errors survive an agent
 restart. A restart changes nothing about the directory, and at tiers 1 and 2 a directory is listed

@@ -249,6 +249,120 @@ extension AgentScenarios {
             #expect(workAnchors.count == 1, "\(workAnchors)")
         }
 
+        /// A sweep's hit on a folder nobody has opened changes that folder's row and nothing
+        /// else.
+        ///
+        /// A one-level root prints every folder in it that changed, and the system asks for
+        /// a folder's contents only when it is opened, once. Rows minted for them before
+        /// that are changes the system reads and drops, again for each change inside. So
+        /// `Logs`, never opened, is one changed item, with the server's evidence in the hit
+        /// or without it, while `Work`, opened, is listed. Opening `Logs` afterwards lists
+        /// it whole.
+        @Test(arguments: [true, false])
+        func aHitOnAFolderNobodyOpenedListsNothing(evidence: Bool) async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            for folder in ["Logs", "Work"] {
+                try await fake.apply(
+                    .createDirectory(path: try RelativePath(string: folder), mode: 0o755))
+            }
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (logsID, before) = try await runtime.identifier(forPath: "Logs")
+            let (workID, _) = try await runtime.identifier(forPath: "Work")
+            _ = try await runtime.enumerateItems(container: workID, pageToken: nil)
+
+            func change(_ folder: String, file: String) async throws -> SweepHit {
+                let path = try RelativePath(string: folder)
+                try await fake.apply(
+                    .createFile(
+                        path: try RelativePath(string: "\(folder)/\(file)"),
+                        contents: Data("x".utf8), mode: 0o644))
+                try await fake.apply(.touch(path: path))
+                let now = try await fake.lstat(path)
+                let name = Data("./\(folder)".utf8)
+                guard evidence else { return SweepHit(path: name) }
+                return SweepHit(
+                    path: name, type: "d", size: now.size, mtime: now.mtime,
+                    mtimeNanoseconds: now.mtimeNanoseconds, inode: nil, mode: Int64(now.mode),
+                    uid: Int64(now.uid), gid: Int64(now.gid))
+            }
+            let hits = [
+                try await change("Logs", file: "one.log"), try await change("Work", file: "new.txt"),
+            ]
+            let sequence = try await runtime.currentSequence()
+            let application = await runtime.applySweepHits(hits)
+            #expect(application.errors.isEmpty, "\(application.errors)")
+            #expect(application.listedDirectories == 1, "the folder that was opened")
+            #expect((try? await runtime.identifier(forPath: "Work/new.txt")) != nil)
+            #expect((try? await runtime.identifier(forPath: "Logs/one.log")) == nil)
+            let (_, after) = try await runtime.identifier(forPath: "Logs")
+            #expect(after.identifier == logsID && after.type == "directory")
+            #expect(after.mtime > before.mtime, "the folder's own row has the change")
+            let anchored = try await runtime.dumpAnchors(limit: 100)
+                .filter { $0.sequence > sequence && $0.identifier == logsID }
+            #expect(anchored.count == 1, "\(anchored)")
+
+            // A folder with no row is minted by the listing of the directory it is in.
+            try await fake.apply(
+                .createDirectory(path: try RelativePath(string: "Work/deep"), mode: 0o755))
+            let minted = await runtime.applySweepHits(
+                [SweepHit(path: Data("./Work/deep".utf8), type: "d")])
+            #expect(minted.listedDirectories == 1)
+            #expect((try? await runtime.identifier(forPath: "Work/deep")) != nil)
+
+            let opened = try await runtime.enumerateItems(container: logsID, pageToken: nil)
+            #expect(opened.items.map(\.filename) == ["one.log"])
+            // Opened once, it is listed on a hit like any other.
+            let again = await runtime.applySweepHits([try await change("Logs", file: "two.log")])
+            #expect(again.listedDirectories == 1)
+            #expect((try? await runtime.identifier(forPath: "Logs/two.log")) != nil)
+        }
+
+        /// Evidence that an item is another kind of thing than its row goes through the
+        /// listing of the directory it is in, and so does the helper's word that a link
+        /// changed: it reports a link as a file and carries no target, so a row rewritten
+        /// from it would be served as an ordinary file.
+        @Test func aChangedLinkOrKindListsTheParent() async throws {
+            let harness = try AgentHarness()
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            let note = try RelativePath(string: "note.txt")
+            let latest = try RelativePath(string: "latest")
+            let folder = try RelativePath(string: "Folder")
+            try await fake.apply(.createFile(path: note, contents: Data("n".utf8), mode: 0o644))
+            try await fake.apply(.createSymlink(path: latest, target: "note.txt"))
+            try await fake.apply(.createDirectory(path: folder, mode: 0o755))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+
+            var event = HelperEvent(kind: .modify)
+            event.path = latest.bytes
+            event.type = "f"
+            event.size = 8
+            event.mtimeNanoseconds = 1_800_000_000_000_000_000
+            event.mode = 0o777
+            let told = await runtime.applyHelperEvents([event])
+            #expect(told.listedDirectories == 1 && told.errors.isEmpty, "\(told.errors)")
+            let (_, link) = try await runtime.identifier(forPath: "latest")
+            #expect(link.type == "symlink" && link.linkTarget == Data("note.txt".utf8))
+
+            try await fake.apply(.delete(path: folder, recursive: true))
+            try await fake.apply(.createFile(path: folder, contents: Data("f".utf8), mode: 0o644))
+            _ = await runtime.applySweepHits([
+                SweepHit(
+                    path: Data("./Folder".utf8), type: "f", size: 8, mtime: 1_800_000_000,
+                    mode: 0o644, uid: 0, gid: 0)
+            ])
+            let (_, file) = try await runtime.identifier(forPath: "Folder")
+            #expect(file.type == "file" && file.size == 1, "as the server has it, not the hit")
+        }
+
         /// The links in one listing are read through the window described in
         /// docs/design/sftp.md, not one at a time.
         ///

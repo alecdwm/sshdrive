@@ -584,8 +584,13 @@ extension LocationRuntime {
     /// into working-set anchors.
     ///
     /// A GNU sweep carries type, size, ns-mtime, inode, mode and owner with every hit, so
-    /// a file that already has a row needs no follow-up `stat` at all; elsewhere the file
-    /// is `lstat`ed, one round trip each.
+    /// an item that already has a row needs no follow-up `stat` at all; elsewhere it is
+    /// `lstat`ed, one round trip each.
+    ///
+    /// A hit on a directory lists it only when something is owed its contents
+    /// (`listsOnAHit`). A one-level root prints the directories in it as well, and most of
+    /// those nobody has opened: such a directory is an item like any other, and its row is
+    /// rewritten from the hit.
     ///
     /// `goneRoots` are the roots the script found were no longer directories, which
     /// `find` prints nothing for. Each is listed like a directory hit: its own listing
@@ -604,8 +609,10 @@ extension LocationRuntime {
     ) async -> ChangeApplication {
         var application = ChangeApplication()
         var dirty: Set<Data> = []
-        var files: [(path: RelativePath, hit: SweepHit)] = []
+        var items: [(path: RelativePath, hit: SweepHit)] = []
         let inFlight = await writerInFlightPaths()
+        let watched = try? currentRootSet()
+        let failing = Set(((try? index.listingErrorRows()) ?? []).map(\.path))
 
         for hit in hits {
             let trimmed = LocationRuntime.stripLeadingDot(hit.path)
@@ -618,12 +625,15 @@ extension LocationRuntime {
             let row = (try? index.item(path: path.bytes))
                 .flatMap { $0.hidden == RowBuilder.hiddenAwaitingPath ? nil : $0 }
             let isDirectory = hit.type == "d" || (hit.type == nil && row?.type == "directory")
-            if isDirectory {
+            if isDirectory,
+                listsOnAHit(path.bytes, row: row, watched: watched, failing: failing)
+            {
                 dirty.insert(path.bytes)
-            } else if row != nil {
-                files.append((path, hit))
+            } else if let row, LocationRuntime.evidence(hit.type, describes: row) {
+                items.append((path, hit))
             } else {
-                // A path with no row is new; its parent's listing is what mints it.
+                // A path with no row is new, and its parent's listing is what mints it. The
+                // same listing takes in an item that has changed kind.
                 dirty.insert((path.parent ?? .root).bytes)
             }
         }
@@ -633,12 +643,13 @@ extension LocationRuntime {
             dirty.insert(path.bytes)
         }
 
-        // A file whose row we already have and whose evidence the sweep carried needs no
+        // An item whose row we already have and whose evidence the sweep carried needs no
         // listing: the row is rewritten from the hit.
-        for entry in files {
+        for entry in items {
             do {
                 let attributes = try await attributesFor(entry.path, hit: entry.hit)
                 guard let row = try index.item(path: entry.path.bytes),
+                    row.type == attributes.type.rawValue,
                     let parentRow = try index.item(identifier: row.parent ?? IndexWriter.rootIdentifier)
                 else {
                     dirty.insert((entry.path.parent ?? .root).bytes)
@@ -672,6 +683,39 @@ extension LocationRuntime {
             application.absorb(await listOne(path, read: &read))
         }
         return application
+    }
+
+    /// Whether a sweep's hit on a directory lists it.
+    ///
+    /// A listing is owed where the directory is a root or a pin's recursive watch covers
+    /// it, where the index already holds what is in it, and where its last listing failed
+    /// and the hit may be what lets it through. Any other directory has never been listed,
+    /// so the system has never asked what is in it: it lists the directory itself when it
+    /// is opened, and until then rows for its contents would be anchors the system reads
+    /// and drops, over again each time something inside changes.
+    private func listsOnAHit(
+        _ path: Data, row: IndexItem?, watched: RootSet?, failing: Set<Data>
+    ) -> Bool {
+        guard let watched else { return true }
+        if watched.entries.contains(where: { $0.path == path }) || watched.isUnderPinRoot(path) {
+            return true
+        }
+        guard let row else { return false }
+        if failing.contains(path) { return true }
+        guard let known = try? index.childKeys(ofParent: row.identifier) else { return true }
+        return !known.isEmpty
+    }
+
+    /// Whether evidence of kind `type`, "d" or "f", can rewrite `row` as it stands. An item
+    /// that changed kind goes through its directory's listing, which deletes what was
+    /// beneath one that was a directory. So does a link, which the helper reports as "f"
+    /// and whose target no evidence carries. Nil is a sweep that did not say.
+    static func evidence(_ type: String?, describes row: IndexItem) -> Bool {
+        switch row.type {
+        case "symlink": return false
+        case "directory": return type == nil || type == "d"
+        default: return type != "d"
+        }
     }
 
     /// Keeps the directories a sweep could not read or search, and lists each one a later
@@ -919,6 +963,7 @@ extension LocationRuntime {
         // A row that waits for its path is taken back by its parent's listing.
         guard let existing = try? index.item(path: path.bytes),
             existing.hidden != RowBuilder.hiddenAwaitingPath,
+            LocationRuntime.evidence(event.type, describes: existing),
             let parentRow = try? index.item(identifier: existing.parent ?? IndexWriter.rootIdentifier)
         else { return false }
         let attributes = SFTPFileAttributes(

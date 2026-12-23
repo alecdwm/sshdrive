@@ -240,8 +240,9 @@ public struct RootSet: Sendable {
 
     /// True when a change to the directory at `path` can still get it listed: it is an
     /// entry, a recursive pin watch covers it, or it sits directly in a shallow root,
-    /// whose one-level watch sees its own entry change. A directory's listing error is
-    /// kept only while this holds (docs/design/change-detection.md). A directory directly
+    /// whose one-level watch sees its own entry change, and a change to a directory whose
+    /// last listing failed lists it. A directory's listing error is kept only while this
+    /// holds (docs/design/change-detection.md). A directory directly
     /// in a pinned root is the pin's to watch, so one an exclusion prunes is not watched.
     public func watches(_ path: Data) -> Bool {
         if entries.contains(where: { $0.path == path }) || isUnderPinRoot(path) { return true }

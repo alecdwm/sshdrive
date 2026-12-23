@@ -1926,7 +1926,8 @@ extension AgentScenarios {
         /// The same for a folder directly in a shallow root. The location root is a root of
         /// its own, since README.txt is cached there, and is watched one level deep: a file
         /// written into `private` changes that folder's own entry, the sweep finds it, and
-        /// the agent lists `private`, which the server refuses. The folder is no root, but
+        /// the agent lists `private`, whose contents it holds rows for, which the server
+        /// refuses. The folder is no root, but
         /// the next change to it gets it listed all the same, so its error stays through
         /// the cycles that rebuild the root set, and goes when it lists.
         @Test func aFolderInAShallowRootKeepsItsErrorUntilItLists() async throws {
@@ -1935,8 +1936,14 @@ extension AgentScenarios {
                 try await harness.start()
                 let host = harness.host
                 host.makeDirectory("private")
+                host.writeFile("private/first.txt", text: "first\n")
                 try await harness.run(for: 130)
                 #expect(await harness.indexRow("private") != nil, "the folder has a row")
+                let runtime = try await harness.currentRuntime()
+                try await harness.perform("listing private") {
+                    _ = await runtime.listOne(Data("private".utf8))
+                }
+                #expect(await harness.indexRow("private/first.txt") != nil, "and so has its file")
 
                 let refused = "\(host.root)/private"
                 host.sftp.denied.insert(refused)
