@@ -385,6 +385,7 @@ A page name in brackets is a page of `docs/design/`.
 - **`pins` counts nothing for a marker that waits for its path,** since the waiting row keeps the old server's type and size (`StatusIndexReader.pinEntry`) (`cli.md`, `pinning.md`).
 - **A conflict copy's path is in the in-flight set from before the rename that places it until its row is written** (`RemoteWriter`, `LocationRuntime.recordConflictCopy`), or a listing gives it a row first and the save fails (`writes.md`).
 - **A sweep's hit on a directory lists it only where a listing is owed** (`listsOnAHit`): a root, under a pin, contents already in the index, or a kept listing error. Any other has never been opened, so only its own row changes; rows for its contents are anchors the system reads and drops (`change-detection.md`).
+- **A cycle at tier 2 waits for the helper's stream before it takes the full-sweep requests** (`bringUpHelper`, 10 s at most once a connection is up), or a wake, its reconnect and the stream's start each cost a sweep (`change-detection.md`).
 - **The helper reports a link as `f`,** so evidence never rewrites a link's row, nor one whose kind it contradicts; the directory it is in is listed instead (`change-detection.md`).
 - **The system lists a link as materialized and never evicts it,** so no eviction route offers one and no total counts it (`eviction.md`).
 

@@ -252,7 +252,7 @@ caught, then resumes:
 The same full sweep serves a fresh working-set anchor ([item index](item-index.md)). The requests
 are a list, each reason once, and a cycle takes them before it lists, not when it ends: several
 requests before one cycle are answered by one full sweep, which names them all on `status`'s
-last-cycle line. The helper's stream is started before the cycle takes them, so the full sweep a
+last-cycle line. The helper's stream is brought up before the cycle takes them, so the full sweep a
 starting stream asks for is that cycle's. One that arrives while a cycle is listing is answered by
 the next cycle, because that listing may have run before whatever the request is about; cleared
 when the cycle ended, it would be lost, and the change would wait for the 30-minute insurance
@@ -260,6 +260,20 @@ pass, which at tier 2 is the only other thing that lists it. The next cycle runs
 one ends rather than at the schedule's next turn, which can be ten minutes away. A location whose
 connection the agent has dropped and not yet brought back keeps to the schedule: a cycle would
 only connect ahead of the reconnect's own timing.
+
+A wake, the reconnect it leads to and the stream that starts on the new connection each ask for a
+full sweep, within seconds of one another. Only a sweep that begins once the helper is watching
+answers all three, so a cycle at tier 2 waits for the stream before it takes the requests
+(`ChangeDetector.bringUpHelper`): for a start already under way, and, where the connection is down
+or has just been replaced, for the connection and the start its reconnect sequence makes. With a
+connection up the wait is at most 10 s awake. A helper already on the server was ready within 4 s of
+the connection in each of 58 starts on a real Mac (2026-12-23); one that has to be uploaded, or that
+walks a very large root set, can take longer, and the cycle then sweeps in its place.
+
+Neither request waits for the schedule. A connection that comes up runs a cycle at once unless one
+is already under way, and so does a stream that has started with its request still unanswered. The
+schedule's next turn can be ten minutes away on an idle location, and until a sweep runs, a change
+made between the last listing and the helper's first watch is one nobody has seen.
 
 A fresh anchor does not wait for the next cycle. The agent asks the detector for the full sweep
 and, in the same moment, lists over SFTP what a full tier 0 cycle lists - every root, and every

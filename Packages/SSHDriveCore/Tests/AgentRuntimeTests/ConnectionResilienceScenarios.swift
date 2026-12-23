@@ -32,6 +32,17 @@ extension AgentScenarios {
             return harness
         }
 
+        /// The harness for a scenario that counts sweeps or bounds a wait around a helper's
+        /// start. It looks for longer before it steps the clock, because on a busy machine
+        /// the steps taken while the start is still working use up the cycle's 10 s wait for
+        /// it, and the cycle then rightly sweeps once without the helper and once after.
+        static func makePatientHarness() throws -> ResilienceHarness {
+            let harness = try ResilienceHarness()
+            harness.quietWindows = 6
+            harness.quietWindowNanoseconds = 8_000_000
+            return harness
+        }
+
         // MARK: Reading the outcome
 
         static func isConnected(_ harness: ResilienceHarness) async -> Bool {
@@ -333,6 +344,180 @@ extension AgentScenarios {
                 #expect(harness.host.sweepCount > sweeps, "a sweep covered the sleep")
                 #expect(await harness.indexRow("during-outage.txt") != nil)
                 #expect(await harness.indexRow("old.txt") == nil)
+                let violations = await Self.connectionViolations(harness)
+                #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// Runs to 5 s short of the next cycle and puts the Mac to sleep for ten minutes
+        /// over a connection that does not survive it, so that the cycle comes due while the
+        /// wake path is still checking that connection.
+        static func sleepWithACycleDueAtTheWake(_ harness: ResilienceHarness) async throws {
+            func cycles() async -> Int { await harness.detectorStatus()["cycles"] as? Int ?? 0 }
+            let before = await cycles()
+            let ran = try await harness.run(until: { await cycles() > before }, within: 130)
+            #expect(ran, "a cycle to measure from")
+            try await harness.run(for: 55)
+            harness.host.stallLiveConnections()
+            harness.sleepUnannounced(for: 600)
+        }
+
+        /// One wake costs one full sweep.
+        ///
+        /// The wake, the reconnect it leads to and the helper's stream starting on the new
+        /// connection each ask for a full sweep, within seconds of one another. A cycle that
+        /// comes due in the middle of that waits for the stream and answers all three with
+        /// one sweep, which begins after the helper is watching: so it finds what changed
+        /// during the sleep and what changed while the helper was starting.
+        @Test func aWakeCostsOneFullSweep() async throws {
+            let harness = try Self.makePatientHarness()
+            do {
+                try await harness.start()
+                let first = try #require(harness.host.liveMasters.first)
+                harness.host.helperReadyDelay = 3
+                try await Self.sleepWithACycleDueAtTheWake(harness)
+                ResilienceScenarios.changeTheServer(harness)
+                let sweeps = harness.host.sweepCount
+                let back = try await harness.run(
+                    until: {
+                        await Self.isConnected(harness)
+                            && harness.host.liveMasters.contains { $0.ordinal > first.ordinal }
+                    },
+                    within: 120)
+                #expect(back, "the connection was replaced")
+                #expect(await !harness.helperIsRunning(), "the helper is still starting")
+                harness.host.writeFile("during-start.txt", text: "before the helper watched\n")
+
+                let found = try await harness.run(
+                    until: {
+                        let slept = await harness.indexRow("during-outage.txt")
+                        let started = await harness.indexRow("during-start.txt")
+                        return slept != nil && started != nil
+                    },
+                    within: 60)
+                #expect(found, "both changes are in the index, with no wait for the schedule")
+                try await harness.run(for: 180)
+                #expect(
+                    harness.host.sweepCount == sweeps + 1,
+                    "\(harness.host.sweepCount - sweeps) sweeps for one wake")
+                let violations = await Self.connectionViolations(harness)
+                #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// One dropped connection costs one full sweep. The stream that ended with it, the
+        /// reconnect and the stream that starts on the new connection each ask for one, and
+        /// the cycle the first brings answers all three once the helper is watching. A
+        /// change made while the helper was starting is found with no wait for the schedule.
+        @Test func aDroppedConnectionCostsOneFullSweep() async throws {
+            let harness = try Self.makePatientHarness()
+            do {
+                try await harness.start()
+                try await harness.run(for: 70)
+                let first = try #require(harness.host.liveMasters.first)
+                harness.host.helperReadyDelay = 3
+                let sweeps = harness.host.sweepCount
+                harness.host.severConnections()
+                ResilienceScenarios.changeTheServer(harness)
+                let back = try await harness.run(
+                    until: {
+                        await Self.isConnected(harness)
+                            && harness.host.liveMasters.contains { $0.ordinal > first.ordinal }
+                    },
+                    within: 120)
+                #expect(back, "the connection was replaced")
+                harness.host.writeFile("during-start.txt", text: "before the helper watched\n")
+                let found = try await harness.run(
+                    until: { await harness.indexRow("during-start.txt") != nil }, within: 20)
+                #expect(found, "found with no wait for the schedule")
+                #expect(await harness.indexRow("during-outage.txt") != nil)
+                try await harness.run(for: 180)
+                #expect(
+                    harness.host.sweepCount == sweeps + 1,
+                    "\(harness.host.sweepCount - sweeps) sweeps for one drop")
+                let violations = await Self.connectionViolations(harness)
+                #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// A reconnect on an idle location, whose next cycle is ten minutes away, runs its
+        /// full sweep at once. Nobody has touched the location for ten minutes and a cycle
+        /// has just run, so nothing on the schedule could find these changes in time.
+        @Test func aReconnectOnAnIdleLocationSweepsAtOnce() async throws {
+            let harness = try Self.makePatientHarness()
+            func cycles() async -> Int { await harness.detectorStatus()["cycles"] as? Int ?? 0 }
+            do {
+                try await harness.start()
+                try await harness.run(for: 610)
+                let before = await cycles()
+                let ran = try await harness.run(until: { await cycles() > before }, within: 610)
+                #expect(ran, "a cycle to measure from")
+                let first = try #require(harness.host.liveMasters.first)
+                harness.host.helperReadyDelay = 3
+                let sweeps = harness.host.sweepCount
+                try await harness.sleepMac()
+                harness.passTimeAsleep(20)
+                ResilienceScenarios.changeTheServer(harness)
+                try await harness.wakeMac()
+                let back = try await harness.run(
+                    until: {
+                        await Self.isConnected(harness)
+                            && harness.host.liveMasters.contains { $0.ordinal > first.ordinal }
+                    },
+                    within: 120)
+                #expect(back, "the connection was replaced")
+                harness.host.writeFile("during-start.txt", text: "before the helper watched\n")
+                let found = try await harness.run(
+                    until: {
+                        let slept = await harness.indexRow("during-outage.txt")
+                        let started = await harness.indexRow("during-start.txt")
+                        return slept != nil && started != nil
+                    },
+                    within: 60)
+                #expect(found, "both changes are in the index, with no wait for the schedule")
+                #expect(
+                    harness.host.sweepCount == sweeps + 1,
+                    "\(harness.host.sweepCount - sweeps) sweeps for one reconnect")
+                let violations = await Self.connectionViolations(harness)
+                #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
+            } catch {
+                Issue.record(error)
+            }
+            await harness.tearDown()
+        }
+
+        /// A helper that takes 40 s to start after a wake does not hold the sweep back: the
+        /// cycle waits 10 s for it and then sweeps, and the stream's own request brings
+        /// another sweep once it is watching.
+        @Test func aSlowHelperDoesNotHoldTheSweepBack() async throws {
+            let harness = try Self.makePatientHarness()
+            do {
+                try await harness.start()
+                let first = try #require(harness.host.liveMasters.first)
+                harness.host.helperReadyDelay = 40
+                try await Self.sleepWithACycleDueAtTheWake(harness)
+                ResilienceScenarios.changeTheServer(harness)
+                let back = try await harness.run(
+                    until: {
+                        await Self.isConnected(harness)
+                            && harness.host.liveMasters.contains { $0.ordinal > first.ordinal }
+                    },
+                    within: 120)
+                #expect(back, "the connection was replaced")
+                let found = try await harness.run(
+                    until: { await harness.indexRow("during-outage.txt") != nil }, within: 30)
+                #expect(found, "a sweep found it")
+                #expect(await !harness.helperIsRunning(), "before the helper was watching")
+                try await harness.run(for: 180)
                 let violations = await Self.connectionViolations(harness)
                 #expect(violations.isEmpty, "\(violations.joined(separator: "\n"))")
             } catch {

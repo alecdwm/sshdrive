@@ -109,6 +109,17 @@ public actor ChangeDetector {
     /// The stream `ensureHelper` is starting, so a reconnect or `stop()` can end its wait
     /// for `ready` on a connection that is no longer the one that matters.
     private var startingStream: HelperStream?
+    /// The cycle waiting in `bringUpHelper` for a start under way or for the reconnect that
+    /// makes one. One at most, since one cycle runs at a time.
+    private var helperWaiter: CheckedContinuation<Void, Never>?
+    /// Counts what `helperWaiter` waits for, so that news arriving between the cycle's look
+    /// and its wait ends the wait before it starts.
+    private var helperNews = 0
+    /// The longest a cycle waits there, awake, once a connection is up. A helper already on
+    /// the server was ready within 4 s of the connection in each of 58 starts on a real Mac
+    /// (2026-12-23). An upload, or the walk of a very large root set, can take longer, and
+    /// the cycle then sweeps without it.
+    static let helperStartWait: TimeInterval = 10
     /// Which stream `helper` is, so a death reported by one that has since been replaced
     /// is not taken for the running one's.
     private var streamSerial = 0
@@ -176,6 +187,7 @@ public actor ChangeDetector {
         let starting = startingStream
         helper = nil
         startingStream = nil
+        noteHelperNews()
         Task {
             await stream?.stop()
             await starting?.stop()
@@ -270,6 +282,13 @@ public actor ChangeDetector {
         if !fullSweepReasons.contains(reason) { fullSweepReasons.append(reason) }
     }
 
+    /// Runs the next cycle now when a full sweep is asked for and no cycle is under way to
+    /// take it. A cycle under way takes the request, or looks for it as it ends.
+    private func runRequestedSweepNow() {
+        guard !cycleInProgress, !fullSweepReasons.isEmpty else { return }
+        requestCycleNow()
+    }
+
     /// The connection came up. Called by `DomainManager` from the gate's connected hook,
     /// **after** `LocationRuntime.applyConnection` has re-derived the identity, the channel
     /// budget and the SFTP channels, because the helper's exec channel is opened on the
@@ -279,7 +298,8 @@ public actor ChangeDetector {
     /// The helper's stream is per connection, so the reconnect is exactly when it has to
     /// be re-opened. Leaving it to the next poll cycle would be up to 60 s away on a
     /// touched location and up to 10 min on an idle one, and on a location a transient
-    /// failure had dropped to sweep, never.
+    /// failure had dropped to sweep, never. The full sweep that covers the outage runs now
+    /// for the same reason.
     public func connectionCameUp() async {
         if ladder.noteConnected(now: continuousNow) {
             Log.agent.notice(
@@ -292,7 +312,11 @@ public actor ChangeDetector {
         // rather than at its deadline.
         await dropStreams()
         requestFullSweep(reason: "reconnect")
-        guard ladder.tier == .helper else { return }
+        guard ladder.tier == .helper else {
+            noteHelperNews()
+            runRequestedSweepNow()
+            return
+        }
         // Started on this actor but not awaited by the caller: `DomainManager` is the
         // agent's serialisation point and every File Provider request passes through it,
         // while a deployment plus the helper's `ready` handshake is seconds of remote work
@@ -301,6 +325,8 @@ public actor ChangeDetector {
         // connection when it finishes.
         helperRestartRequested = true
         Task { [weak self] in await self?.ensureHelper() }
+        // The cycle waits for that start before it sweeps (`bringUpHelper`).
+        runRequestedSweepNow()
     }
 
     /// The connection went away. The stream went with it; nothing is a tier failure here,
@@ -308,6 +334,7 @@ public actor ChangeDetector {
     public func connectionWentAway(reason: String) async {
         let hadStream = helper != nil || startingStream != nil
         await dropStreams()
+        noteHelperNews()
         guard hadStream else { return }
         helperNote = "the connection went away (\(reason)); the stream restarts on reconnect"
     }
@@ -434,10 +461,10 @@ public actor ChangeDetector {
         var tierUsed = ladder.tier
         var sweepNote: String?
 
-        // A stream that starts here asks for the full sweep that covers what changed on
-        // the server before it was watching, and this cycle's sweep can answer it: so the
-        // stream is started before the cycle decides whether it is a full one.
-        if ladder.tier == .helper { await ensureHelper() }
+        // A stream that starts asks for the full sweep that covers what changed on the
+        // server before it was watching, and this cycle's sweep can answer it: so the
+        // stream is brought up before the cycle decides whether it is a full one.
+        if ladder.tier == .helper { await bringUpHelper() }
 
         // Every full sweep asked for until now is this cycle's to answer. One asked for
         // while the cycle lists - a reconnect or a wake in the middle of it - is the next
@@ -659,12 +686,87 @@ public actor ChangeDetector {
     private func ensureHelper() async {
         guard !helperStarting else { return }
         helperStarting = true
-        defer { helperStarting = false }
+        await makeHelperStarts()
+    }
+
+    /// The starts themselves, for a caller that has taken `helperStarting`.
+    ///
+    /// A stream that has started owes the sweep of what changed before it was watching. A
+    /// cycle that waited for the start makes it; where none did, or the start outlasted the
+    /// wait, the next cycle is run for it.
+    private func makeHelperStarts() async {
+        defer {
+            helperStarting = false
+            noteHelperNews()
+            if helper != nil { runRequestedSweepNow() }
+        }
         let stops = stopCount
         repeat {
             helperRestartRequested = false
             await startHelperIfNeeded()
         } while helperRestartRequested && stops == stopCount && ladder.tier == .helper
+    }
+
+    /// A cycle's half of `ensureHelper`: returns with the stream running, or once the cycle
+    /// is to go on without it.
+    ///
+    /// A wake, a reconnect and a stream that starts each ask for a full sweep, within a
+    /// second or two of one another, and only a sweep that begins after the stream is
+    /// watching answers all three. So the cycle waits for the start, its own or one already
+    /// under way, on a task of its own so that the wait can end before the start does. It
+    /// makes the call its first listing would have made first, which connects, waits for
+    /// the attempt in progress or finds a dead connection dead, and only then does
+    /// `helperStartWait` begin. On a connection that has just been replaced it waits for
+    /// that connection's reconnect sequence, whose `connectionCameUp` starts the stream.
+    ///
+    /// A start that fails holds the tier down, which ends the wait. So do a connection that
+    /// goes, `stop()`, and `helperStartWait`: the sweep then stands in for the helper.
+    private func bringUpHelper() async {
+        let stops = stopCount
+        // A stream is installed before its start has asked for the sweep it owes, so while
+        // one is under way only its end says that the request is in.
+        if !helperStarting, await helper?.state == .running, !helperStarting { return }
+        if !helperStarting {
+            helperStarting = true
+            Task { [weak self] in await self?.makeHelperStarts() }
+        }
+        _ = try? await runtime.canonicalRoot()
+        let clock = environment.clock
+        let deadline = clock.uptime() + Self.helperStartWait
+        while !Task.isCancelled, stops == stopCount, ladder.tier == .helper,
+            clock.uptime() < deadline
+        {
+            let seen = helperNews
+            if !helperStarting {
+                if await helper?.state == .running { return }
+                guard await runtime.liveConnection() != nil else { return }
+            }
+            await waitForHelperNews(since: seen, seconds: deadline - clock.uptime())
+        }
+    }
+
+    /// Waits until a start ends, a connection comes or goes, or `seconds` awake have
+    /// passed. Returns at once when one of them has happened since `seen` was read.
+    private func waitForHelperNews(since seen: Int, seconds: TimeInterval) async {
+        guard seen == helperNews else { return }
+        let clock = environment.clock
+        let timer = Task { [weak self] in
+            await clock.sleep(seconds: seconds)
+            guard !Task.isCancelled else { return }
+            await self?.noteHelperNews()
+        }
+        await withTaskCancellationHandler {
+            await withCheckedContinuation { helperWaiter = $0 }
+        } onCancel: {
+            Task { [weak self] in await self?.noteHelperNews() }
+        }
+        timer.cancel()
+    }
+
+    private func noteHelperNews() {
+        helperNews += 1
+        helperWaiter?.resume()
+        helperWaiter = nil
     }
 
     /// One attempt: deploy, start, and install the stream if the connection it was started
