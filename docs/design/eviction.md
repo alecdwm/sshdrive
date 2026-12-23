@@ -12,7 +12,9 @@ unsynced local changes.
    taken from.
 
 2. **For each materialized file**, skipping local-only items, which have nothing to fetch back
-   ([names and attributes](names-and-attributes.md)):
+   ([names and attributes](names-and-attributes.md)), and symbolic links, which hold no content and
+   which the system lists as materialized and never evicts
+   ([measured](../quirks/macos.md#a-link-is-never-evicted)):
 
     ```
     lastUse = max(mtime of the user-visible file, mtime of the row, last_fetch)
@@ -93,7 +95,8 @@ A path names one item and evicts it whatever the TTL says:
 - with the doubling backoff of [writes](writes.md), because a user who has just unpinned races the
   same still-finishing modification the conflict path races
   ([measured](../quirks/macos.md#evict-after-a-modify-is-refused));
-- a kept path is refused with a sentence naming `unpin`, rather than left to fail as -2008.
+- a kept path is refused with a sentence naming `unpin`, rather than left to fail as -2008, and a
+  link with one saying it holds nothing to evict.
 
 `--all` drops everything cached. It is one `evictItem` on the root container **only while nothing
 is or has just been pinned**:

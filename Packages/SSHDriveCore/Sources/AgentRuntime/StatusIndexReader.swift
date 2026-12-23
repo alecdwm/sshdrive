@@ -249,6 +249,7 @@ public actor StatusIndexReader {
             identifier: row.identifier,
             path: String(decoding: row.path, as: UTF8.self),
             isDirectory: row.type == "directory",
+            isSymlink: row.type == "symlink",
             // A local-only row: there is nothing on the server to fetch back,
             // so evicting it would take the user's file.
             isLocalOnly: row.hidden == RowBuilder.hiddenLocalOnly,

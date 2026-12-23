@@ -11,12 +11,12 @@ final class EvictionPlanTests: XCTestCase {
     private let now: Double = 1_800_000_000
 
     private func candidate(
-        _ name: String, kept: Bool = false, directory: Bool = false, localOnly: Bool = false,
-        lastFetch: Double? = nil, mtime: Double = 0, atime: Double? = nil, size: Int64 = 100
+        _ name: String, kept: Bool = false, directory: Bool = false, link: Bool = false,
+        localOnly: Bool = false, lastFetch: Double? = nil, mtime: Double = 0, atime: Double? = nil, size: Int64 = 100
     ) -> EvictionPlan.Candidate {
         EvictionPlan.Candidate(
             identifier: "id-\(name)", path: name, isDirectory: directory,
-            isLocalOnly: localOnly, kept: kept, size: size, lastFetch: lastFetch,
+            isSymlink: link, isLocalOnly: localOnly, kept: kept, size: size, lastFetch: lastFetch,
             mtime: mtime, atime: atime)
     }
 
@@ -119,6 +119,13 @@ final class EvictionPlanTests: XCTestCase {
         XCTAssertEqual(decision(item, ttl: 900).skip, .directory)
     }
 
+    func testALinkIsSkippedBecauseTheSystemNeverEvictsOne() {
+        let item = candidate("latest", link: true, lastFetch: nil, mtime: 0, atime: 0)
+        let outcome = decision(item, ttl: 900)
+        XCTAssertFalse(outcome.evict)
+        XCTAssertEqual(outcome.skip, .symlink)
+    }
+
     func testALocalOnlyRowIsSkipped() {
         // A local-only row has nothing on the server to fetch back
         // (docs/design/names-and-attributes.md).
@@ -146,6 +153,8 @@ final class EvictionPlanTests: XCTestCase {
             candidate("a", size: 100),
             candidate("b", kept: true, size: 250),
             candidate("Docs", directory: true, size: 4096),
+            candidate("latest", link: true, size: 9),
+            candidate("current", kept: true, link: true, size: 9),
         ])
         XCTAssertEqual(totals.files, 2)
         XCTAssertEqual(totals.bytes, 350)

@@ -183,7 +183,7 @@ extension AgentScenarios {
         /// (docs/design/eviction.md, "The loop"). A file saved since its fetch is
         /// spared; one fetched long ago and never touched is taken.
         ///
-        /// The four skips of `EvictionPlan.Skip` are asserted where they are observable -
+        /// The skips of `EvictionPlan.Skip` are asserted where they are observable -
         /// at the seam: `cacheTTL = never` evicts nothing, and a directory, a local-only
         /// row (the `.DS_Store` handling of docs/design/names-and-attributes.md) and a
         /// kept item are decided without so much as a `getUserVisibleURL`, let alone an
@@ -276,6 +276,57 @@ extension AgentScenarios {
                     if case .evict = $0 { return true } else { return false }
                 }, "`never` makes no `evictItem` call at all")
             #expect(harness.replica.evictedIdentifiers == [readme])
+        }
+
+        /// A link in the mount is listed as materialized for as long as it is there, and the
+        /// system refuses to evict it. No route offers it: a pass, the walk of `--all`, and a
+        /// path naming it, which is refused with a sentence of ours. It is in neither count
+        /// of what is cached, and the file beside it goes as it would without the link.
+        @Test func aLinkIsNeverOfferedForEviction() async throws {
+            let harness = try AgentHarness()
+            harness.clock.autoAdvance = true
+            let location = try await harness.addLocation(nickname: "nas", backend: .fake)
+            let fake = FakeTransport(root: "/srv/fake")
+            try await fake.apply(
+                .createFile(
+                    path: try RelativePath(string: "notes.txt"), contents: Data("notes".utf8),
+                    mode: 0o644))
+            try await fake.apply(
+                .createSymlink(path: try RelativePath(string: "latest"), target: "notes.txt"))
+            let runtime = try harness.makeRuntime(location: location, transport: fake)
+            try await runtime.start()
+            _ = try await runtime.enumerateItems(
+                container: IndexWriter.rootIdentifier, pageToken: nil)
+            let (link, row) = try await runtime.identifier(forPath: "latest")
+            #expect(row.type == "symlink" && row.hidden == 0, "shown in the mount as a link")
+            let (notes, _) = try await runtime.identifier(forPath: "notes.txt")
+            try await Self.fetch(runtime, notes, into: harness, named: "notes")
+
+            harness.replica.setMaterialized([link, notes], locationID: location.id)
+            harness.replica.refuseEviction(
+                identifier: link, report: Self.nonEvictableRefusal(), times: 100)
+            harness.replica.resetCalls()
+            let evictor = CacheEvictor(
+                locationID: location.id, runtime: runtime, ttl: .oneHour,
+                environment: harness.environment)
+
+            let fetchedAt = try #require(
+                try await runtime.evictionRows(identifiers: [notes]).first?.lastFetch)
+            let pass = await evictor.runPass(reason: "ttl", now: fetchedAt + 86_400)
+            #expect(pass["evicted"] as? Int == 1)
+            #expect((pass["refused"] as? [[String: Any]])?.isEmpty == true, "\(pass)")
+            #expect(pass["materializedFiles"] as? Int == 1, "the link is not a cached file")
+            #expect(harness.replica.evictedIdentifiers == [notes])
+
+            // A pin elsewhere makes `--all` walk instead of evicting the root in one call.
+            _ = try await runtime.applyPin(pathString: "notes.txt", request: .keep)
+            harness.replica.setMaterialized([link], locationID: location.id)
+            let all = try await evictor.evictAll(unpinAll: false)
+            #expect(all["refusedCount"] as? Int == 0, "\(all)")
+
+            await #expect(throws: (any Error).self) { try await evictor.evictPath("latest") }
+            #expect(Self.evictAttempts(harness, link).isEmpty, "no route offered the link")
+            #expect(!Self.lookups(harness).contains(link), "nor looked it up in the mount")
         }
 
         /// `evict --all` falls back to a walk.

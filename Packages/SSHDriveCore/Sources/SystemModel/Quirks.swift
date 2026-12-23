@@ -12,11 +12,11 @@ import Foundation
 /// on, and nothing measured so far differs between the two. The throttle on a failing
 /// change enumeration is the one row whose measurement came from 26.6; nothing about it
 /// suggests 26.4 behaves differently and 26.4 is where the reproduction ran, so it covers
-/// both. Three of the rows the model reads were measured on 27.2 alone, with 26.4 left
-/// empty in the catalogue: a `.cannotSynchronize` failure held until it is signalled, a
-/// held listing sitting in the pending set as a download, and `reimportItems(below:)`
-/// offering each item as a create. The model carries them on both columns, and each
-/// measurement's source says so with a `confidence:` note.
+/// both. Four of the rows the model reads were measured on 27.2 or 27.3 alone, with 26.4
+/// left empty in the catalogue: a `.cannotSynchronize` failure held until it is signalled,
+/// a held listing sitting in the pending set as a download, `reimportItems(below:)`
+/// offering each item as a create, and a link that is never evicted. The model carries
+/// them on both columns, and each measurement's source says so with a `confidence:` note.
 public enum MacOSVersion: String, CaseIterable, Sendable, Hashable {
     case v26_4 = "26.4"
     case v26_6 = "26.6"

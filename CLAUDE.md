@@ -384,6 +384,7 @@ A page name in brackets is a page of `docs/design/`.
 - **The server probe leaves nothing on the server:** only a location that runs the helper tests the directory, and removes what it made; the deployment makes it (`helperMkdir`), and a removal reads the directory a probe named (`knownHelperDirectory`) (`change-detection.md`, `cli.md`).
 - **`pins` counts nothing for a marker that waits for its path,** since the waiting row keeps the old server's type and size (`StatusIndexReader.pinEntry`) (`cli.md`, `pinning.md`).
 - **A conflict copy's path is in the in-flight set from before the rename that places it until its row is written** (`RemoteWriter`, `LocationRuntime.recordConflictCopy`), or a listing gives it a row first and the save fails (`writes.md`).
+- **The system lists a link as materialized and never evicts it,** so no eviction route offers one and no total counts it (`eviction.md`).
 
 ## Glossary
 

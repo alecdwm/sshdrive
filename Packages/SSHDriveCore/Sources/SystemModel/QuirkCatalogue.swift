@@ -204,6 +204,18 @@ extension QuirkTable {
                     source: "measured 2026-09-04")
             ]),
         Quirk(
+            id: .aLinkIsNeverEvicted,
+            statement:
+                "A symbolic link stays in the materialized set and evictItem on it is refused "
+                + "-2008.",
+            measurements: [
+                QuirkMeasurement(
+                    versions: bothVersions, value: .bool(true),
+                    source:
+                        "measured on macOS 27.3, 2026-12-23 (confidence: neither 26.4 nor 26.6 "
+                        + "was measured, and the model carries the 27.3 reading on both)")
+            ]),
+        Quirk(
             id: .parentOfAPendingItemFailsOpaquely,
             statement:
                 "Evicting the parent directory of a pending item fails as NSCocoaErrorDomain "
@@ -688,6 +700,8 @@ extension QuirkID {
     /// `-2008` answers both a pending upload and a kept item.
     public static let nonEvictableSaysNothingAboutWhy: QuirkID =
         "non-evictable-says-nothing-about-why"
+    /// A symbolic link stays in the materialized set and refuses its eviction `-2008`.
+    public static let aLinkIsNeverEvicted: QuirkID = "a-link-is-never-evicted"
     /// Evicting the parent of a pending item fails as `NSCocoaErrorDomain` 4101.
     public static let parentOfAPendingItemFailsOpaquely: QuirkID =
         "parent-of-a-pending-item-fails-opaquely"

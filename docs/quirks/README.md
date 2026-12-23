@@ -22,7 +22,7 @@ Each behaviour is one row:
 
 | File | Entries |
 |---|---|
-| [macos.md](macos.md) | 96 |
+| [macos.md](macos.md) | 97 |
 | [servers.md](servers.md) | 90 |
 
 ## Versions and servers
@@ -35,6 +35,7 @@ The rows of [macos.md](macos.md) are measured against a macOS version:
 | **26.6** | macOS 26.6.2 | a real Mac, measured 2026-09-05 and 2026-09-08 |
 | **27.0** | macOS 27.0 | a real Mac, measured 2026-09-23 |
 | **27.2** | macOS 27.2.1 (26B131); macOS 27.2 (26B123), Xcode 26.6, arm64, headless | a real Mac, measured 2026-12-04; the build VM, measured 2026-12-08 and 2026-12-09 |
+| **27.3** | macOS 27.3.0 | a real Mac, measured 2026-12-23 |
 | **14** / **15** | macOS 14 / 15 | **the minimum [docs/design/platform.md](../design/platform.md) names. Nothing has been measured there.** Every `14 —` cell in [macos.md](macos.md) is an open question |
 
 The rows of [servers.md](servers.md) are measured against a testbed service or a real server,

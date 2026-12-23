@@ -29,6 +29,8 @@ public enum EvictionPlan {
         /// Index path bytes rendered for the log; never used for a comparison.
         public var path: String
         public var isDirectory: Bool
+        /// A symbolic link. Its target is part of the item, not content to drop.
+        public var isSymlink: Bool
         /// The local-only row of docs/design/names-and-attributes.md (`hidden = 3`):
         /// there is nothing on the server to fetch back, so evicting it would take the
         /// user's file.
@@ -49,12 +51,14 @@ public enum EvictionPlan {
 
         public init(
             identifier: String, path: String, isDirectory: Bool = false,
+            isSymlink: Bool = false,
             isLocalOnly: Bool = false, kept: Bool = false, size: Int64 = 0,
             lastFetch: Double? = nil, mtime: Double = 0, atime: Double? = nil
         ) {
             self.identifier = identifier
             self.path = path
             self.isDirectory = isDirectory
+            self.isSymlink = isSymlink
             self.isLocalOnly = isLocalOnly
             self.kept = kept
             self.size = size
@@ -62,6 +66,11 @@ public enum EvictionPlan {
             self.mtime = mtime
             self.atime = atime
         }
+
+        /// Whether the item holds content that can be dropped and fetched again. A
+        /// directory and a link hold none, and a local-only row has nothing on the server
+        /// to fetch back.
+        public var hasEvictableContent: Bool { !isDirectory && !isSymlink && !isLocalOnly }
     }
 
     /// Why an item was passed over. Every one of these is a decision of ours; the refusals
@@ -76,6 +85,9 @@ public enum EvictionPlan {
         /// cannot be evicted: `evictItem` on a directory is recursive, which is what
         /// `evict --all` uses.
         case directory
+        /// The system lists a link as materialized and refuses to evict it (measured on
+        /// macOS 27.3, 2026-12-23), so one that was offered would be refused every pass.
+        case symlink
         case localOnly
         /// Kept items are never evicted (docs/design/eviction.md).
         case kept
@@ -113,6 +125,7 @@ public enum EvictionPlan {
             }
             guard let ttl else { return decision(false, .ttlNever) }
             if candidate.isDirectory { return decision(false, .directory) }
+            if candidate.isSymlink { return decision(false, .symlink) }
             if candidate.isLocalOnly { return decision(false, .localOnly) }
             if candidate.kept { return decision(false, .kept) }
             // Strictly greater, as docs/design/eviction.md writes it: `now - lastUse > TTL`.
@@ -148,10 +161,10 @@ public enum EvictionPlan {
         }
     }
 
-    /// Directories carry no content, so they are counted in neither total.
+    /// Directories and links carry no content, so they are counted in neither total.
     public static func totals(_ candidates: [Candidate]) -> CacheTotals {
         var totals = CacheTotals()
-        for candidate in candidates where !candidate.isDirectory {
+        for candidate in candidates where !candidate.isDirectory && !candidate.isSymlink {
             totals.files += 1
             totals.bytes += candidate.size
             if candidate.kept {

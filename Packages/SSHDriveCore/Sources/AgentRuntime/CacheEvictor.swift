@@ -196,7 +196,8 @@ public actor CacheEvictor {
     /// `sshdrive evict <name> <path>`: this item now, whatever the TTL says.
     ///
     /// A kept item is refused with a sentence rather than left to fail opaquely: the eager
-    /// policy would refuse the call anyway, and "unpin it first" is the answer. The retry
+    /// policy would refuse the call anyway, and "unpin it first" is the answer. So is a
+    /// link, which the system never evicts and which holds nothing to drop. The retry
     /// with the doubling backoff is the conflict path's, reused, because a user who has
     /// just unpinned is racing the same still-finishing modification that path races.
     public func evictPath(_ pathString: String) async throws -> [String: Any] {
@@ -205,6 +206,10 @@ public actor CacheEvictor {
             throw SSHDriveAgentError.notImplemented.asNSError(
                 "\(pathString) is kept downloaded. Run `sshdrive unpin` on it first, or "
                     + "`sshdrive evict --all --unpin-all` to drop every pin.")
+        }
+        guard row.type != "symlink" else {
+            throw SSHDriveAgentError.notImplemented.asNSError(
+                "\(pathString) is a symbolic link. It holds no downloaded content to evict.")
         }
         var report = await environment.replica.evictWithRetry(
             locationID: locationID, identifier: identifier, attempts: 5, subject: pathString,
@@ -296,9 +301,9 @@ public actor CacheEvictor {
         var keptSkipped = 0
         var refused = 0
         for candidate in candidates {
-            // A directory holds no content and a local-only row has nothing on the server
-            // to fetch back; neither is counted as "kept and left alone".
-            if candidate.isDirectory || candidate.isLocalOnly { continue }
+            // A directory and a link hold no content and a local-only row has nothing on
+            // the server to fetch back; none is counted as "kept and left alone".
+            if !candidate.hasEvictableContent { continue }
             if candidate.kept { keptSkipped += 1; continue }
             // Each file gets the doubling backoff too: after an `--unpin-all` the system
             // is still finishing the metadata changes for the whole subtree.
@@ -349,9 +354,9 @@ public actor CacheEvictor {
         var out: [EvictionPlan.Candidate] = []
         out.reserveCapacity(candidates.count)
         for var candidate in candidates {
-            // Only for the files that could actually be evicted: a directory, a kept item
-            // and a local-only row are all decided without a `stat`.
-            if candidate.isDirectory || candidate.kept || candidate.isLocalOnly {
+            // Only for the files that could actually be evicted: a directory, a link, a
+            // kept item and a local-only row are all decided without a `stat`.
+            if candidate.kept || !candidate.hasEvictableContent {
                 out.append(candidate)
                 continue
             }

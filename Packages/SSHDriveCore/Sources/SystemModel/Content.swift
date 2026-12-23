@@ -268,6 +268,15 @@ extension ModelDomain {
                     + "(libfssync.VFSFileTree.ItemNotFoundReason 5 contentVersionMismatch)")
         }
 
+        // A link stays in the materialized set and refuses its own eviction with the same
+        // -2008 (measured on macOS 27.3, 2026-12-23). confidence: only a call naming the
+        // link was seen, so one on a directory above it is left to the rules below.
+        if replica.item(identifier)?.isSymlink == true, quirks.bool(.aLinkIsNeverEvicted) {
+            return .refused(
+                domain: "NSFileProviderErrorDomain", code: -2008,
+                message: "The item could not be evicted.")
+        }
+
         // The item's **effective** content policy, inherited from an eager ancestor, is
         // what refuses it - not `allowsEvicting`, which the system puts back anyway. The
         // code is the same -2008 as a pending upload, so the loop cannot tell a pin from

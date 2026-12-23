@@ -75,6 +75,37 @@ final class EvictionAndPinningScenarios: XCTestCase {
             "with atime in the max the file is 23 s old and never evicted")
     }
 
+    // MARK: A link is never evicted
+
+    /// A link the server holds beside a file, both past their TTL. The system lists both
+    /// as materialized, evicts the file and refuses the link `-2008`, so the shipping
+    /// decision offers it the file alone.
+    func testALinkIsListedAsMaterializedAndNeverOffered() throws {
+        let harness = try ScenarioHarness()
+        let file = try harness.serverCreates("notes.txt")
+        let domain = try harness.addDomain()
+        domain.openFolder()
+        harness.finder.read(harness.id(file))
+        harness.finder.symlink("latest", target: "notes.txt")
+        harness.system.advance(3600)
+        domain.signalWorkingSet()
+
+        let link = try XCTUnwrap(domain.replica.identifier(atPath: "latest"))
+        XCTAssertTrue(domain.replica.downloadedIdentifiers.contains(link))
+        XCTAssertEqual(domain.evictItem(link).code, -2008)
+        XCTAssertTrue(domain.replica.downloadedIdentifiers.contains(link))
+
+        let candidates = [harness.id(file), link].compactMap { domain.replica.item($0) }.map {
+            EvictionPlan.Candidate(
+                identifier: $0.identifier.rawValue, path: $0.filename, isSymlink: $0.isSymlink,
+                size: $0.size, lastFetch: $0.lastFetch, mtime: $0.mtime)
+        }
+        XCTAssertEqual(
+            EvictionPlan.identifiersToEvict(candidates, ttl: 60, now: harness.clock.now()),
+            [file])
+        XCTAssertTrue(domain.evictItem(harness.id(file)).didEvict)
+    }
+
     // MARK: `evict --all` falls back to a walk
 
     /// A pin in place, then straight after `--unpin-all`.
