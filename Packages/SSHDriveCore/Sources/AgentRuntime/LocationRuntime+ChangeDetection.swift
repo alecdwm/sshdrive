@@ -262,7 +262,8 @@ extension LocationRuntime {
 
     /// Rebuilds the `materialized` reason from the system's own
     /// `enumeratorForMaterializedItems()`, applies the 256-entry cap to `viewed`, and
-    /// drops both reasons for directories that a recursive pin watch already covers.
+    /// drops both reasons for directories that a recursive pin watch already covers and for
+    /// paths that are no directory in the index.
     ///
     /// `materialized` is nil when the system had no manager for the domain, which happens
     /// while a domain is being added or removed. That is "no news", never "the user
@@ -315,8 +316,14 @@ extension LocationRuntime {
         // A directory a recursive pin watch covers is never *kept* in the viewed set
         // either: the pin already covers it, and it would only cost a readdir per cycle.
         // One inside an excluded subtree is not covered and keeps its reasons.
+        //
+        // Nor is a path with no directory row. A deletion takes its row's roots rows with
+        // it, but an index written by 0.1.17 or earlier can hold one whose row has gone,
+        // and nothing else would ever remove it: there is no row to list, so the server is
+        // asked about it, and says it has gone, on every sweep.
         var dropped = false
-        for row in rows where pins.isUnderPinRoot(row.path) {
+        for row in rows
+        where try pins.isUnderPinRoot(row.path) || !isDirectoryRow(row.path) {
             try index.removeRoot(path: row.path, reason: row.reason)
             dropped = true
         }
@@ -456,12 +463,12 @@ extension LocationRuntime {
 
     /// The directory a listing of `path` reads: the path itself while its row is a
     /// directory, and its parent while the row is anything else. SFTP `opendir` of a file
-    /// is an error, and a file is kept current by its parent's listing anyway, so a root
-    /// whose row is a file - a directory replaced by a file on the server, say - is read
-    /// that way, quietly, on every cycle it is due. A row that waits for its path after a
-    /// server move is read through its parent too: it is no directory of this server's
-    /// until that listing takes it back. Nil when the index has no row at that path: there
-    /// is nothing to list, and the deletion that took the row took its roots rows too.
+    /// is an error, and a file is kept current by its parent's listing anyway, so a path
+    /// that stopped being a directory after it was put on a list is read that way,
+    /// quietly. A row that waits for its path after a server move is read through its
+    /// parent too: it is no directory of this server's until that listing takes it back.
+    /// Nil when the index has no row at that path: there is nothing to list, and the
+    /// deletion that took the row took its roots rows too.
     public func listingDirectory(for path: Data) -> Data? {
         guard let row = try? index.item(path: path) else { return nil }
         if path.isEmpty { return path }

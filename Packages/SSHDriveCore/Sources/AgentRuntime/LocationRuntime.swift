@@ -849,6 +849,8 @@ public actor LocationRuntime {
             var wasVisible: Bool
             /// New, or its metadata version or visibility moved: one `modified` anchor.
             var anchored: Bool
+            /// The row was a directory and the server has something else at the name.
+            var stoppedBeingADirectory: Bool
         }
 
         // The listing's own `lstat` is the directory's newest attributes, and the children
@@ -898,7 +900,10 @@ public actor LocationRuntime {
                     unchanged: row == existing,
                     wasVisible: existing?.hidden == 0,
                     anchored: existing == nil || existing?.metadataVersion != row.metadataVersion
-                        || existing?.hidden != row.hidden))
+                        || existing?.hidden != row.hidden,
+                    stoppedBeingADirectory: existing?.type == "directory"
+                        && existing?.hidden != RowBuilder.hiddenAwaitingPath
+                        && row.type != "directory"))
         }
 
         // One transaction for the whole listing: a directory with 10,000 entries is
@@ -907,6 +912,10 @@ public actor LocationRuntime {
         // deletion pass alone: the rule is that a listing is written atomically, not that
         // everything a listing works out happens under the lock.
         try index.batch {
+        for entry in prepared where entry.stoppedBeingADirectory {
+            result.deleted += try deleteContents(
+                ofFormerDirectory: try RelativePath.fromIndexBytes(entry.row.path))
+        }
         // Both write statements are compiled once and held for the whole pass, so the
         // rows and their anchors land interleaved, in listing order, with nothing
         // gathered into an array in between.
@@ -1011,22 +1020,32 @@ public actor LocationRuntime {
         }
     }
 
-    /// A directory that is not a directory any more. Every row beneath it is deleted -
-    /// those paths are gone, whatever now sits at the name - and the row itself is
-    /// rewritten from the fresh `lstat`, so the item the system next asks about is the
-    /// link (or the file) that is really there. The symlink policy decides whether that
-    /// link is shown; the enumeration that found it fails either way. The path leaves
-    /// the root set: there is no directory there to list.
-    private func replaceDirectoryRow(
-        _ directory: RelativePath, attributes: SFTPFileAttributes, containerRow: IndexItem
-    ) throws {
+    /// Deletes every row beneath a path that was a directory and is not one any more, and
+    /// answers their identifiers: those paths are gone, whatever now sits at the name. The
+    /// path leaves the root set and takes its holds with it, since there is no directory
+    /// there to list.
+    private func deleteContents(ofFormerDirectory directory: RelativePath) throws -> [String] {
+        var deleted: [String] = []
         for row in try index.allItems()
         where row.path != directory.bytes
             && (try? RelativePath.fromIndexBytes(row.path))?.isUnder(directory) == true
         {
             try index.delete(identifier: row.identifier)
+            deleted.append(row.identifier)
         }
+        try index.releaseHolds(under: directory.bytes)
         try index.removeRoot(path: directory.bytes)
+        return deleted
+    }
+
+    /// A directory whose own listing found something else at its name. What was beneath it
+    /// goes, and the row itself is rewritten from the fresh `lstat`, so the item the system
+    /// next asks about is the link (or the file) that is really there. The symlink policy
+    /// decides whether that link is shown; the enumeration that found it fails either way.
+    private func replaceDirectoryRow(
+        _ directory: RelativePath, attributes: SFTPFileAttributes, containerRow: IndexItem
+    ) throws {
+        _ = try deleteContents(ofFormerDirectory: directory)
         guard let parentIdentifier = containerRow.parent,
             let parentRow = try index.item(identifier: parentIdentifier)
         else { return }

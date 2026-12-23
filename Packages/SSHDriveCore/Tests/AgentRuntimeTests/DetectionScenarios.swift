@@ -755,6 +755,66 @@ extension AgentScenarios {
             await harness.manager.dropRuntime(locationID: id)
         }
 
+        /// A stored root whose path has no directory row leaves the set at the next refresh,
+        /// which every cycle starts with.
+        ///
+        /// An index written by 0.1.17 or earlier can hold a root whose row was deleted
+        /// without it. Nothing else would remove it: with no row there is nothing to list,
+        /// so every sweep would ask the server about it and be told it has gone. The roots
+        /// whose rows are there stay.
+        @Test func aStoredRootWithNoRowIsDropped() async throws {
+            let harness = try AgentHarness()
+            let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
+            _ = try await runtime.materializeAncestors(
+                of: try RelativePath(string: "Documents/Reports/report-000.txt"))
+            let (reports, _) = try await runtime.identifier(forPath: "Documents/Reports")
+            _ = try await runtime.enumerateItems(container: reports, pageToken: nil)
+            do {
+                let index = try harness.indexWriter(locationID: id)
+                try index.addRoot(path: Data("Archive/2024".utf8), reason: "viewed")
+                try index.addRoot(path: Data("Archive/2025".utf8), reason: "materialized")
+            }
+            let planted = try await runtime.currentRootSet().sweepRoots().shallow
+            #expect(planted.contains(Data("Archive/2024".utf8)), "a sweep would ask about it")
+
+            _ = try await runtime.refreshRootSet(materializedIdentifiers: nil)
+            let left = Set(try await runtime.dumpRoots().map { String(decoding: $0.path, as: UTF8.self) })
+            #expect(left == ["", "Documents/Reports"])
+
+            await harness.manager.dropRuntime(locationID: id)
+        }
+
+        /// A watched folder the server replaced with a link, seen first by the listing of
+        /// the directory it is in. The item becomes the link, what was in the folder goes,
+        /// and the path leaves the root set, as when the folder's own listing finds it.
+        @Test func aWatchedFolderReplacedByALinkLeavesNothingBehind() async throws {
+            let harness = try AgentHarness()
+            let (id, runtime) = try await EvictionAndPinScenarios.pinnedTree(harness)
+            let folder = try RelativePath(string: "Documents/Reports")
+            _ = try await runtime.materializeAncestors(
+                of: try RelativePath(string: "Documents/Reports/report-000.txt"))
+            let (reports, _) = try await runtime.identifier(forPath: "Documents/Reports")
+            _ = try await runtime.enumerateItems(container: reports, pageToken: nil)
+
+            _ = try await runtime.applyFakeMutation(.delete(path: folder, recursive: true))
+            _ = try await runtime.applyFakeMutation(
+                .createSymlink(path: folder, target: "../Media"))
+            let result = await runtime.listOne(Data("Documents".utf8))
+            #expect(result.failure == nil, "\(result.failure ?? "")")
+            #expect(result.deleted.count == 2, "the two files that were in it")
+
+            let (identifier, row) = try await runtime.identifier(forPath: "Documents/Reports")
+            #expect(identifier == reports && row.type == "symlink")
+            let beneath = try await runtime.dumpIndex()
+                .filter { $0.path.starts(with: Data("Documents/Reports/".utf8)) }
+            #expect(beneath.isEmpty, "\(beneath.count) row(s) outlived the folder")
+            #expect(
+                !(try await runtime.dumpRoots()).contains { $0.path == folder.bytes },
+                "there is no directory there to watch")
+
+            await harness.manager.dropRuntime(locationID: id)
+        }
+
         // MARK: A `viewed` root survives an agent restart (docs/design/root-set.md)
 
         /// A directory the extension enumerated is still a root after an agent restart,

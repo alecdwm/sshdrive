@@ -100,8 +100,12 @@ lists a directory the server no longer has - a root in a tier 0 cycle or in the 
 lists the nearest ancestor the server does have instead, one level up at a time
 (`reconcileNearest`); the location root always answers. That listing goes through the mass-deletion
 guard like any other, and the deletion takes the row's `roots` rows and its pin marker with it. A
-root whose row is not a directory - a directory the server replaced with a file - is listed through
-its parent the same way.
+path that is no longer a directory - one the server replaced with a file or a link - leaves the set,
+and the rows beneath it go, whichever listing finds it: its own or its parent's.
+
+Every refresh of the set drops a `roots` row whose path has no directory row. An index written by
+0.1.17 or earlier can hold one, because a deletion there left the `roots` rows behind; with no row
+there is nothing to list, and every sweep would report the root gone.
 
 At tiers 1 and 2 a root's deletion is an event of the directory it sat in: a `find` of a root that
 has gone prints nothing, and the root's own watch says only that it went. That is why the
